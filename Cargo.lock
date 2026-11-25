@@ -2514,7 +2514,7 @@ dependencies = [
 [[package]]
 name = "graphit-ai"
 version = "0.1.0"
-source = "git+https://github.com/graphit-labs/graphit-code.git?rev=1946138948c09ebb414a6c021af6516e6305f11b#1946138948c09ebb414a6c021af6516e6305f11b"
+source = "git+https://github.com/graphit-labs/graphit-code.git?rev=ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1#ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1"
 dependencies = [
  "agent-client-protocol",
  "cxx",
@@ -2540,7 +2540,7 @@ dependencies = [
 [[package]]
 name = "graphit-auth"
 version = "0.1.0"
-source = "git+https://github.com/graphit-labs/graphit-code.git?rev=1946138948c09ebb414a6c021af6516e6305f11b#1946138948c09ebb414a6c021af6516e6305f11b"
+source = "git+https://github.com/graphit-labs/graphit-code.git?rev=ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1#ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -2565,7 +2565,7 @@ dependencies = [
 [[package]]
 name = "graphit-core"
 version = "0.1.0"
-source = "git+https://github.com/graphit-labs/graphit-code.git?rev=1946138948c09ebb414a6c021af6516e6305f11b#1946138948c09ebb414a6c021af6516e6305f11b"
+source = "git+https://github.com/graphit-labs/graphit-code.git?rev=ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1#ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1"
 dependencies = [
  "anstyle",
  "base64 0.22.1",
@@ -2596,7 +2596,7 @@ dependencies = [
 [[package]]
 name = "graphit-fs"
 version = "0.1.0"
-source = "git+https://github.com/graphit-labs/graphit-code.git?rev=1946138948c09ebb414a6c021af6516e6305f11b#1946138948c09ebb414a6c021af6516e6305f11b"
+source = "git+https://github.com/graphit-labs/graphit-code.git?rev=ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1#ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1"
 dependencies = [
  "errno",
  "libc",
@@ -2610,7 +2610,7 @@ dependencies = [
 [[package]]
 name = "graphit-http"
 version = "0.1.0"
-source = "git+https://github.com/graphit-labs/graphit-code.git?rev=1946138948c09ebb414a6c021af6516e6305f11b#1946138948c09ebb414a6c021af6516e6305f11b"
+source = "git+https://github.com/graphit-labs/graphit-code.git?rev=ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1#ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1"
 dependencies = [
  "futures-util",
  "graphit-core",
@@ -2627,7 +2627,7 @@ dependencies = [
 [[package]]
 name = "graphit-hub"
 version = "0.1.0"
-source = "git+https://github.com/graphit-labs/graphit-code.git?rev=1946138948c09ebb414a6c021af6516e6305f11b#1946138948c09ebb414a6c021af6516e6305f11b"
+source = "git+https://github.com/graphit-labs/graphit-code.git?rev=ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1#ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1"
 dependencies = [
  "base64 0.22.1",
  "graphit-core",
@@ -2651,7 +2651,7 @@ dependencies = [
 [[package]]
 name = "graphit-process"
 version = "0.1.0"
-source = "git+https://github.com/graphit-labs/graphit-code.git?rev=1946138948c09ebb414a6c021af6516e6305f11b#1946138948c09ebb414a6c021af6516e6305f11b"
+source = "git+https://github.com/graphit-labs/graphit-code.git?rev=ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1#ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1"
 dependencies = [
  "cc",
  "graphit-core",

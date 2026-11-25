@@ -9,11 +9,11 @@ license = "MIT"
 version = "0.1.0"
 
 [workspace.dependencies]
-graphit-ai = { git = "https://github.com/graphit-labs/graphit-code.git", rev = "1946138948c09ebb414a6c021af6516e6305f11b", version = "=0.1.0" }
-graphit-auth = { git = "https://github.com/graphit-labs/graphit-code.git", rev = "1946138948c09ebb414a6c021af6516e6305f11b", version = "=0.1.0" }
-graphit-core = { git = "https://github.com/graphit-labs/graphit-code.git", rev = "1946138948c09ebb414a6c021af6516e6305f11b", version = "=0.1.0" }
-graphit-fs = { git = "https://github.com/graphit-labs/graphit-code.git", rev = "1946138948c09ebb414a6c021af6516e6305f11b", version = "=0.1.0" }
-graphit-http = { git = "https://github.com/graphit-labs/graphit-code.git", rev = "1946138948c09ebb414a6c021af6516e6305f11b", version = "=0.1.0" }
+graphit-ai = { git = "https://github.com/graphit-labs/graphit-code.git", rev = "ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1", version = "=0.1.0" }
+graphit-auth = { git = "https://github.com/graphit-labs/graphit-code.git", rev = "ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1", version = "=0.1.0" }
+graphit-core = { git = "https://github.com/graphit-labs/graphit-code.git", rev = "ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1", version = "=0.1.0" }
+graphit-fs = { git = "https://github.com/graphit-labs/graphit-code.git", rev = "ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1", version = "=0.1.0" }
+graphit-http = { git = "https://github.com/graphit-labs/graphit-code.git", rev = "ee62685e1c5a9e1c0b0ba049ea8ec0b09f7e03d1", version = "=0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
