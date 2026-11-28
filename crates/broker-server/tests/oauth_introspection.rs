@@ -502,10 +502,8 @@ async fn broker_oidc_introspection_local_http_contract() {
     f.close().await;
 }
 fn provider(upstream: &BrowserIssuer) -> Value {
-    let recipe: Value = serde_saphyr::from_str(http::block(include_str!(
-        "../../../docs/rust-admin-upstream-login.md"
-    )))
-    .unwrap();
+    let recipe: Value =
+        serde_saphyr::from_str(include_str!("fixtures/admin-upstream-login.yaml")).unwrap();
     let mut p = recipe["auth"]["oidc"][0].clone();
     p["id"] = json!("external");
     p["issuer"] = json!(upstream.issuer);

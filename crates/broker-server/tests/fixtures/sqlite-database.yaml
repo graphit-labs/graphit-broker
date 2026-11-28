@@ -1,0 +1,10 @@
+database:
+  backend: sqlite
+  path: private/broker.db
+  startup_timeout: 10s
+  operation_timeout: 4s
+  shutdown_timeout: 3s
+  flows:
+    provider_bytes: 128
+    request_bytes: 1024
+    continuation_bytes: 4096

@@ -932,15 +932,7 @@ mod tests {
         assert!(view.contains("[configured-secret]"));
         assert!(view.contains("request_body_bytes"));
         assert!(view.contains("allow_loopback_http"));
-        let document = include_str!("../../../docs/rust-broker-server.md");
-        let section = document.split_once("## Native embeddings").unwrap().1;
-        let example = section
-            .split_once("```yaml\n")
-            .unwrap()
-            .1
-            .split_once("\n```")
-            .unwrap()
-            .0;
+        let example = include_str!("../tests/fixtures/embeddings.yaml");
         let example: serde_json::Value = serde_saphyr::from_str(example).unwrap();
         let documented = parse(example["services"].clone()).await.unwrap().unwrap();
         assert_eq!(documented.http.dimensions.get(), 1536);

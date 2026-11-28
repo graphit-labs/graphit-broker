@@ -367,7 +367,7 @@ async fn broker_admin_config_configuration_contract() {
     const ACCESS: &str = "fixture-access-key-canary";
     const SECRET: &str = "fixture-storage-secret-canary";
     let mut h=Native::with_config(|config, _| {
-        let local=block(include_str!("../../../docs/rust-admin-local-login.md"))
+        let local=include_str!("fixtures/admin-local-login.yaml")
             .strip_prefix("auth:\n").unwrap()
             .replace("      enabled: false",&format!("      enabled: true\n      provider: turnstile\n      site_key: public-site-key\n      secret_key: {CAPTCHA}"));
         config.replace("storage:\n",&format!("{local}storage:\n  default_route: native-fs\n"))

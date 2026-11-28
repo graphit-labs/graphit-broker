@@ -39,12 +39,9 @@ fn form(pairs: &[(&str, &str)]) -> String {
         .finish()
 }
 fn config(addr: SocketAddr, mfa: bool) -> Value {
-    let guide = include_str!("../../../docs/rust-broker-server.md");
-    let mut v: Value = serde_saphyr::from_str(http::block(guide)).unwrap();
-    let sqlite_example = guide.split_once("## Select private SQLite").unwrap().1;
-    let sqlite_example = sqlite_example.split_once("~~~yaml").unwrap().1;
+    let mut v: Value = serde_saphyr::from_str(include_str!("fixtures/broker-server.yaml")).unwrap();
     let sqlite: Value =
-        serde_saphyr::from_str(sqlite_example.split_once("~~~").unwrap().0).unwrap();
+        serde_saphyr::from_str(include_str!("fixtures/sqlite-database.yaml")).unwrap();
     v["database"] = sqlite["database"].clone();
     v["server"]["address"] = json!(addr.to_string());
     v["server"]["public_url"] = json!(format!("http://{addr}"));
@@ -52,10 +49,7 @@ fn config(addr: SocketAddr, mfa: bool) -> Value {
     v["auth"]["audience"] = json!(AUDIENCE);
     v["auth"]["pepper"] = json!(PEPPER);
     v["auth"].as_object_mut().unwrap().remove("resource");
-    let oidc: Value = serde_saphyr::from_str(http::block(include_str!(
-        "../../../docs/rust-oidc-token-exchange.md"
-    )))
-    .unwrap();
+    let oidc: Value = serde_saphyr::from_str(include_str!("fixtures/oidc.yaml")).unwrap();
     v["oidc"] = oidc["oidc"].clone();
     v["oidc"]["accepted_resources"] = json!([RESOURCE]);
     v["auth"]["local"] = json!({"login":{"enabled":true},"mfa":{"required":mfa,"issuer_label":"Graphit Broker","challenge_ttl":"10m"},"rate_limit":{"max_failures":20,"window":"60s","lockout":"300s","max_concurrent":2,"saturation_multiplier":4}});

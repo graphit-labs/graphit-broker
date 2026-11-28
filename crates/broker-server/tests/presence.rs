@@ -39,14 +39,8 @@ const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
 const ACCESS: &str = "gb_at_server-presence-access";
 const SERVICE: &str = "gb_sc_server-presence-service";
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-fn blocks(doc: &str) -> Vec<&str> {
-    doc.split("```yaml\n")
-        .skip(1)
-        .map(|s| s.split_once("```").unwrap().0)
-        .collect()
-}
 fn base(address: SocketAddr, port: u16) -> String {
-    let config = blocks(include_str!("../../../docs/rust-broker-server.md"))[0]
+    let config = include_str!("fixtures/broker-server.yaml")
         .replace("127.0.0.1:8080", &address.to_string())
         .replace(
             "  public_url: https://broker.example.test",
@@ -76,22 +70,24 @@ fn base(address: SocketAddr, port: u16) -> String {
         .replace("\"${BROKER_PEPPER:?required}\"", PEPPER);
     format!(
         "{config}{}{}{}",
-        blocks(include_str!("../../../docs/rust-oidc-token-exchange.md"))[0].replace(
+        include_str!("fixtures/oidc.yaml").replace(
             "accepted_resources: [https://broker.example.test/v1]",
             &format!("accepted_resources: [{RESOURCE}]")
         ),
-        blocks(include_str!("../../../docs/rust-admin-session-http.md"))[0],
-        blocks(include_str!("../../../docs/rust-project-access-http.md"))[0]
+        include_str!("fixtures/admin-session.yaml"),
+        include_str!("fixtures/project-access.yaml")
     )
 }
 fn presence(opaque: bool) -> String {
-    let yaml = blocks(include_str!("../../../docs/rust-presence-server.md"));
+    let yaml = include_str!("fixtures/presence.yaml");
     if opaque {
-        yaml[0]
-            .replace("  authentication:\n    type: broker_jwt\n", yaml[1])
-            .replace("required_scopes: []", "required_scopes: [presence-sdk]")
+        yaml.replace(
+            "  authentication:\n    type: broker_jwt\n",
+            include_str!("fixtures/presence-local-opaque.yaml"),
+        )
+        .replace("required_scopes: []", "required_scopes: [presence-sdk]")
     } else {
-        yaml[0].replace("required_scopes: []", "required_scopes: [openid]")
+        yaml.replace("required_scopes: []", "required_scopes: [openid]")
     }
 }
 fn address() -> SocketAddr {

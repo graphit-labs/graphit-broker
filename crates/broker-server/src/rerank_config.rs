@@ -572,15 +572,7 @@ mod tests {
         assert!(view.contains("[configured-secret]"));
         assert!(view.contains("allow_loopback_http"));
         prepared.backend.stop();
-        let doc = include_str!("../../../docs/rust-broker-server.md");
-        let section = doc.split_once("## Native rerank").unwrap().1;
-        let example = section
-            .split_once("```yaml\n")
-            .unwrap()
-            .1
-            .split_once("\n```")
-            .unwrap()
-            .0;
+        let example = include_str!("../tests/fixtures/rerank.yaml");
         let example: Value = serde_saphyr::from_str(example).unwrap();
         let documented = parse(example["services"]["rerank"].clone()).await.unwrap();
         assert_eq!(documented.http.revision, "rerank-route-v1");

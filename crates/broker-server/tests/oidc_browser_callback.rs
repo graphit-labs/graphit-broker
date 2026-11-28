@@ -43,10 +43,8 @@ use std::{
 use support::deadline;
 
 fn provider(issuer: &BrowserIssuer) -> Value {
-    let recipe: Value = serde_saphyr::from_str(http::block(include_str!(
-        "../../../docs/rust-admin-upstream-login.md"
-    )))
-    .unwrap();
+    let recipe: Value =
+        serde_saphyr::from_str(include_str!("fixtures/admin-upstream-login.yaml")).unwrap();
     let mut provider = recipe["auth"]["oidc"][0].clone();
     provider["id"] = json!("external");
     provider["issuer"] = json!(issuer.issuer);
@@ -457,10 +455,7 @@ async fn broker_oidc_browser_callback_uncertainty_contract() {
     let root = tempfile::tempdir().unwrap();
     let addr = http::address();
     let mut config = configuration(root.path(), &f, &issuer, addr, f.fixture.port);
-    let recipe: Value = serde_saphyr::from_str(http::block(include_str!(
-        "../../../docs/rust-admin-cookie-session.md"
-    )))
-    .unwrap();
+    let recipe: Value = serde_saphyr::from_str(include_str!("fixtures/admin-cookie.yaml")).unwrap();
     config["administration"] = recipe["administration"].clone();
     config["administration"]["cookie_secure"] = json!(false);
     config["administration"]["request_timeout"] = json!("2s");

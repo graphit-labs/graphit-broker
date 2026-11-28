@@ -1,0 +1,35 @@
+services:
+  embeddings:
+    enabled: true
+    revision: embedding-space-v1
+    dimensions: 1536
+    max_batch: 256
+    max_input_bytes: 1048576
+    request_timeout: 45s
+    required_scopes: []
+    request_body_bytes: 2097152
+    response_body_bytes: 16777216
+    identity_json_bytes: 65536
+    grants_json_bytes: 1048576
+    vector_json_bytes: 65536
+    metadata_bytes: 8192
+    upstream:
+      protocol: openai-embeddings-v1
+      model: text-embedding-3-small
+      model_revision: deployment-2026-10-20
+      recipe: openai-document-query-v1
+      url: https://api.openai.com/v1/embeddings
+      api_key: "${OPENAI_API_KEY:?required}"
+      send_dimensions: false
+      transport:
+        request_body_bytes: 4194304
+        response_body_bytes: 16777216
+        url_bytes: 8192
+        header_bytes: 32768
+        header_count: 128
+        max_in_flight: 16
+        max_idle_per_host: 16
+        idle_timeout: 60s
+        max_certificates: 32
+        max_certificate_bytes: 1048576
+        allow_loopback_http: false

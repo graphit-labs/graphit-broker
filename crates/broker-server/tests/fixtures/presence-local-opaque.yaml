@@ -1,0 +1,10 @@
+  authentication:
+    type: local_opaque
+    audience: opaque-presence
+    identity_json_bytes: 8192
+    list:
+      required_scopes: []
+      grants_json_bytes: 65536
+      inventory_json_bytes: 65536
+      query_bytes: 4096
+      request_timeout: 3s

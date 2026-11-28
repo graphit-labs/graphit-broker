@@ -1474,7 +1474,7 @@ mod tests {
     use super::*;
     #[test]
     fn pre_commit_keeps_static_checks_and_pre_push_covers_workspace_tests() {
-        let paths = b"Cargo.toml\0crates/broker-store/src/schema.rs\0xtask/src/lib.rs\0docs/rust-sql-schema.md\0";
+        let paths = b"Cargo.toml\0crates/broker-store/src/schema.rs\0xtask/src/lib.rs\0docs/configuration.md\0";
         assert_eq!(checks(Event::PreCommit, paths), vec![DIFF, FMT]);
         let push = checks(Event::PrePush, paths);
         assert_eq!(push, vec![FMT, CLIPPY, DOC, TEST]);

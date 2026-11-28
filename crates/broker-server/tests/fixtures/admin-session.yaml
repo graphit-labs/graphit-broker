@@ -1,0 +1,11 @@
+administration:
+  enabled: true
+  request_timeout: 3s
+  username_bytes: 128
+  subject_bytes: 512
+  role_bytes: 128
+  roles: 16
+  rows: 128
+  profile_json_bytes: 8192
+  grants_json_bytes: 65536
+  response_json_bytes: 65536

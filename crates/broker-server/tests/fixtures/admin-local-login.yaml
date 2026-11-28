@@ -1,0 +1,16 @@
+auth:
+  local:
+    login:
+      enabled: true
+    rate_limit:
+      max_failures: 5
+      window: 1m
+      lockout: 5m
+      max_concurrent: 2
+      saturation_multiplier: 4
+    mfa:
+      required: true
+      issuer_label: Graphit Broker
+      challenge_ttl: 10m
+    captcha:
+      enabled: false

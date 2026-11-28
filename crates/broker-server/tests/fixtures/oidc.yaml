@@ -1,0 +1,12 @@
+oidc:
+  enabled: true
+  cli_client_id: graphit-cli
+  cli_redirect_path: /oauth/callback
+  device_code_ttl: 10m
+  device_poll_interval: 5s
+  accepted_resources: [https://broker.example.test/v1]
+  dynamic_registration: true
+  json_bytes: 8192
+  parameter_bytes: 8192
+  request_timeout: 10s
+  allowed_origins: [https://ui.example]

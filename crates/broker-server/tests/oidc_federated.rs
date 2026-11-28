@@ -50,10 +50,8 @@ fn refresh(raw: &str, client: &str) -> String {
     form.finish()
 }
 fn provider(issuer: &BrowserIssuer, id: &str) -> Value {
-    let recipe: Value = serde_saphyr::from_str(http::block(include_str!(
-        "../../../docs/rust-admin-upstream-login.md"
-    )))
-    .unwrap();
+    let recipe: Value =
+        serde_saphyr::from_str(include_str!("fixtures/admin-upstream-login.yaml")).unwrap();
     let mut p = recipe["auth"]["oidc"][0].clone();
     p["id"] = json!(id);
     p["issuer"] = json!(issuer.issuer);

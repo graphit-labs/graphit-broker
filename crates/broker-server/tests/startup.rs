@@ -166,13 +166,7 @@ async fn actual_cli_configuration_without_effects() {
     assert!(!root.path().join("volume").exists());
     assert!(TcpStream::connect(address).await.is_err());
     // The maintained operator example is also consumed by the real executable.
-    let example = include_str!("../../../docs/rust-broker-server.md")
-        .split_once("```yaml\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0;
+    let example = include_str!("fixtures/broker-server.yaml");
     std::fs::copy(
         root.path().join("ca.pem"),
         root.path().join("postgres-ca.pem"),

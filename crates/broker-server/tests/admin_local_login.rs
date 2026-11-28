@@ -26,14 +26,6 @@ use std::{
 use tokio::process::{Child, Command};
 use zeroize::Zeroizing;
 
-fn block(doc: &str) -> &str {
-    doc.split_once("```yaml\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0
-}
 fn address() -> SocketAddr {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -58,7 +50,7 @@ fn files(root: &Path, ca: &[u8]) {
     private_file(&root.join("ca.pem"), ca);
 }
 fn yaml(addr: SocketAddr, pg: u16, required: bool) -> String {
-    let base = block(include_str!("../../../docs/rust-broker-server.md"))
+    let base = include_str!("fixtures/broker-server.yaml")
         .replace("127.0.0.1:8080", &addr.to_string())
         .replace(
             "  public_url: https://broker.example.test",
@@ -78,7 +70,7 @@ fn yaml(addr: SocketAddr, pg: u16, required: bool) -> String {
         .replace("postgres-ca.pem", "ca.pem")
         .replace("\"${BROKER_PEPPER:?required}\"", cookie::PEPPER)
         .replace("operation_timeout: 8s", "operation_timeout: 20s");
-    let local = block(include_str!("../../../docs/rust-admin-local-login.md"))
+    let local = include_str!("fixtures/admin-local-login.yaml")
         .strip_prefix("auth:\n")
         .unwrap()
         .replace(
@@ -90,7 +82,7 @@ fn yaml(addr: SocketAddr, pg: u16, required: bool) -> String {
             },
         );
     let base = base.replace("storage:\n", &format!("{local}storage:\n"));
-    let admin = block(include_str!("../../../docs/rust-admin-cookie-session.md"))
+    let admin = include_str!("fixtures/admin-cookie.yaml")
         .replace("  cookie_secure: true", "  cookie_secure: false")
         .replace("  request_timeout: 3s", "  request_timeout: 20s");
     format!("{base}{admin}")

@@ -36,14 +36,6 @@ use tokio::process::{Child, Command};
 use url::Url;
 use zeroize::Zeroizing;
 
-fn block(doc: &str) -> &str {
-    doc.split_once("```yaml\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0
-}
 fn address() -> SocketAddr {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -62,7 +54,7 @@ fn private_file(path: &Path, bytes: &[u8]) {
     options.open(path).unwrap().write_all(bytes).unwrap();
 }
 fn configuration(addr: SocketAddr, pg: u16, issuer: &BrowserIssuer) -> String {
-    let base = block(include_str!("../../../docs/rust-broker-server.md"))
+    let base = include_str!("fixtures/broker-server.yaml")
         .replace("127.0.0.1:8080", &addr.to_string())
         .replace(
             "  public_url: https://broker.example.test",
@@ -84,7 +76,7 @@ fn configuration(addr: SocketAddr, pg: u16, issuer: &BrowserIssuer) -> String {
             "\"${BROKER_PEPPER:?required}\"",
             "fixture-browser-pepper-with-at-least-32-bytes",
         );
-    let upstream = block(include_str!("../../../docs/rust-admin-upstream-login.md"))
+    let upstream = include_str!("fixtures/admin-upstream-login.yaml")
         .strip_prefix("auth:\n")
         .unwrap()
         .replace("https://issuer.example.test", &issuer.issuer)
@@ -97,7 +89,7 @@ fn configuration(addr: SocketAddr, pg: u16, issuer: &BrowserIssuer) -> String {
             "fixture-confidential-secret",
         );
     let base = base.replace("storage:\n", &format!("{upstream}storage:\n"));
-    let cookie = block(include_str!("../../../docs/rust-admin-cookie-session.md"))
+    let cookie = include_str!("fixtures/admin-cookie.yaml")
         .replace("  cookie_secure: true", "  cookie_secure: false");
     format!("{base}{cookie}")
 }

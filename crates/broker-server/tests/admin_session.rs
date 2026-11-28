@@ -28,16 +28,8 @@ use tokio::{
     process::{Child, Command},
 };
 use zeroize::Zeroizing;
-fn block(doc: &str) -> &str {
-    doc.split_once("```yaml\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0
-}
 fn yaml(address: SocketAddr, pg: u16, issuer: &str) -> String {
-    let base = block(include_str!("../../../docs/rust-broker-server.md"))
+    let base = include_str!("fixtures/broker-server.yaml")
         .replace("127.0.0.1:8080", &address.to_string())
         .replace(
             "  public_url: https://broker.example.test",
@@ -64,7 +56,7 @@ fn yaml(address: SocketAddr, pg: u16, issuer: &str) -> String {
         .replace("\"${BROKER_PEPPER:?required}\"", PEPPER);
     format!(
         "{base}{}{}",
-        block(include_str!("../../../docs/rust-oidc-token-exchange.md"))
+        include_str!("fixtures/oidc.yaml")
             .replace(
                 "accepted_resources: [https://broker.example.test/v1]",
                 &format!("accepted_resources: [{RESOURCE}]")
@@ -73,7 +65,7 @@ fn yaml(address: SocketAddr, pg: u16, issuer: &str) -> String {
                 "  enabled: true\n  cli_client_id:",
                 "  enabled: true\n  access_ttl: 60s\n  cli_client_id:"
             ),
-        block(include_str!("../../../docs/rust-admin-session-http.md"))
+        include_str!("fixtures/admin-session.yaml")
     )
 }
 fn address() -> SocketAddr {
@@ -494,10 +486,8 @@ async fn broker_admin_local_bearer_http_contract() {
     let origin = format!("http://{addr}");
     files(root.path(), &f.fixture.ca, &origin);
     let config = yaml(addr, f.fixture.port, &origin).replace(
-        block(include_str!("../../../docs/rust-admin-session-http.md")),
-        block(include_str!(
-            "../../../docs/rust-admin-local-bearer-session.md"
-        )),
+        include_str!("fixtures/admin-session.yaml"),
+        include_str!("fixtures/admin-local-bearer.yaml"),
     );
     let path = write(root.path(), &config);
     assert!(
@@ -767,17 +757,15 @@ async fn broker_admin_upstream_bearer_http_contract() {
     let origin = format!("http://{addr}");
     files(root.path(), &f.fixture.ca, &origin);
     std::fs::write(root.path().join("issuer-ca.pem"), &op.ca).unwrap();
-    let upstream = block(include_str!("../../../docs/rust-admin-upstream-session.md"))
+    let upstream = include_str!("fixtures/admin-upstream-session.yaml")
         .strip_prefix("auth:\n")
         .unwrap()
         .replace("https://issuer.example.test", &op.issuer);
     let config = yaml(addr, f.fixture.port, &origin)
         .replace("storage:\n", &format!("{upstream}storage:\n"))
         .replace(
-            block(include_str!("../../../docs/rust-admin-session-http.md")),
-            block(include_str!(
-                "../../../docs/rust-admin-local-bearer-session.md"
-            )),
+            include_str!("fixtures/admin-session.yaml"),
+            include_str!("fixtures/admin-local-bearer.yaml"),
         );
     let path = write(root.path(), &config);
     assert!(

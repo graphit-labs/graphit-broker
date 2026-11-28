@@ -703,10 +703,8 @@ async fn broker_oidc_browser_authorization_mfa_recovery() {
 }
 
 fn upstream_provider(issuer: &browser::BrowserIssuer, multiple: bool) -> Value {
-    let recipe: Value = serde_saphyr::from_str(http::block(include_str!(
-        "../../../docs/rust-admin-upstream-login.md"
-    )))
-    .unwrap();
+    let recipe: Value =
+        serde_saphyr::from_str(include_str!("fixtures/admin-upstream-login.yaml")).unwrap();
     let mut value = recipe["auth"]["oidc"][0].clone();
     value["id"] = json!("external");
     value["issuer"] = json!(issuer.issuer);

@@ -1,0 +1,6 @@
+project_access:
+  enabled: true
+  required_scopes: []
+  grants_json_bytes: 65536
+  body_bytes: 4096
+  request_timeout: 3s

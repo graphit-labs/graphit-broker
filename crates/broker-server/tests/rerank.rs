@@ -68,13 +68,7 @@ fn config(
         private(&root.join("ca.pem"), &pg.ca);
     }
     let issuer = BrokerAccessIssuer::new(ISSUER, AUDIENCE, "startup-key", &der).unwrap();
-    let example = include_str!("../../../docs/rust-broker-server.md")
-        .split_once("```yaml\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0;
+    let example = include_str!("fixtures/broker-server.yaml");
     let text = example
         .replace("127.0.0.1:8080", &address.to_string())
         .replace(
@@ -105,16 +99,7 @@ fn config(
     value["auth"]["issuer"] = json!(ISSUER);
     value["auth"]["audience"] = json!(AUDIENCE);
     if pg.is_none() {
-        let example = include_str!("../../../docs/rust-broker-server.md")
-            .split_once("## Select private SQLite")
-            .unwrap()
-            .1
-            .split_once("~~~yaml\n")
-            .unwrap()
-            .1
-            .split_once("~~~")
-            .unwrap()
-            .0;
+        let example = include_str!("fixtures/sqlite-database.yaml");
         let sqlite: Value = serde_saphyr::from_str(example).unwrap();
         value["database"] = sqlite["database"].clone();
         value["database"]["path"] = json!(root.join("private/broker.db"));

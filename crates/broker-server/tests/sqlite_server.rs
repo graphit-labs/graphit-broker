@@ -77,15 +77,6 @@ fn n(v: usize) -> NonZeroUsize {
 fn end() -> Instant {
     Instant::now() + Duration::from_secs(30)
 }
-fn block(doc: &str) -> &str {
-    doc.split_once("\x60\x60\x60yaml\n")
-        .or_else(|| doc.split_once("\x60\x60\x60yaml\r\n"))
-        .unwrap()
-        .1
-        .split_once("\x60\x60\x60")
-        .unwrap()
-        .0
-}
 fn address() -> SocketAddr {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -109,21 +100,13 @@ fn config(root: &Path, addr: SocketAddr) -> Value {
         &root.join("signing.pk8"),
         &Zeroizing::new(key.serialize_der()),
     );
-    let guide = include_str!("../../../docs/rust-broker-server.md");
-    let mut value: Value = serde_saphyr::from_str(block(guide)).unwrap();
+    let mut value: Value =
+        serde_saphyr::from_str(include_str!("fixtures/broker-server.yaml")).unwrap();
     value["server"]["address"] = json!(addr.to_string());
     value["server"]["public_url"] = json!(format!("http://{addr}"));
     value["server"]["shutdown_timeout"] = json!("3s");
-    let sqlite_section = guide.split_once("## Select private SQLite").unwrap().1;
-    let sqlite_example = sqlite_section
-        .split_once("~~~yaml\n")
-        .or_else(|| sqlite_section.split_once("~~~yaml\r\n"))
-        .unwrap()
-        .1
-        .split_once("~~~")
-        .unwrap()
-        .0;
-    let sqlite: Value = serde_saphyr::from_str(sqlite_example).unwrap();
+    let sqlite: Value =
+        serde_saphyr::from_str(include_str!("fixtures/sqlite-database.yaml")).unwrap();
     value["database"] = sqlite["database"].clone();
     value["auth"]["issuer"] = json!(format!("http://{addr}"));
     value["auth"]["pepper"] = json!(PEPPER);
@@ -380,20 +363,13 @@ async fn sqlite_binary_op_storage_and_native_presence() {
     let mut value = config(root.path(), addr);
     local_admin(&mut value);
     value["auth"]["local"]["mfa"]["required"] = json!(false);
-    let oidc: Value = serde_saphyr::from_str(block(include_str!(
-        "../../../docs/rust-oidc-token-exchange.md"
-    )))
-    .unwrap();
+    let oidc: Value = serde_saphyr::from_str(include_str!("fixtures/oidc.yaml")).unwrap();
     value["oidc"] = oidc["oidc"].clone();
     value["oidc"]["device_poll_interval"] = json!("1s");
-    let presence: Value =
-        serde_saphyr::from_str(block(include_str!("../../../docs/rust-presence-server.md")))
-            .unwrap();
+    let presence: Value = serde_saphyr::from_str(include_str!("fixtures/presence.yaml")).unwrap();
     value["presence"] = presence["presence"].clone();
-    let project: Value = serde_saphyr::from_str(block(include_str!(
-        "../../../docs/rust-project-access-http.md"
-    )))
-    .unwrap();
+    let project: Value =
+        serde_saphyr::from_str(include_str!("fixtures/project-access.yaml")).unwrap();
     value["project_access"] = project["project_access"].clone();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -965,15 +941,10 @@ async fn provision_fixture_user(path: &Path) {
     engine.close().await;
 }
 fn local_admin(value: &mut Value) {
-    let local: Value = serde_saphyr::from_str(block(include_str!(
-        "../../../docs/rust-admin-local-login.md"
-    )))
-    .unwrap();
+    let local: Value =
+        serde_saphyr::from_str(include_str!("fixtures/admin-local-login.yaml")).unwrap();
     value["auth"]["local"] = local["auth"]["local"].clone();
-    let admin: Value = serde_saphyr::from_str(block(include_str!(
-        "../../../docs/rust-admin-cookie-session.md"
-    )))
-    .unwrap();
+    let admin: Value = serde_saphyr::from_str(include_str!("fixtures/admin-cookie.yaml")).unwrap();
     value["administration"] = admin["administration"].clone();
     value["administration"]["cookie_secure"] = json!(false);
     value["administration"]["request_timeout"] = json!("20s");
@@ -1364,9 +1335,7 @@ async fn sqlite_binary_local_mfa_admin_current_authority_and_redacted_config() {
     );
     drop(db);
     // Select the explicit LOCAL composition on the same durable database.
-    let presence: Value =
-        serde_saphyr::from_str(block(include_str!("../../../docs/rust-presence-server.md")))
-            .unwrap();
+    let presence: Value = serde_saphyr::from_str(include_str!("fixtures/presence.yaml")).unwrap();
     value["presence"] = presence["presence"].clone();
     value["presence"]["authentication"] = json!({"type":"local_opaque","audience":"storage-api","identity_json_bytes":8192,"list":{"required_scopes":["presence-sdk"],"grants_json_bytes":65536,"inventory_json_bytes":65536,"query_bytes":4096,"request_timeout":"3s"}});
     value["presence"]["publish"]["required_scopes"] = json!(["presence-sdk"]);

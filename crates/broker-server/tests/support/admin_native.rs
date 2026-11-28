@@ -21,14 +21,6 @@ use tokio::process::{Child, Command};
 use zeroize::Zeroizing;
 pub(super) const AUDIENCE: &str = "storage-api";
 pub(super) const VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
-pub(super) fn block(doc: &str) -> &str {
-    doc.split_once("```yaml\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0
-}
 pub(super) fn address() -> SocketAddr {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -53,7 +45,7 @@ pub(super) fn files(root: &Path, ca: &[u8]) {
     private_file(&root.join("ca.pem"), ca);
 }
 pub(super) fn yaml(address: SocketAddr, pg: u16, op: &upstream::UpstreamFixture) -> String {
-    let base = block(include_str!("../../../../docs/rust-broker-server.md"))
+    let base = include_str!("../fixtures/broker-server.yaml")
         .replace("127.0.0.1:8080", &address.to_string())
         .replace(
             "  public_url: https://broker.example.test",
@@ -77,20 +69,15 @@ pub(super) fn yaml(address: SocketAddr, pg: u16, op: &upstream::UpstreamFixture)
         )
         .replace("  resource: https://broker.example.test/v1\n", "")
         .replace("\"${BROKER_PEPPER:?required}\"", cookie::PEPPER);
-    let federation = block(include_str!(
-        "../../../../docs/rust-admin-upstream-session.md"
-    ))
-    .strip_prefix("auth:\n")
-    .unwrap()
-    .replace("https://issuer.example.test", &op.issuer);
+    let federation = include_str!("../fixtures/admin-upstream-session.yaml")
+        .strip_prefix("auth:\n")
+        .unwrap()
+        .replace("https://issuer.example.test", &op.issuer);
     let base = base.replace("storage:\n", &format!("{federation}storage:\n"));
-    let cookie=block(include_str!("../../../../docs/rust-admin-cookie-session.md"))
+    let cookie=include_str!("../fixtures/admin-cookie.yaml")
         .replace("  cookie_secure: true","  cookie_secure: false")
         .replace("  cookie:\n","  local_bearer:\n    enabled: true\n    audience: explicit-admin-api\n    identity_json_bytes: 8192\n    required_scopes: [admin:session]\n  cookie:\n");
-    format!(
-        "{base}{}{cookie}",
-        block(include_str!("../../../../docs/rust-oidc-token-exchange.md"))
-    )
+    format!("{base}{}{cookie}", include_str!("../fixtures/oidc.yaml"))
 }
 pub(super) fn write(root: &Path, config: &str) -> PathBuf {
     let path = root.join("config.yaml");

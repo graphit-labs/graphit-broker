@@ -44,19 +44,15 @@ fn configuration(address: SocketAddr, pg: u16) -> Value {
         )
         .replace(oidc::PEPPER, cookie::PEPPER);
     let mut value: Value = serde_saphyr::from_str(&yaml).unwrap();
-    let local: Value = serde_saphyr::from_str(http::block(include_str!(
-        "../../../docs/rust-admin-local-login.md"
-    )))
-    .unwrap();
+    let local: Value =
+        serde_saphyr::from_str(include_str!("fixtures/admin-local-login.yaml")).unwrap();
     value["auth"]["local"] = local["auth"]["local"].clone();
     value["auth"]["local"]["mfa"]["required"] = json!(false);
     value
 }
 fn administration(enabled: bool, cookie_enabled: bool) -> Value {
-    let mut value: Value = serde_saphyr::from_str(http::block(include_str!(
-        "../../../docs/rust-admin-cookie-session.md"
-    )))
-    .unwrap();
+    let mut value: Value =
+        serde_saphyr::from_str(include_str!("fixtures/admin-cookie.yaml")).unwrap();
     value["administration"]["enabled"] = json!(enabled);
     value["administration"]["cookie"]["enabled"] = json!(cookie_enabled);
     value["administration"]["cookie_secure"] = json!(false);

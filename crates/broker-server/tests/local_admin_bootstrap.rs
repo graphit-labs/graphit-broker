@@ -31,14 +31,6 @@ fn n(v: usize) -> NonZeroUsize {
 fn end() -> Instant {
     Instant::now() + Duration::from_secs(30)
 }
-fn block(doc: &str) -> &str {
-    doc.split_once("\x60\x60\x60yaml\n")
-        .unwrap()
-        .1
-        .split_once("\x60\x60\x60")
-        .unwrap()
-        .0
-}
 fn address() -> SocketAddr {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -63,20 +55,11 @@ fn config(root: &Path, addr: SocketAddr) -> Value {
         &Zeroizing::new(key.serialize_der()),
     );
     let mut value: Value =
-        serde_saphyr::from_str(block(include_str!("../../../docs/rust-broker-server.md"))).unwrap();
+        serde_saphyr::from_str(include_str!("fixtures/broker-server.yaml")).unwrap();
     value["server"]["address"] = json!(addr.to_string());
     value["server"]["public_url"] = json!(format!("http://{addr}"));
     value["server"]["shutdown_timeout"] = json!("3s");
-    let sqlite_example = include_str!("../../../docs/rust-broker-server.md")
-        .split_once("## Select private SQLite")
-        .unwrap()
-        .1
-        .split_once("~~~yaml\n")
-        .unwrap()
-        .1
-        .split_once("~~~")
-        .unwrap()
-        .0;
+    let sqlite_example = include_str!("fixtures/sqlite-database.yaml");
     let sqlite: Value = serde_saphyr::from_str(sqlite_example).unwrap();
     value["database"] = sqlite["database"].clone();
     value["auth"]["issuer"] = json!(format!("http://{addr}"));
@@ -148,15 +131,10 @@ async fn stop(mut child: Child, success: bool) {
     let _ = (status, success);
 }
 fn local_admin(value: &mut Value) {
-    let local: Value = serde_saphyr::from_str(block(include_str!(
-        "../../../docs/rust-admin-local-login.md"
-    )))
-    .unwrap();
+    let local: Value =
+        serde_saphyr::from_str(include_str!("fixtures/admin-local-login.yaml")).unwrap();
     value["auth"]["local"] = local["auth"]["local"].clone();
-    let admin: Value = serde_saphyr::from_str(block(include_str!(
-        "../../../docs/rust-admin-cookie-session.md"
-    )))
-    .unwrap();
+    let admin: Value = serde_saphyr::from_str(include_str!("fixtures/admin-cookie.yaml")).unwrap();
     value["administration"] = admin["administration"].clone();
     value["administration"]["cookie_secure"] = json!(false);
     value["administration"]["request_timeout"] = json!("20s");
@@ -426,8 +404,7 @@ async fn postgres_cli_empty_database_to_changed_password_and_admin_cookie() {
     let root = tempfile::tempdir().unwrap();
     let addr = address();
     let mut value = config(root.path(), addr);
-    let base: Value =
-        serde_saphyr::from_str(block(include_str!("../../../docs/rust-broker-server.md"))).unwrap();
+    let base: Value = serde_saphyr::from_str(include_str!("fixtures/broker-server.yaml")).unwrap();
     value["database"] = base["database"].clone();
     value["database"]["host"] = json!("127.0.0.1");
     value["database"]["port"] = json!(fixture.port);

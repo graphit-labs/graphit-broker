@@ -2025,25 +2025,9 @@ mod tests {
         use std::io::Write;
         for enabled in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            let example = include_str!("../../../docs/rust-broker-server.md");
-            let yaml = example
-                .split_once("```yaml\n")
-                .unwrap()
-                .1
-                .split_once("```")
-                .unwrap()
-                .0;
+            let yaml = include_str!("../tests/fixtures/broker-server.yaml");
             let mut value: Value = serde_saphyr::from_str(yaml).unwrap();
-            let sqlite = example
-                .split_once("## Select private SQLite")
-                .unwrap()
-                .1
-                .split_once("~~~yaml\n")
-                .unwrap()
-                .1
-                .split_once("~~~")
-                .unwrap()
-                .0;
+            let sqlite = include_str!("../tests/fixtures/sqlite-database.yaml");
             value["database"] =
                 serde_saphyr::from_str::<Value>(sqlite).unwrap()["database"].clone();
             value["auth"]["pepper"] = json!("ephemeral-discovery-fixture-pepper-32bytes");

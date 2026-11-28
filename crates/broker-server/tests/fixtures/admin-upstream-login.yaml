@@ -1,0 +1,47 @@
+auth:
+  oidc:
+    - id: workforce
+      enabled: true
+      issuer: https://issuer.example.test
+      audiences: [graphit-broker-resource]
+      required_scopes: [admin:session]
+      allowed_algorithms: [EdDSA]
+      access_policy:
+        type: resource_audience
+        id_token_audiences: [graphit-admin, graphit-admin-confidential]
+      predicates: []
+      claims:
+        subject: preferred_username
+        username: preferred_username
+        name: name
+        email: email
+        organization: organization.id
+        teams: "$.groups[*].name"
+        scope: scope
+      limits:
+        token_bytes: 16384
+        response_bytes: 65536
+        keys: 16
+        selector_bytes: 512
+        claim_string_bytes: 2048
+        profile_json_bytes: 8192
+        teams: 32
+      request_timeout: 5s
+      cache_max_age: 5m
+      min_refresh_interval: 10ms
+      allow_loopback_http: false
+      ca_file: browser-ca.pem
+      ca_bytes: 8192
+      browser_clients:
+        - display_name: Workforce
+          client_id: graphit-admin
+          redirect_url: https://broker.example.test/oauth/oidc/callback
+          scopes: [profile, email]
+        - display_name: Workforce confidential
+          client_id: graphit-admin-confidential
+          client_secret: "${BROKER_BROWSER_CLIENT_SECRET:?required}"
+          redirect_url: https://broker.example.test/oauth/oidc/callback
+          scopes: [profile, email]
+          require_nonce: true
+          claims_source: id_token
+          id_token_additional_audiences: []

@@ -1,0 +1,35 @@
+services:
+  rerank:
+    enabled: true
+    revision: rerank-route-v1
+    max_documents: 1000
+    max_document_bytes: 1048576
+    max_batch: 200
+    request_timeout: 45s
+    required_scopes: []
+    request_body_bytes: 2097152
+    response_body_bytes: 1048576
+    identity_json_bytes: 8192
+    grants_json_bytes: 1048576
+    cache:
+      ttl: 5m
+      max_entries: 1000
+    upstream:
+      protocol: graphit-rerank-v1
+      model: deployed-reranker
+      model_revision: deployment-2026-10-20
+      recipe: deployed-native-rerank-v1
+      service_revision: upstream-rerank-route-v3
+      max_documents: 200
+      url: https://rerank.example.invalid/v1/rerank
+      transport:
+        request_body_bytes: 2097152
+        response_body_bytes: 1048576
+        url_bytes: 8192
+        header_bytes: 16384
+        header_count: 64
+        max_in_flight: 8
+        max_idle_per_host: 4
+        idle_timeout: 30s
+        max_certificates: 8
+        max_certificate_bytes: 1048576

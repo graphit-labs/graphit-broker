@@ -1,0 +1,23 @@
+presence:
+  enabled: true
+  authentication:
+    type: broker_jwt
+  heartbeat_timeout: 30s
+  broadcast_capacity: 32
+  publish:
+    required_scopes: []
+    grants_json_bytes: 65536
+    body_bytes: 65536
+    request_timeout: 3s
+  read:
+    required_scopes: []
+    grants_json_bytes: 65536
+    inventory_json_bytes: 65536
+    request_timeout: 3s
+  realtime:
+    required_scopes: []
+    grants_json_bytes: 65536
+    inventory_json_bytes: 65536
+    command_bytes: 65536
+    outbound_bytes: 65536
+    operation_timeout: 3s

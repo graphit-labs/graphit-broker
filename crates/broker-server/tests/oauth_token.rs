@@ -582,13 +582,7 @@ async fn broker_oidc_refresh_http_contract() {
     assert_eq!(storage(addr, &access).await.status(), 200);
     let cli = f.code(false, true).await;
     let first = value(post(addr, body(cli.code(), false, VERIFIER), None).await).await;
-    let example = include_str!("../../../docs/rust-oidc-refresh.md")
-        .split_once("```text\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0
+    let example = include_str!("fixtures/oidc-refresh-request.txt")
         .trim()
         .replace(
             "<opaque-native-P3-refresh>",

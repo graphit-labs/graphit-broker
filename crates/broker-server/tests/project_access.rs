@@ -31,17 +31,9 @@ const PROJECT: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const OTHER: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
 const ROUTE: &str = "/v1/project/access/authorize";
 const MODULES: [&str; 4] = ["task", "memory", "knowledge", "ast"];
-fn block(doc: &str) -> &str {
-    doc.split_once("```yaml\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0
-}
 fn base_yaml(address: SocketAddr, pg: u16) -> String {
     // The listener is local while the configured HTTPS issuer models the public origin.
-    let base = block(include_str!("../../../docs/rust-broker-server.md"))
+    let base = include_str!("fixtures/broker-server.yaml")
         .replace("127.0.0.1:8080", &address.to_string())
         .replace(
             "  public_url: https://broker.example.test",
@@ -71,15 +63,15 @@ fn base_yaml(address: SocketAddr, pg: u16) -> String {
         .replace("\"${BROKER_PEPPER:?required}\"", PEPPER);
     format!(
         "{base}{}{}",
-        block(include_str!("../../../docs/rust-oidc-token-exchange.md")).replace(
+        include_str!("fixtures/oidc.yaml").replace(
             "accepted_resources: [https://broker.example.test/v1]",
             &format!("accepted_resources: [{RESOURCE}]")
         ),
-        block(include_str!("../../../docs/rust-admin-session-http.md"))
+        include_str!("fixtures/admin-session.yaml")
     )
 }
 fn project_yaml() -> String {
-    block(include_str!("../../../docs/rust-project-access-http.md"))
+    include_str!("fixtures/project-access.yaml")
         .replace("required_scopes: []", "required_scopes: [openid]")
 }
 fn address() -> SocketAddr {

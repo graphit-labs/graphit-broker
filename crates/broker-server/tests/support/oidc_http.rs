@@ -15,17 +15,8 @@ use std::{
 };
 use tokio::process::{Child, Command};
 use zeroize::Zeroizing;
-pub fn block(doc: &str) -> &str {
-    doc.split_once("```yaml\n")
-        .or_else(|| doc.split_once("```yaml\r\n"))
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0
-}
 pub fn yaml(address: SocketAddr, pg: u16) -> String {
-    let base = block(include_str!("../../../../docs/rust-broker-server.md"))
+    let base = include_str!("../fixtures/broker-server.yaml")
         .replace("127.0.0.1:8080", &address.to_string())
         .replace(
             "  public_url: https://broker.example.test",
@@ -52,7 +43,7 @@ pub fn yaml(address: SocketAddr, pg: u16) -> String {
         .replace("\"${BROKER_PEPPER:?required}\"", PEPPER);
     format!(
         "{base}{}",
-        block(include_str!("../../../../docs/rust-oidc-token-exchange.md")).replace(
+        include_str!("../fixtures/oidc.yaml").replace(
             "accepted_resources: [https://broker.example.test/v1]",
             &format!("accepted_resources: [{RESOURCE}]")
         )

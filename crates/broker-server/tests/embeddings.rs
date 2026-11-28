@@ -53,13 +53,7 @@ fn config(
     private(&root.join("signing.pk8"), &der);
     private(&root.join("ca.pem"), &pg.ca);
     let issuer = BrokerAccessIssuer::new(ISSUER, AUDIENCE, "startup-key", &der).unwrap();
-    let example = include_str!("../../../docs/rust-broker-server.md")
-        .split_once("```yaml\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0;
+    let example = include_str!("fixtures/broker-server.yaml");
     let text = example
         .replace("127.0.0.1:8080", &address.to_string())
         .replace(
