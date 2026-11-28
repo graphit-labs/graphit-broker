@@ -8,7 +8,7 @@ use axum::{
 use graphit_core::file_lock::Cancellation;
 use headers::{Authorization, Header, authorization::Bearer};
 use serde::Serialize;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A request timeout is usable when it is positive and representable from now.
 pub(crate) fn valid_timeout(timeout: Duration) -> bool {
@@ -34,6 +34,14 @@ impl Drop for RequestCancellation {
     fn drop(&mut self) {
         self.0.cancel();
     }
+}
+
+/// A router layer that marks every response `Cache-Control: no-store`.
+pub(crate) fn no_store_layer() -> tower_http::set_header::SetResponseHeaderLayer<HeaderValue> {
+    tower_http::set_header::SetResponseHeaderLayer::overriding(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    )
 }
 
 /// Credential and token responses must never be cached.
@@ -93,4 +101,64 @@ pub(crate) fn model_error(
         return challenge(response, "Bearer");
     }
     response
+}
+
+/// HTTP dates end before the year 10000.
+const HTTP_DATE_EXCLUSIVE_SECONDS: u64 = 253_402_300_800;
+
+/// A sensitive `Set-Cookie` value with `Path=/`, `HttpOnly`, `SameSite=Lax`, optionally
+/// `Secure`, and both `Max-Age` and `Expires`. None when the expiry is not an HTTP date.
+pub(crate) fn private_cookie(
+    name: &str,
+    value: &str,
+    expiry: SystemTime,
+    max_age: u64,
+    secure: bool,
+) -> Option<HeaderValue> {
+    use cookie::{Cookie, SameSite, time};
+    let unix = expiry.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    if unix >= HTTP_DATE_EXCLUSIVE_SECONDS {
+        return None;
+    }
+    let cookie = Cookie::build((name, value))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .secure(secure)
+        .max_age(time::Duration::seconds(i64::try_from(max_age).ok()?))
+        .expires(time::OffsetDateTime::from_unix_timestamp(i64::try_from(unix).ok()?).ok()?)
+        .build();
+    let mut header = HeaderValue::from_str(&cookie.to_string()).ok()?;
+    header.set_sensitive(true);
+    Some(header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn private_cookie_keeps_flags_and_the_http_date_bound() {
+        let expiry = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let value = private_cookie("session", "raw", expiry, 60, true).unwrap();
+        let text = value.to_str().unwrap();
+        assert!(text.starts_with("session=raw; "), "{text}");
+        for flag in [
+            "; HttpOnly",
+            "; SameSite=Lax",
+            "; Secure",
+            "; Path=/",
+            "; Max-Age=60",
+            "; Expires=Tue, 14 Nov 2023 22:13:20 GMT",
+        ] {
+            assert!(text.contains(flag), "{text}");
+        }
+        assert!(value.is_sensitive());
+        let plain = private_cookie("session", "", UNIX_EPOCH + Duration::from_secs(1), 0, false);
+        assert!(!plain.unwrap().to_str().unwrap().contains("Secure"));
+        let limit = UNIX_EPOCH + Duration::from_secs(HTTP_DATE_EXCLUSIVE_SECONDS);
+        assert!(private_cookie("session", "raw", limit, 60, true).is_none());
+        assert!(
+            private_cookie("session", "raw", limit - Duration::from_secs(1), 60, true).is_some()
+        );
+    }
 }

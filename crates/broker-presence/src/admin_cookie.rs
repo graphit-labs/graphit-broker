@@ -4,7 +4,6 @@ use broker_control::{
     AdminCookieSessionError, AdminCookieSessionLimits, AdminCookieSessionPolicy, ControlError,
     IssuedAdminCookie,
 };
-use headers::{Expires, Header};
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Copy, Debug)]
@@ -52,14 +51,6 @@ fn header(
     seconds: u64,
     secure: bool,
 ) -> Result<HeaderValue, ControlError> {
-    let mut values = Vec::new();
-    Expires::from(expiry).encode(&mut values);
-    let date = values
-        .first()
-        .and_then(|v| v.to_str().ok())
-        .ok_or(ControlError::Clock)?;
-    let mut value=HeaderValue::from_str(&format!("graphit_admin_session={raw}; Path=/; HttpOnly; SameSite=Lax; Expires={date}; Max-Age={seconds}{}",if secure { "; Secure" } else { "" }))
-        .map_err(|_|ControlError::InvalidSession)?;
-    value.set_sensitive(true);
-    Ok(value)
+    crate::http::private_cookie("graphit_admin_session", raw, expiry, seconds, secure)
+        .ok_or(ControlError::Clock)
 }

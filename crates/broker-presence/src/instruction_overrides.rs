@@ -3,7 +3,7 @@ use crate::{HttpFailure, authentication_failure, bearer, hub_access};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -131,15 +131,7 @@ pub fn instruction_overrides_router(
             get(admin_read).put(admin_write),
         )
         .layer(DefaultBodyLimit::max(MAX_BYTES))
-        .layer(axum::middleware::map_response(
-            |mut response: Response| async move {
-                response.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    "no-store".parse().expect("static header"),
-                );
-                response
-            },
-        ))
+        .layer(crate::http::no_store_layer())
         .with_state(Arc::new(Shared {
             store,
             verifier,

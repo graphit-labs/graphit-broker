@@ -14,7 +14,7 @@ use broker_control::{
     PostgresControlStore, SqliteControlStore, UpstreamBearerVerifier, UpstreamLoginCallback,
     UpstreamLoginError, UpstreamLoginFailure, upstream_login_purpose_hint,
 };
-use headers::{Cookie, Expires, Header};
+use headers::{Cookie, Header};
 use sha2::{Digest, Sha256};
 use std::{
     fmt::Write,
@@ -176,19 +176,8 @@ fn flow_cookie(
     seconds: u64,
     secure: bool,
 ) -> Result<HeaderValue, ControlError> {
-    let mut values = Vec::new();
-    Expires::from(expiry).encode(&mut values);
-    let date = values
-        .first()
-        .and_then(|v| v.to_str().ok())
-        .ok_or(ControlError::Clock)?;
-    let mut value = HeaderValue::from_str(&format!(
-        "{name}={binding}; Path=/; HttpOnly; SameSite=Lax; Expires={date}; Max-Age={seconds}{}",
-        if secure { "; Secure" } else { "" }
-    ))
-    .map_err(|_| ControlError::InvalidFlow)?;
-    value.set_sensitive(true);
-    Ok(value)
+    crate::http::private_cookie(name, binding, expiry, seconds, secure)
+        .ok_or(ControlError::InvalidFlow)
 }
 /// Encode the genuine issued flow without renewing its expiry or Original.
 pub fn upstream_login_flow_cookie(

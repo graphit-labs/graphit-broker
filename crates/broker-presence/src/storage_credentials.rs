@@ -7,7 +7,6 @@ use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, FromRequest, Request, State},
     http::{StatusCode, header},
-    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{any, post},
 };
@@ -172,15 +171,7 @@ fn valid_config(scopes: &[String], timeout: Duration) -> bool {
     crate::http::valid_timeout(timeout) && !scopes.iter().any(|s| s.trim().is_empty())
 }
 fn finish(router: Router) -> Router {
-    finalize_inventory_routes(router).layer(middleware::from_fn(no_store))
-}
-async fn no_store(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        headers::HeaderValue::from_static("no-store"),
-    );
-    response
+    finalize_inventory_routes(router).layer(crate::http::no_store_layer())
 }
 fn disabled_router() -> Router {
     finish(Router::new().route(

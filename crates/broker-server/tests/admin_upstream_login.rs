@@ -199,7 +199,9 @@ impl Native {
             })
             .unwrap();
         assert!(
-            binding.contains("; Path=/; HttpOnly; SameSite=Lax;") && binding.contains("Max-Age=")
+            ["; Path=/", "; HttpOnly", "; SameSite=Lax", "Max-Age="]
+                .iter()
+                .all(|flag| binding.contains(flag))
         );
         (
             Url::parse(response.headers()["location"].to_str().unwrap()).unwrap(),

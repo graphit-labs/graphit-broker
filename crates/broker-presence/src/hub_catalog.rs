@@ -3,7 +3,7 @@ use super::{HttpFailure, finalize_inventory_routes, hub_access};
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -166,10 +166,5 @@ async fn projects(
     .map_err(|_| failure(HubCatalogError::Deadline))?
     .map_err(failure)?;
     resolved.check().map_err(hub_access::failure)?;
-    let mut response = Json(page).into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        "no-store".parse().expect("static header"),
-    );
-    Ok(response)
+    Ok(crate::http::no_store(Json(page).into_response()))
 }

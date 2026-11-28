@@ -170,15 +170,7 @@ pub fn sqlite_admin_read_router(
 
 fn sqlite_routes(state: ReadState) -> Router {
     routes(state).layer(axum::middleware::map_response(
-        |mut response: Response| async move {
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response
-                .headers_mut()
-                .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-            response
-        },
+        |response: Response| async move { crate::http::no_store(response) },
     ))
 }
 

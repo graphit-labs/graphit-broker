@@ -6,8 +6,7 @@ use super::{
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Path, Request, State, rejection::PathRejection},
-    http::{StatusCode, header},
-    middleware::{self, Next},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, put},
 };
@@ -216,15 +215,7 @@ fn inventory_routes(
         verifier,
         config: read,
     }));
-    Ok(inventory_route(publish.merge(read)).layer(middleware::from_fn(no_store)))
-}
-async fn no_store(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        headers::HeaderValue::from_static("no-store"),
-    );
-    response
+    Ok(inventory_route(publish.merge(read)).layer(crate::http::no_store_layer()))
 }
 use broker_now_wire::MapOnly;
 #[derive(Deserialize)]
