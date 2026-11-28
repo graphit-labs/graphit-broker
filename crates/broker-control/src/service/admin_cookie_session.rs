@@ -24,36 +24,28 @@ use std::{
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-struct CookieData {
-    profile: SessionProfile,
-    principal: SessionPrincipal,
-    roles: Vec<String>,
-    permissions: Vec<SystemPermission>,
-}
-enum CookieIdentity {
-    Local(CookieData),
-    Federated { data: CookieData, claims: bool },
-}
 pub(super) struct CookieObservation {
-    pub(super) proof: CookieReadProof,
+    pub(super) identity: CookieIdentity,
     pub(super) csrf: Zeroizing<String>,
     pub(super) window: CookieWindow,
 }
-// Closed identity variants stay private to trusted crate-internal SQL observers.
-pub(crate) struct CookieReadProof(CookieIdentity);
-impl CookieReadProof {
+/// Who a cookie session currently reads as, loaded from SQL.
+pub(crate) struct CookieIdentity {
+    pub(crate) profile: SessionProfile,
+    pub(crate) principal: SessionPrincipal,
+    pub(crate) roles: Vec<String>,
+    pub(crate) permissions: Vec<SystemPermission>,
+    /// `claims` when the roles came from upstream token claims, else `database`.
+    pub(crate) role_source: &'static str,
+}
+impl CookieIdentity {
     pub(crate) fn local(
         profile: SessionProfile,
         principal: SessionPrincipal,
         roles: Vec<String>,
         permissions: Vec<SystemPermission>,
     ) -> Self {
-        Self(CookieIdentity::Local(CookieData {
-            profile,
-            principal,
-            roles,
-            permissions,
-        }))
+        Self::federated(profile, principal, roles, permissions, false)
     }
     pub(crate) fn federated(
         profile: SessionProfile,
@@ -62,37 +54,12 @@ impl CookieReadProof {
         permissions: Vec<SystemPermission>,
         claims: bool,
     ) -> Self {
-        Self(CookieIdentity::Federated {
-            data: CookieData {
-                profile,
-                principal,
-                roles,
-                permissions,
-            },
-            claims,
-        })
-    }
-    fn data(&self) -> &CookieData {
-        match &self.0 {
-            CookieIdentity::Local(data) | CookieIdentity::Federated { data, .. } => data,
-        }
-    }
-    pub(crate) fn profile(&self) -> &SessionProfile {
-        &self.data().profile
-    }
-    pub(crate) fn principal(&self) -> &SessionPrincipal {
-        &self.data().principal
-    }
-    pub(crate) fn roles(&self) -> &[String] {
-        &self.data().roles
-    }
-    pub(crate) fn permissions(&self) -> &[SystemPermission] {
-        &self.data().permissions
-    }
-    pub(crate) fn role_source(&self) -> &'static str {
-        match self.0 {
-            CookieIdentity::Federated { claims: true, .. } => "claims",
-            _ => "database",
+        Self {
+            profile,
+            principal,
+            roles,
+            permissions,
+            role_source: if claims { "claims" } else { "database" },
         }
     }
 }
@@ -336,7 +303,6 @@ impl PostgresAdminCookieSessions<'_, '_> {
             window,
             original,
         };
-        result.check()?;
         Ok(result)
     }
     pub async fn issue_local(
@@ -432,7 +398,6 @@ impl PostgresAdminCookieSessions<'_, '_> {
             window,
             original,
         };
-        result.check()?;
         Ok(result)
     }
     pub async fn read(
@@ -496,7 +461,7 @@ impl PostgresAdminCookieSessions<'_, '_> {
             gate(end, &observation.window)?;
             committed?;
             Ok(AdminCookieReadSession {
-                proof: observation.proof,
+                identity: observation.identity,
                 csrf: observation.csrf,
                 window: observation.window,
                 original,
@@ -511,7 +476,6 @@ impl PostgresAdminCookieSessions<'_, '_> {
             return Err(ControlError::Deadline.into());
         }
         let result = outcome?;
-        result.check()?;
         Ok(result)
     }
     // Authentication/current action are observed on the caller's transaction,
@@ -583,7 +547,7 @@ impl PostgresAdminCookieSessions<'_, '_> {
                     end,
                 )
                 .await?;
-                Ok::<_, Error>(CookieReadProof::local(
+                Ok::<_, Error>(CookieIdentity::local(
                     profile,
                     principal,
                     roles,
@@ -617,7 +581,7 @@ impl PostgresAdminCookieSessions<'_, '_> {
                     teams: p.teams.clone(),
                     local_user_revision: 0,
                 };
-                Ok(CookieReadProof::federated(
+                Ok(CookieIdentity::federated(
                     profile,
                     principal,
                     roles,
@@ -630,22 +594,19 @@ impl PostgresAdminCookieSessions<'_, '_> {
         .unwrap_or_else(|_| Err(ControlError::Deadline.into()));
         gate(end, &window)?;
         Ok(CookieObservation {
-            proof: outcome?,
+            identity: outcome?,
             csrf: Zeroizing::new(session.csrf_token().to_owned()),
             window,
         })
     }
-    pub(super) async fn read_admin<'a>(
+    pub(super) async fn read_admin(
         &self,
         raw: &str,
         request: crate::AdminReadRequest<'_>,
         limits: crate::AdminReadLimits,
         original: Instant,
-    ) -> Result<crate::AdminReadResult<'a>, crate::AdminReadError> {
-        use crate::{
-            AdminReadError as ReadError,
-            admin_read::{ReadWitness, cookie_authorization},
-        };
+    ) -> Result<crate::AdminReadResult, crate::AdminReadError> {
+        use crate::{AdminReadError as ReadError, admin_read::cookie_authorization};
         let end = bounded_deadline(original, self.store.budgets.operation_timeout)?;
         let clock = CookieClock::capture();
         let hash = self.hash(raw).map_err(cookie_authorization)?;
@@ -688,8 +649,8 @@ impl PostgresAdminCookieSessions<'_, '_> {
                     &mut tx,
                     &request,
                     limits,
-                    observation.proof.profile(),
-                    observation.proof.principal(),
+                    &observation.identity.profile,
+                    &observation.identity.principal,
                     wait,
                 )
                 .await?;
@@ -716,12 +677,9 @@ impl PostgresAdminCookieSessions<'_, '_> {
             gate(end, &observation.window).map_err(cookie_authorization)?;
             let payload = result?;
             let result = crate::AdminReadResult {
-                witness: ReadWitness::Cookie(observation.window),
-                original: end,
                 body: payload.body,
                 revision: payload.revision,
             };
-            result.check()?;
             Ok(result)
         })
         .await
@@ -804,7 +762,6 @@ impl PostgresAdminCookieSessions<'_, '_> {
             return Err(ControlError::Deadline.into());
         }
         let result = outcome?;
-        result.check()?;
         Ok(result)
     }
 }

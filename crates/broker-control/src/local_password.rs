@@ -140,7 +140,7 @@ impl LocalPasswordEngine {
             return Err(LocalPasswordError::InvalidPassword.into());
         }
         let password = Zeroizing::new(password.to_owned());
-        self.work(original, None, move |hasher| {
+        self.work(original, move |hasher| {
             hasher.hash(&password).map_err(Into::into)
         })
         .await
@@ -163,7 +163,7 @@ impl LocalPasswordEngine {
             |value| Arc::new(Zeroizing::new(value.to_owned())),
         );
         let password = Zeroizing::new(password.to_owned());
-        self.work(original, None, move |hasher| {
+        self.work(original, move |hasher| {
             let matched = hasher.verify(&password, &hash)?;
             Ok(eligible && matched)
         })
@@ -175,7 +175,7 @@ impl LocalPasswordEngine {
         phc: Option<&str>,
         lease: Arc<PasswordWorkLease>,
         original: Instant,
-    ) -> Result<AdmittedPasswordCheck, LocalPasswordAdmissionError> {
+    ) -> Result<bool, LocalPasswordAdmissionError> {
         if password.len() > LOCAL_PASSWORD_MAX_BYTES {
             return Err(LocalPasswordAdmissionError::Password(
                 LocalPasswordError::InvalidPassword,
@@ -188,22 +188,16 @@ impl LocalPasswordEngine {
             |value| Arc::new(Zeroizing::new(value.to_owned())),
         );
         let password = Zeroizing::new(password.to_owned());
-        self.work(original, Some(Arc::clone(&lease)), move |hasher| {
-            let _lease = lease;
-            // Recheck after both the physical semaphore and the blocking scheduler
-            // queue. Only the actual SDK result creates incorrect-password evidence.
-            _lease.recheck_attempt(original)?;
+        self.work(original, move |hasher| {
+            // A lockout may have started while this attempt waited for a worker.
+            lease.check_work(original)?;
+            if let Some(wait) = lease.locked_for() {
+                return Err(LocalPasswordAdmissionError::RateLimited(wait));
+            }
             let matched = hasher
                 .verify(&password, &hash)
                 .map_err(LocalPasswordVerificationError::from)?;
-            Ok(AdmittedPasswordCheck {
-                matched: eligible && matched,
-                incorrect: if matched {
-                    None
-                } else {
-                    Some(WrongPasswordEvidence { _private: () })
-                },
-            })
+            Ok(eligible && matched)
         })
         .await
     }
@@ -224,9 +218,8 @@ impl LocalPasswordEngine {
             |value| Arc::new(Zeroizing::new(value.to_owned())),
         );
         let password = Zeroizing::new(password.to_owned());
-        self.work(original, Some(Arc::clone(&lease)), move |hasher| {
-            let _lease = lease;
-            _lease.check_work(original)?;
+        self.work(original, move |hasher| {
+            lease.check_work(original)?;
             Ok(eligible && hasher.verify(&password, &hash)?)
         })
         .await
@@ -241,9 +234,8 @@ impl LocalPasswordEngine {
             return Err(LocalPasswordError::InvalidPassword.into());
         }
         let password = Zeroizing::new(password.to_owned());
-        self.work(original, Some(Arc::clone(&lease)), move |hasher| {
-            let _lease = lease;
-            _lease.check_work(original)?;
+        self.work(original, move |hasher| {
+            lease.check_work(original)?;
             hasher.hash(&password).map_err(Into::into)
         })
         .await
@@ -254,7 +246,6 @@ impl LocalPasswordEngine {
     >(
         &self,
         original: Instant,
-        logical: Option<Arc<PasswordWorkLease>>,
         operation: impl FnOnce(&LocalPasswordHasher) -> Result<T, E> + Send + 'static,
     ) -> Result<T, E> {
         ensure_time(original).map_err(E::from)?;
@@ -268,10 +259,9 @@ impl LocalPasswordEngine {
         let worker = self
             .workers
             .spawn(original, move || {
-                // Binding owns admission throughout actual work; never return a permit
-                // merely because an async waiter has been cancelled or timed out.
+                // The worker owns its permit (and any captured lease) until the KDF
+                // finishes, even after the async waiter is cancelled or times out.
                 let _permit = permit;
-                let _logical = logical;
                 ensure_time(original).map_err(E::from)?;
                 let result = operation(&hasher)?;
                 ensure_time(original).map_err(E::from)?;
@@ -322,21 +312,6 @@ async fn join<T: Send + 'static, E: From<LocalPasswordVerificationError> + From<
         })??;
     ensure_time(original).map_err(E::from)?;
     Ok(result)
-}
-pub(crate) struct WrongPasswordEvidence {
-    _private: (),
-}
-pub(crate) struct AdmittedPasswordCheck {
-    matched: bool,
-    incorrect: Option<WrongPasswordEvidence>,
-}
-impl AdmittedPasswordCheck {
-    pub(crate) fn matched(&self) -> bool {
-        self.matched
-    }
-    pub(crate) fn into_incorrect(self) -> Option<WrongPasswordEvidence> {
-        self.incorrect
-    }
 }
 pub(crate) fn ensure_time(original: Instant) -> Result<(), LocalPasswordVerificationError> {
     if Instant::now() >= original {
@@ -475,19 +450,15 @@ mod tests {
         let caller = tokio::spawn(async move {
             let password = Zeroizing::new("a genuine sufficiently long native password".to_owned());
             worker_owner
-                .work(
-                    Instant::now() + Duration::from_millis(100),
-                    None,
-                    move |hasher| {
-                        started.send(()).unwrap();
-                        let hash = hasher.hash(&password)?;
-                        completed.send(()).unwrap();
-                        // Keep the real result and worker-owned permit until the
-                        // caller has expired. Sender drop also unblocks a failed test.
-                        let _ = released.recv();
-                        Ok::<_, LocalPasswordVerificationError>(hash)
-                    },
-                )
+                .work(Instant::now() + Duration::from_millis(100), move |hasher| {
+                    started.send(()).unwrap();
+                    let hash = hasher.hash(&password)?;
+                    completed.send(()).unwrap();
+                    // Keep the real result and worker-owned permit until the
+                    // caller has expired. Sender drop also unblocks a failed test.
+                    let _ = released.recv();
+                    Ok::<_, LocalPasswordVerificationError>(hash)
+                })
                 .await
         });
         tokio::time::timeout_at(end().into(), entered)

@@ -1,5 +1,4 @@
 //! Exercise the installed executable boundary, including streams and exit codes.
-use serde_json::Value;
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -27,10 +26,7 @@ fn help_version_and_usage_are_offline_and_do_not_echo_secrets() {
         assert!(out.status.success(), "{out:?}");
         assert!(out.stderr.is_empty(), "{out:?}");
         let help = String::from_utf8(out.stdout).unwrap();
-        assert!(
-            help.contains("--json") && help.contains("--config <FILE>"),
-            "{help}"
-        );
+        assert!(help.contains("--config <FILE>"), "{help}");
         assert!(!help.contains('\u{1b}'));
     }
     let out = run(&["--version"]);
@@ -46,8 +42,8 @@ fn help_version_and_usage_are_offline_and_do_not_echo_secrets() {
             "--password-stdin",
             "secret-should-not-print",
         ],
-        vec!["--json", "healthcheck"],
         vec!["--json", "serve"],
+        vec!["healthcheck"],
         vec!["--check-config"],
         vec!["--bootstrap-admin-stdin"],
         vec!["--healthcheck", "http://localhost/healthz"],
@@ -57,36 +53,21 @@ fn help_version_and_usage_are_offline_and_do_not_echo_secrets() {
         assert!(out.stdout.is_empty());
         let error = String::from_utf8(out.stderr).unwrap();
         assert!(!error.contains("secret-should-not-print"));
-        if args.contains(&"--json") {
-            let error: Value = serde_json::from_str(&error).unwrap();
-            assert_eq!(error["error"]["code"], "usage");
-        } else {
-            assert!(error.starts_with("Error:"));
-            assert!(error.contains("Next:"));
-        }
+        assert!(error.starts_with("Error:"), "{error}");
     }
 }
 #[test]
-fn missing_config_reports_text_or_json_without_echoing_contents() {
-    for args in [vec!["check-config"], vec!["check-config", "--json"]] {
-        let out = Command::new(env!("CARGO_BIN_EXE_graphit-broker"))
-            .env("GRAPHIT_BROKER_CONFIG", "missing-secret-config-file")
-            .args(args.clone())
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(1));
-        assert!(out.stdout.is_empty());
-        let error = String::from_utf8(out.stderr).unwrap();
-        assert!(!error.contains("missing-secret-config-file"));
-        if args.contains(&"--json") {
-            assert_eq!(
-                serde_json::from_str::<Value>(&error).unwrap()["error"]["code"],
-                "configuration"
-            );
-        } else {
-            assert!(error.starts_with("Error: configuration file unavailable."));
-        }
-    }
+fn missing_config_reports_a_plain_error_without_echoing_contents() {
+    let out = Command::new(env!("CARGO_BIN_EXE_graphit-broker"))
+        .env("GRAPHIT_BROKER_CONFIG", "missing-secret-config-file")
+        .arg("check-config")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(!error.contains("missing-secret-config-file"));
+    assert_eq!(error, "Error: configuration file unavailable.\n");
 }
 fn health(args: &[&str], status: &str) -> Output {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -116,21 +97,11 @@ fn healthcheck_ignores_config_and_preserves_http_status_contract() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"Broker is healthy.\n");
     assert!(out.stderr.is_empty());
-    let out = health(&["--json", "healthcheck", "--url"], "200 OK");
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["operation"],
-        "healthcheck"
-    );
-    assert!(out.stderr.is_empty());
     for status in ["302 Found", "503 Service Unavailable"] {
-        let out = health(&["healthcheck", "--json", "--url"], status);
+        let out = health(&["healthcheck", "--url"], status);
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stdout.is_empty());
-        assert_eq!(
-            serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"]["code"],
-            "listener"
-        );
+        assert_eq!(out.stderr, b"Error: healthcheck request failed.\n");
     }
     for url in [
         "file:///secret",

@@ -12,13 +12,12 @@ use broker_control::{
     SystemAction, SystemPermission, UpstreamBearerVerifier,
 };
 use graphit_core::{
-    file_lock::{Cancellation, FileLock},
+    file_lock::Cancellation,
     local_files::{atomic_replace, read_regular},
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    io,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
@@ -82,21 +81,13 @@ fn load(path: &Path) -> Result<Document, HttpFailure> {
     Ok(document)
 }
 
+/// Writes the whole document atomically; the last write wins and bumps the revision.
 fn save(path: &Path, mut next: Document) -> Result<Document, HttpFailure> {
     validate(&next)?;
-    let conflict = || HttpFailure::new(StatusCode::CONFLICT, "instruction_revision_conflict");
-    let _lock =
-        FileLock::try_acquire(path.with_extension("instructions.lock")).map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
-                conflict()
-            } else {
-                unavailable()
-            }
-        })?;
-    if load(path)?.revision != next.revision {
-        return Err(conflict());
-    }
-    next.revision = next.revision.checked_add(1).ok_or_else(unavailable)?;
+    next.revision = load(path)?
+        .revision
+        .checked_add(1)
+        .ok_or_else(unavailable)?;
     let bytes = serde_json::to_vec(&next).map_err(|_| unavailable())?;
     if bytes.len() > MAX_BYTES {
         return Err(HttpFailure::new(

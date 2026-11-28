@@ -147,15 +147,14 @@ fn cookie(response: &reqwest::Response) -> Zeroizing<String> {
     Zeroizing::new(value.split(';').next().unwrap().to_owned())
 }
 async fn bootstrap(path: &Path, bytes: &[u8]) -> std::process::Output {
-    bootstrap_with_format(path, bytes, false).await
+    bootstrap_with_flag(path, bytes, true).await
 }
-async fn bootstrap_with_format(path: &Path, bytes: &[u8], json: bool) -> std::process::Output {
+async fn bootstrap_with_flag(path: &Path, bytes: &[u8], flag: bool) -> std::process::Output {
     let mut c = command();
-    c.args(["--config", path.to_str().unwrap()]);
-    if json {
-        c.args(["bootstrap-admin", "--password-stdin", "--json"]);
-    } else {
-        c.args(["bootstrap-admin", "--password-stdin"]);
+    c.args(["--config", path.to_str().unwrap(), "bootstrap-admin"]);
+    // `--password-stdin` is optional: the password is always read from stdin.
+    if flag {
+        c.arg("--password-stdin");
     }
     let mut child = c
         .stdin(Stdio::piped())
@@ -185,7 +184,7 @@ fn already_initialized(output: &std::process::Output) {
     assert!(!output.status.success());
     assert_eq!(
         output.stderr,
-        b"Error: local user catalog is already initialized.\nNext: Sign in with an existing administrator; bootstrap requires an empty LOCAL user catalog.\n"
+        b"Error: local user catalog is already initialized.\n"
     );
     assert!(output.stdout.is_empty());
 }
@@ -312,21 +311,14 @@ async fn sqlite_cli_empty_database_to_changed_password_and_admin_cookie() {
         // The bootstrap must not bind a listener or create storage volumes.
         let occupied = std::net::TcpListener::bind(addr).unwrap();
         let output =
-            bootstrap_with_format(&path, format!("{PASSWORD}\r\n").as_bytes(), required).await;
+            bootstrap_with_flag(&path, format!("{PASSWORD}\r\n").as_bytes(), required).await;
         output_has_no_secrets(&output);
         assert!(
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        if required {
-            assert_eq!(
-                serde_json::from_slice::<Value>(&output.stdout).unwrap()["operation"],
-                "bootstrap_admin"
-            );
-        } else {
-            assert_eq!(output.stdout, b"Local administrator created.\n");
-        }
+        assert_eq!(output.stdout, b"Local administrator created.\n");
         assert!(!root.path().join("volume").exists());
         drop(occupied);
         let dbpath = root.path().join("private/broker.db");

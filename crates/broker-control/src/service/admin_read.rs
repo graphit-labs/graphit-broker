@@ -7,10 +7,7 @@ use crate::{
     AdminBrokerSessionError, AdminReadAuthentication, AdminReadError as Error, AdminReadKind,
     AdminReadLimits, AdminReadRequest, AdminReadResult, BrokerAccessError, ControlError,
     ResourceGrantReadError, SessionPrincipal, SessionProfile,
-    admin_read::{
-        ReadWitness,
-        projection::{self as payload, check, encode},
-    },
+    admin_read::projection::{self as payload, check, encode},
     identity::safe_identity_segment,
     upstream_oidc::VerifiedUpstreamBearer,
 };
@@ -70,9 +67,9 @@ impl PostgresAdminReads<'_> {
         authentication: AdminReadAuthentication<'a, '_>,
         request: AdminReadRequest<'_>,
         original: Instant,
-    ) -> Result<AdminReadResult<'a>, Error> {
+    ) -> Result<AdminReadResult, Error> {
         let end = bounded_deadline(original, self.store.budgets.operation_timeout)?;
-        let (witness, payload) = match authentication {
+        let payload = match authentication {
             AdminReadAuthentication::Broker { verifier, proof } => {
                 gate(&LocalAdminProof::Broker(&proof), end)?;
                 if !proof.owned_by(verifier) {
@@ -80,10 +77,8 @@ impl PostgresAdminReads<'_> {
                         AdminBrokerSessionError::from(BrokerAccessError::InvalidToken).into(),
                     );
                 }
-                let payload = self
-                    .local(&LocalAdminProof::Broker(&proof), &request, end)
-                    .await?;
-                (ReadWitness::Broker(proof), payload)
+                self.local(&LocalAdminProof::Broker(&proof), &request, end)
+                    .await?
             }
             AdminReadAuthentication::Opaque {
                 raw,
@@ -98,15 +93,12 @@ impl PostgresAdminReads<'_> {
                     .verify(raw, required_scopes, end)
                     .await
                     .map_err(crate::admin_local_bearer_session::verification_error)?;
-                let payload = self
-                    .local(&LocalAdminProof::Opaque(&proof), &request, end)
-                    .await?;
-                (ReadWitness::Opaque(proof), payload)
+                self.local(&LocalAdminProof::Opaque(&proof), &request, end)
+                    .await?
             }
             AdminReadAuthentication::Upstream { raw, verifier } => {
                 let proof = verifier.verify(raw, end).await?;
-                let payload = self.upstream(&proof, &request, end).await?;
-                (ReadWitness::Upstream(proof), payload)
+                self.upstream(&proof, &request, end).await?
             }
             AdminReadAuthentication::Cookie {
                 raw,
@@ -141,12 +133,9 @@ impl PostgresAdminReads<'_> {
             }
         };
         let result = AdminReadResult {
-            witness,
-            original: end,
             body: payload.body,
             revision: payload.revision,
         };
-        result.check()?;
         Ok(result)
     }
     async fn local(

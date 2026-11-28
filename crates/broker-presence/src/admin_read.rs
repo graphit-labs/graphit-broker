@@ -394,7 +394,6 @@ async fn read(state: Arc<ReadState>, mut request: Request, kind: AdminReadKind) 
                     }
                 }
             };
-        observation.check()?;
         let mut response = response(StatusCode::OK, observation.body().to_vec(), &id);
         if let Some(revision) = observation.revision() {
             response.headers_mut().insert(
@@ -403,7 +402,6 @@ async fn read(state: Arc<ReadState>, mut request: Request, kind: AdminReadKind) 
                     .map_err(|_| AdminReadError::Projection(kind))?,
             );
         }
-        observation.check()?;
         Ok::<_, AdminReadError>(response)
     }
     .await;

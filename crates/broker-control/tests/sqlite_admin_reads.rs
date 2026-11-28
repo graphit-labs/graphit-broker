@@ -61,7 +61,7 @@ fn normalize(db: &Connection) {
     db.execute("UPDATE local_users SET teams_json='[\"a\",\"z\"]'", [])
         .unwrap();
 }
-async fn read(f: &Fixture, raw: &str, kind: Kind) -> Result<AdminReadResult<'static>, Error> {
+async fn read(f: &Fixture, raw: &str, kind: Kind) -> Result<AdminReadResult, Error> {
     f.store
         .local_admin_reads(read_limits())
         .unwrap()
@@ -75,8 +75,7 @@ async fn read(f: &Fixture, raw: &str, kind: Kind) -> Result<AdminReadResult<'sta
         )
         .await
 }
-fn value(result: &AdminReadResult<'_>) -> Value {
-    result.check().unwrap();
+fn value(result: &AdminReadResult) -> Value {
     serde_json::from_slice(result.body()).unwrap()
 }
 fn grant(
@@ -525,18 +524,13 @@ async fn current_identity_revocation_deadlines_closed_store_and_retained_factor_
         Error::Authorization(AuthError::Control(ControlError::Deadline))
     );
     db.execute_batch("ROLLBACK").unwrap();
-    let cutoff = Instant::now() + Duration::from_millis(500);
     db.execute(
         "UPDATE local_tokens SET expires_at=?1 WHERE token_kind='access'",
         [now() + 250_000],
     )
     .unwrap();
-    let protected = read(&f, &f.access, Kind::Roles).await.unwrap();
-    tokio::time::sleep_until(cutoff.into()).await;
-    assert_eq!(
-        protected.check().unwrap_err(),
-        Error::Authorization(AuthError::Authentication(BrokerAccessError::Expired))
-    );
+    // A read that finished before the token expired stays valid DATA.
+    read(&f, &f.access, Kind::Roles).await.unwrap();
     f.store.shutdown(end()).await.unwrap();
     assert_eq!(
         read(&f, &f.service, Kind::Roles).await.unwrap_err(),
@@ -877,7 +871,7 @@ async fn full_read<'a>(
     f: &ingress::fixture::Fixture,
     auth: broker_control::AdminReadAuthentication<'a, '_>,
     kind: Kind,
-) -> Result<AdminReadResult<'a>, Error> {
+) -> Result<AdminReadResult, Error> {
     f.store
         .admin_reads(AdminReadLimits {
             authorization: ingress::limits().authorization,

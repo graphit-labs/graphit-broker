@@ -4,7 +4,7 @@ use super::{
     SqliteControlStore,
     admin_cookie_session::{CookieObserver, ObservedAdminCookie, cookie_hash},
     admin_local_observer,
-    admin_local_observer::LocalProof,
+    admin_local_observer::LocalActor,
     admin_rbac,
 };
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     UpstreamBearerVerifier, VerifiedBrokerAccess, VerifiedLocalBearer,
     admin_cookie_session::CookieClock,
     admin_local_bearer_session::{check_authentication, verification_error},
-    admin_read::{ReadWitness, cookie_authorization},
+    admin_read::cookie_authorization,
     service::admin_upstream_session::validate_profile,
     sqlite::executor::Work,
     upstream_oidc::VerifiedUpstreamBearer,
@@ -172,7 +172,7 @@ struct CookieActor {
     upstream: Option<Arc<UpstreamBearerVerifier>>,
     clock: CookieClock,
     cutoff: Option<(SystemTime, Instant)>,
-    observed: Option<ReadWitness<'static>>,
+    observed: Option<crate::admin_cookie_session::CookieWindow>,
 }
 enum Actor {
     Broker {
@@ -216,8 +216,8 @@ impl Actor {
             Self::Opaque(proof) => check_authentication(proof)?,
             Self::Upstream(proof) => proof.check()?,
             Self::Cookie(cookie) => {
-                if let Some(witness) = &cookie.observed {
-                    witness.check()?;
+                if let Some(window) = &cookie.observed {
+                    window.check().map_err(|e| cookie_authorization(e.into()))?;
                 }
             }
         }
@@ -237,17 +237,16 @@ impl Actor {
             Self::Broker {
                 username,
                 subject,
-                expiry,
+                expiry: _,
                 digester,
             } => {
                 admin_local_observer::observe(
                     tx,
                     work,
-                    LocalProof::Broker {
+                    LocalActor::Broker {
                         username,
                         subject,
                         digester: digester.as_ref(),
-                        expiry: *expiry,
                     },
                     limits.authorization,
                     action,
@@ -258,7 +257,7 @@ impl Actor {
                 admin_local_observer::observe(
                     tx,
                     work,
-                    LocalProof::Opaque(proof),
+                    LocalActor::Opaque(proof),
                     limits.authorization,
                     action,
                     end,
@@ -309,25 +308,10 @@ impl Actor {
                 if !matches!(action, SystemAction::UsersRead) && !observation.csrf_matches(csrf)? {
                     return Err(Error::CsrfFailed);
                 }
-                *observed = Some(observation.into_witness());
+                *observed = Some(observation.into_window());
             }
         }
         self.check(end)
-    }
-    fn witness<'a>(
-        self,
-        native: Option<VerifiedBrokerAccess<'a>>,
-    ) -> Result<ReadWitness<'a>, Error> {
-        match self {
-            Self::Broker { .. } => Ok(ReadWitness::Broker(
-                native.ok_or(ControlError::Configuration)?,
-            )),
-            Self::Opaque(proof) => Ok(ReadWitness::Opaque(*proof)),
-            Self::Upstream(proof) => Ok(ReadWitness::Upstream(*proof)),
-            Self::Cookie(cookie) => cookie
-                .observed
-                .ok_or_else(|| ControlError::Configuration.into()),
-        }
     }
 }
 fn check(end: Instant) -> Result<(), Error> {
@@ -451,7 +435,7 @@ impl SqliteAdminUsers<'_> {
         request: AdminUsersRequest<'_>,
         csrf: Option<&str>,
         original: Instant,
-    ) -> Result<AdminUsersResult<'a>, Error> {
+    ) -> Result<AdminUsersResult, Error> {
         let end = self
             .store
             .executor
@@ -574,12 +558,9 @@ impl SqliteAdminUsers<'_> {
         let (actor, output) = outcome?;
         actor.check(end)?;
         let result = AdminUsersResult {
-            witness: actor.witness(native)?,
-            original: end,
             status: output.status,
             body: output.body,
         };
-        result.check()?;
         Ok(result)
     }
 }

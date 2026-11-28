@@ -229,7 +229,7 @@ impl IssuedAdminCookie {
 }
 /// Current session.read observation; never a lease for an administrative write.
 pub struct AdminCookieReadSession {
-    pub(crate) proof: crate::service::CookieReadProof,
+    pub(crate) identity: crate::service::CookieIdentity,
     pub(crate) csrf: Zeroizing<String>,
     pub(crate) window: CookieWindow,
     pub(crate) original: Instant,
@@ -239,19 +239,19 @@ impl AdminCookieReadSession {
         check(self.original, &self.window)
     }
     pub fn profile(&self) -> &SessionProfile {
-        self.proof.profile()
+        &self.identity.profile
     }
     pub fn principal(&self) -> &SessionPrincipal {
-        self.proof.principal()
+        &self.identity.principal
     }
     pub fn roles(&self) -> &[String] {
-        self.proof.roles()
+        &self.identity.roles
     }
     pub fn permissions(&self) -> &[SystemPermission] {
-        self.proof.permissions()
+        &self.identity.permissions
     }
     pub fn role_source(&self) -> &'static str {
-        self.proof.role_source()
+        self.identity.role_source
     }
     pub fn csrf_token(&self) -> &str {
         &self.csrf

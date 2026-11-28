@@ -1,11 +1,8 @@
 //! Administrative grant writes. A cursor or revision is never an authorization lease.
 pub(crate) mod validation;
-use crate::{
-    AdminBrokerSessionError, AdminReadError, ControlError, ResourceGrantReadError,
-    admin_read::ReadWitness,
-};
+use crate::{AdminBrokerSessionError, AdminReadError, ControlError, ResourceGrantReadError};
 use serde::Deserialize;
-use std::{collections::BTreeSet, fmt, time::Instant};
+use std::{collections::BTreeSet, fmt};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,8 +129,11 @@ impl fmt::Display for AdminGrantError {
 }
 impl std::error::Error for AdminGrantError {}
 
-pub fn parse_grant_if_match(value: Option<&str>) -> Result<u64, AdminGrantError> {
-    let value = value.ok_or(AdminGrantError::PreconditionRequired)?.trim();
+/// An absent `If-Match` means last write wins; a present one must name a positive revision.
+pub fn parse_grant_if_match(value: Option<&str>) -> Result<Option<u64>, AdminGrantError> {
+    let Some(value) = value.map(str::trim) else {
+        return Ok(None);
+    };
     let value = value.strip_prefix("W/").unwrap_or(value);
     let value = match value.strip_prefix('"') {
         Some(value) => value
@@ -148,24 +148,16 @@ pub fn parse_grant_if_match(value: Option<&str>) -> Result<u64, AdminGrantError>
         .parse()
         .ok()
         .filter(|revision| *revision > 0)
+        .map(Some)
         .ok_or(AdminGrantError::PreconditionRequired)
 }
 
 /// Fresh DATA after a known write COMMIT, with the original authentication retained.
-pub struct AdminGrantResult<'a> {
-    pub(crate) witness: ReadWitness<'a>,
-    pub(crate) original: Instant,
+pub struct AdminGrantResult {
     pub(crate) body: Vec<u8>,
     pub(crate) revision: i64,
 }
-impl AdminGrantResult<'_> {
-    pub fn check(&self) -> Result<(), AdminGrantError> {
-        if Instant::now() >= self.original {
-            return Err(ControlError::Deadline.into());
-        }
-        self.witness.check()?;
-        Ok(())
-    }
+impl AdminGrantResult {
     pub fn body(&self) -> &[u8] {
         &self.body
     }
@@ -176,7 +168,7 @@ impl AdminGrantResult<'_> {
         self.revision
     }
 }
-impl fmt::Debug for AdminGrantResult<'_> {
+impl fmt::Debug for AdminGrantResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AdminGrantResult([REDACTED])")
     }

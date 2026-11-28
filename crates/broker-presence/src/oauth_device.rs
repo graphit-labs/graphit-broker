@@ -301,7 +301,7 @@ impl LocalOwner<'_> {
             Self::Sqlite { store, owner } => {
                 owner
                     .admit_password_change(end)?
-                    .complete_sqlite(&owner.authentication(store), raw, binding, password)
+                    .complete(&owner.authentication(store), raw, binding, password)
                     .await?
             }
         })

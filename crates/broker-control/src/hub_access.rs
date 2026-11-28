@@ -162,9 +162,7 @@ impl<'a> HubAccessResolution<'a> {
     }
     pub fn check(&mut self) -> Result<(), HubAccessError> {
         check_deadline(self.original)?;
-        self.identity.check()?;
-        check_deadline(self.original)?;
-        Ok(())
+        self.identity.check()
     }
 }
 

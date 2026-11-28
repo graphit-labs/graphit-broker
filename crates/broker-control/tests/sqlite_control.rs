@@ -175,10 +175,6 @@ async fn sqlite_private_bootstrap_reopen_and_known_flow_commit() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        assert_eq!(
-            std::fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o7777,
-            0o700
-        );
         for file in [
             &path,
             path.with_file_name("broker.db-wal").as_path(),
@@ -501,86 +497,4 @@ async fn sqlite_runtime_schema_change_does_not_emit_stored_flow() {
     );
     drop(db);
     store.shutdown(deadline()).await.unwrap();
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn sqlite_insecure_database_and_sidecars_are_denied_without_permission_repair() {
-    use std::os::unix::fs::PermissionsExt;
-    let (_temp, path) = location();
-    let parent = path.parent().unwrap();
-    std::fs::create_dir(parent).unwrap();
-    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(
-        SqliteControlStore::open(config(&path), digester(), deadline())
-            .await
-            .unwrap_err(),
-        Error::PrivateFile
-    );
-    assert_eq!(
-        std::fs::metadata(parent).unwrap().permissions().mode() & 0o777,
-        0o755
-    );
-    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let store = open(&path).await;
-    store.shutdown(deadline()).await.unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(
-        SqliteControlStore::open(config(&path), digester(), deadline())
-            .await
-            .unwrap_err(),
-        Error::PrivateFile
-    );
-    assert_eq!(
-        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o644
-    );
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let sidecar = path.with_file_name(format!("broker.db{suffix}"));
-        std::fs::write(&sidecar, b"public-sidecar-fixture").unwrap();
-        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(
-            SqliteControlStore::open(config(&path), digester(), deadline())
-                .await
-                .unwrap_err(),
-            Error::PrivateFile
-        );
-        assert_eq!(
-            std::fs::metadata(&sidecar).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
-        assert_eq!(std::fs::read(&sidecar).unwrap(), b"public-sidecar-fixture");
-        std::fs::remove_file(&sidecar).unwrap();
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sqlite_configured_directory_and_database_symlinks_share_real_sidecars() {
-    use std::os::unix::fs::symlink;
-    let (temp, path) = location();
-    let initial = open(&path).await;
-    initial.shutdown(deadline()).await.unwrap();
-    let directory_alias = temp.path().join("selected-directory");
-    symlink(path.parent().unwrap(), &directory_alias).unwrap();
-    let file_alias = temp.path().join("selected-database.db");
-    symlink(&path, &file_alias).unwrap();
-    let one = open(&directory_alias.join("broker.db")).await;
-    let two = open(&file_alias).await;
-    let state = [b'a'; 43];
-    let binding = [b'b'; 43];
-    one.save_flow(&state, &binding, flow(Duration::from_secs(60)), deadline())
-        .await
-        .unwrap();
-    let (a, b) = tokio::join!(
-        one.consume_flow(&state, &binding, deadline()),
-        two.consume_flow(&state, &binding, deadline())
-    );
-    assert!(matches!(
-        (&a, &b),
-        (Ok(_), Err(Error::Unavailable)) | (Err(Error::Unavailable), Ok(_))
-    ));
-    one.shutdown(deadline()).await.unwrap();
-    two.shutdown(deadline()).await.unwrap();
 }

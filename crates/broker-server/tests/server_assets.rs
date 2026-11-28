@@ -102,18 +102,6 @@ async fn native_samples_and_favicon_are_served_by_the_real_executable() {
             String::from_utf8_lossy(&checked.stderr)
         );
         assert_eq!(checked.stdout, b"Configuration is valid.\n");
-        let json = Command::new(env!("CARGO_BIN_EXE_graphit-broker"))
-            .args(["check-config", "--json", "--config"])
-            .arg(&config)
-            .output()
-            .await
-            .unwrap();
-        assert!(json.status.success(), "{json:?}");
-        assert!(json.stderr.is_empty());
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&json.stdout).unwrap()["operation"],
-            "check_config"
-        );
         assert!(!root.path().join("private/broker.db").exists());
     }
     private(&config, health.as_bytes());

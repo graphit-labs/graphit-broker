@@ -420,7 +420,6 @@ async fn exchange(State(state): State<Arc<TokenState>>, request: Request) -> Res
                     scope: tokens.scope(),
                 })
                 .into_response();
-                tokens.expires_in(end)?;
                 Ok(no_store(response))
             }
             .await;
@@ -469,7 +468,6 @@ async fn exchange(State(state): State<Arc<TokenState>>, request: Request) -> Res
             scope: tokens.scope(),
         })
         .into_response();
-        tokens.expires_in(end)?;
         Ok(no_store(response))
     }
     .await;

@@ -1,6 +1,6 @@
 //! Current administrative role writes; inputs are data, never an authorization lease.
-use crate::{AdminBrokerSessionError, ControlError, admin_read::ReadWitness};
-use std::{fmt, time::Instant};
+use crate::{AdminBrokerSessionError, ControlError};
+use std::fmt;
 
 pub enum AdminRbacRequest<'a> {
     SetRole {
@@ -56,22 +56,9 @@ impl fmt::Display for AdminRbacError {
 }
 impl std::error::Error for AdminRbacError {}
 
-/// A known committed mutation. Its final gates check time and the retained factor,
-/// not the permissions that this very mutation may validly have removed.
-pub struct AdminRbacResult<'a> {
-    pub(crate) witness: ReadWitness<'a>,
-    pub(crate) original: Instant,
-}
-impl AdminRbacResult<'_> {
-    pub fn check(&self) -> Result<(), AdminRbacError> {
-        if Instant::now() >= self.original {
-            return Err(ControlError::Deadline.into());
-        }
-        self.witness.check()?;
-        Ok(())
-    }
-}
-impl fmt::Debug for AdminRbacResult<'_> {
+/// A known committed mutation.
+pub struct AdminRbacResult;
+impl fmt::Debug for AdminRbacResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AdminRbacResult([REDACTED])")
     }

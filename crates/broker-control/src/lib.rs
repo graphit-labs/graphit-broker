@@ -232,7 +232,7 @@ pub use local_password::{
 };
 pub use local_password_admission::{
     AdmittedLocalPasswordChange, LocalPasswordAdmission, LocalPasswordAdmissionError,
-    LocalPasswordAdmissionPolicy,
+    LocalPasswordAdmissionPolicy, LocalPasswordChange, PasswordWorkLease,
 };
 pub use service::PostgresAdmittedLocalPasswords;
 pub use service::PostgresLocalPasswordVerifier;

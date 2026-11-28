@@ -6,17 +6,14 @@ mod tests;
 
 use super::{
     SqliteControlStore,
-    admin_local_observer::{self, LocalProof},
+    admin_local_observer::{self, LocalActor},
 };
 use crate::{
     AdminBrokerSessionError, AdminCookieSessionLimits, AdminCookieSessionPolicy,
     AdminReadError as Error, AdminReadKind, AdminReadLimits, AdminReadRequest, AdminReadResult,
     BrokerAccessError, ControlError, SessionPrincipal, SessionProfile, VerifiedLocalBearer,
     admin_local_bearer_session::{check_authentication, verification_error},
-    admin_read::{
-        ReadWitness,
-        projection::{self as payload, Payload},
-    },
+    admin_read::projection::{self as payload, Payload},
     sqlite::executor::Work,
 };
 use rusqlite::Transaction;
@@ -108,7 +105,7 @@ impl SqliteLocalAdminReads<'_> {
         required_scopes: &[String],
         request: AdminReadRequest<'_>,
         original: Instant,
-    ) -> Result<AdminReadResult<'static>, Error> {
+    ) -> Result<AdminReadResult, Error> {
         let end = self
             .store
             .executor
@@ -129,7 +126,7 @@ impl SqliteLocalAdminReads<'_> {
         proof: VerifiedLocalBearer,
         request: OwnedRequest,
         end: Instant,
-    ) -> Result<AdminReadResult<'static>, Error> {
+    ) -> Result<AdminReadResult, Error> {
         let expiry = proof.authentication_expiry();
         let wait = end.min(expiry.1);
         let limits = self.limits;
@@ -143,7 +140,7 @@ impl SqliteLocalAdminReads<'_> {
                     let (profile, principal, _, _) = admin_local_observer::observe(
                         &tx,
                         work,
-                        LocalProof::Opaque(&proof),
+                        LocalActor::Opaque(&proof),
                         limits.authorization,
                         request.kind().action(),
                         end,
@@ -179,12 +176,9 @@ impl SqliteLocalAdminReads<'_> {
         check_authentication(&proof)?;
         let payload = outcome?;
         let result = AdminReadResult {
-            witness: ReadWitness::Opaque(proof),
-            original: end,
             body: payload.body,
             revision: payload.revision,
         };
-        result.check()?;
         Ok(result)
     }
     pub async fn read_cookie(
@@ -194,7 +188,7 @@ impl SqliteLocalAdminReads<'_> {
         policy: AdminCookieSessionPolicy,
         request: AdminReadRequest<'_>,
         original: Instant,
-    ) -> Result<AdminReadResult<'static>, Error> {
+    ) -> Result<AdminReadResult, Error> {
         let a = limits.authorization;
         let b = self.limits.authorization;
         if a.profile_json_bytes != b.profile_json_bytes

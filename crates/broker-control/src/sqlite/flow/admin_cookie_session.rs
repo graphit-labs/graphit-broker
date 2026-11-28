@@ -1,6 +1,6 @@
 use super::{
     SqliteControlStore,
-    admin_local_observer::{self, LocalProof},
+    admin_local_observer::{self, LocalActor},
     session,
 };
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
     UpstreamBearerVerifier, VerifiedUpstreamLogin,
     admin_cookie_session::{CookieClock, CookieWindow, decode_secret, new_secret},
     flow::now_micros,
-    service::CookieReadProof,
+    service::CookieIdentity,
     sqlite::executor::Work,
 };
 use broker_security::{LocalAuthBinding, TokenKind};
@@ -104,7 +104,7 @@ pub(super) enum ObservedAdminCookie {
     Expired(CookieWindow),
 }
 pub(super) struct CookieObservation {
-    proof: CookieReadProof,
+    identity: CookieIdentity,
     window: CookieWindow,
     csrf: Zeroizing<String>,
 }
@@ -119,8 +119,8 @@ impl CookieObservation {
         };
         Ok(bool::from(stored.as_ref().ct_eq(supplied.as_ref())))
     }
-    pub(super) fn into_witness(self) -> crate::admin_read::ReadWitness<'static> {
-        crate::admin_read::ReadWitness::Cookie(self.window)
+    pub(super) fn into_window(self) -> CookieWindow {
+        self.window
     }
 }
 impl<'a> CookieObserver<'a> {
@@ -158,16 +158,16 @@ impl<'a> CookieObserver<'a> {
             return Ok(ObservedAdminCookie::Expired(window));
         }
         let wait = self.end.min(window.expiry().1);
-        let proof = if session.principal().issuer == "local" {
+        let identity = if session.principal().issuer == "local" {
             let (profile, principal, roles, permissions) = admin_local_observer::observe(
                 tx,
                 work,
-                LocalProof::Cookie(&session, &window),
+                LocalActor::Cookie(&session),
                 self.limits.authorization,
                 self.action,
                 wait,
             )?;
-            CookieReadProof::local(profile, principal, roles, permissions)
+            CookieIdentity::local(profile, principal, roles, permissions)
         } else {
             let selector = self
                 .upstream
@@ -223,10 +223,10 @@ impl<'a> CookieObserver<'a> {
                 teams: p.teams.clone(),
                 local_user_revision: 0,
             };
-            CookieReadProof::federated(profile, principal, roles, permissions, selected.is_some())
+            CookieIdentity::federated(profile, principal, roles, permissions, selected.is_some())
         };
         Ok(ObservedAdminCookie::Active(Box::new(CookieObservation {
-            proof,
+            identity,
             window,
             csrf: Zeroizing::new(session.csrf_token().to_owned()),
         })))
@@ -291,7 +291,7 @@ impl SqliteLocalAdminCookieSessions<'_> {
                     let (profile, principal, _, _) = admin_local_observer::observe(
                         &tx,
                         work,
-                        LocalProof::Login(&login, &window),
+                        LocalActor::Login(&login),
                         limits.authorization,
                         SystemAction::SessionRead,
                         end,
@@ -328,7 +328,6 @@ impl SqliteLocalAdminCookieSessions<'_> {
             return Err(ControlError::Deadline.into());
         }
         let result = result?;
-        result.check()?;
         Ok(result)
     }
     pub async fn read(
@@ -369,17 +368,17 @@ impl SqliteLocalAdminCookieSessions<'_> {
                         work.commit(tx).map_err(ControlError::from)?;
                         return Err(ControlError::SessionExpired.into());
                     }
-                    let proof = if session.principal().issuer == "local" {
+                    let identity = if session.principal().issuer == "local" {
                         let (profile, principal, roles, permissions) =
                             admin_local_observer::observe(
                                 &tx,
                                 work,
-                                LocalProof::Cookie(&session, &window),
+                                LocalActor::Cookie(&session),
                                 limits.authorization,
                                 SystemAction::SessionRead,
                                 end,
                             )?;
-                        CookieReadProof::local(profile, principal, roles, permissions)
+                        CookieIdentity::local(profile, principal, roles, permissions)
                     } else {
                         let selector = upstream
                             .as_ref()
@@ -433,7 +432,7 @@ impl SqliteLocalAdminCookieSessions<'_> {
                             teams: p.teams.clone(),
                             local_user_revision: 0,
                         };
-                        CookieReadProof::federated(
+                        CookieIdentity::federated(
                             profile,
                             principal,
                             roles,
@@ -445,7 +444,7 @@ impl SqliteLocalAdminCookieSessions<'_> {
                     gate(work, end, &window)?;
                     work.commit(tx).map_err(ControlError::from)?;
                     Ok(AdminCookieReadSession {
-                        proof,
+                        identity,
                         csrf,
                         window,
                         original,
@@ -469,7 +468,6 @@ impl SqliteLocalAdminCookieSessions<'_> {
             return Err(ControlError::SessionExpired.into());
         }
         let result = outcome?;
-        result.check()?;
         Ok(result)
     }
 
@@ -479,7 +477,7 @@ impl SqliteLocalAdminCookieSessions<'_> {
         request: crate::AdminReadRequest<'_>,
         read_limits: crate::AdminReadLimits,
         original: Instant,
-    ) -> Result<crate::AdminReadResult<'static>, crate::AdminReadError> {
+    ) -> Result<crate::AdminReadResult, crate::AdminReadError> {
         self.read_admin_with_upstream(raw, request, read_limits, None, original)
             .await
     }
@@ -490,7 +488,7 @@ impl SqliteLocalAdminCookieSessions<'_> {
         read_limits: crate::AdminReadLimits,
         upstream: Option<Arc<UpstreamBearerVerifier>>,
         original: Instant,
-    ) -> Result<crate::AdminReadResult<'static>, crate::AdminReadError> {
+    ) -> Result<crate::AdminReadResult, crate::AdminReadError> {
         use crate::{AdminReadError as ReadError, admin_read::cookie_authorization};
         read_limits.validate()?;
         let end = self
@@ -507,7 +505,7 @@ impl SqliteLocalAdminCookieSessions<'_> {
             .executor
             .execute(end, move |owner, work| {
                 let mut cutoff = None;
-                let outcome = (|| -> Result<crate::AdminReadResult<'static>, ReadError> {
+                let outcome = (|| -> Result<crate::AdminReadResult, ReadError> {
                     let tx = owner.begin(work).map_err(ControlError::from)?;
                     let request = request.borrow();
                     let observation = match CookieObserver::new(
@@ -537,8 +535,8 @@ impl SqliteLocalAdminCookieSessions<'_> {
                         work,
                         &request,
                         read_limits,
-                        observation.proof.profile(),
-                        observation.proof.principal(),
+                        &observation.identity.profile,
+                        &observation.identity.principal,
                         wait,
                     );
                     if matches!(
@@ -553,12 +551,9 @@ impl SqliteLocalAdminCookieSessions<'_> {
                     let payload = projected?;
                     work.commit(tx).map_err(ControlError::from)?;
                     let result = crate::AdminReadResult {
-                        witness: observation.into_witness(),
-                        original: end,
                         body: payload.body,
                         revision: payload.revision,
                     };
-                    result.check()?;
                     Ok(result)
                 })();
                 Ok((cutoff, outcome))
@@ -586,7 +581,6 @@ impl SqliteLocalAdminCookieSessions<'_> {
             return Err(cookie_authorization(Error::Control(ControlError::SessionExpired)).into());
         }
         let result = outcome?;
-        result.check()?;
         Ok(result)
     }
 
@@ -659,7 +653,6 @@ impl SqliteLocalAdminCookieSessions<'_> {
             return Err(ControlError::Deadline.into());
         }
         let result = result?;
-        result.check()?;
         Ok(result)
     }
 }
@@ -720,7 +713,7 @@ impl SqliteAdminCookieSessions<'_> {
         request: crate::AdminReadRequest<'_>,
         limits: crate::AdminReadLimits,
         original: Instant,
-    ) -> Result<crate::AdminReadResult<'static>, crate::AdminReadError> {
+    ) -> Result<crate::AdminReadResult, crate::AdminReadError> {
         self.local
             .read_admin_with_upstream(raw, request, limits, self.upstream.clone(), original)
             .await
@@ -880,7 +873,6 @@ impl SqliteAdminCookieSessions<'_> {
             e => Error::Control(e),
         })?;
         let result = outcome?;
-        result.check()?;
         Ok(result)
     }
 }

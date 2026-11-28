@@ -12,7 +12,7 @@ use crate::{
     BrokerAccessError, ControlError, LocalPasswordEngine, LocalPasswordVerificationError,
     SystemAction, VerifiedBrokerAccess, VerifiedLocalBearer,
     admin_cookie_session::{CookieClock, decode_secret},
-    admin_read::{ReadWitness, cookie_authorization},
+    admin_read::cookie_authorization,
     admin_users::validation::{valid_credential_id, values},
     flow::now_micros,
     identity::{safe_identity_segment, valid_identity_subject},
@@ -199,20 +199,6 @@ impl<'s, 'a, 'v> Actor<'s, 'a, 'v> {
         }
         self.check(end)
     }
-    fn witness(self) -> Result<ReadWitness<'a>, Error> {
-        match self {
-            Self::Broker(p) => Ok(ReadWitness::Broker(p)),
-            Self::Opaque(p) => Ok(ReadWitness::Opaque(p)),
-            Self::Upstream(p) => Ok(ReadWitness::Upstream(p)),
-            Self::Cookie {
-                observed: Some(p), ..
-            } => {
-                let p = *p;
-                Ok(ReadWitness::Cookie(p.window))
-            }
-            Self::Cookie { observed: None, .. } => Err(ControlError::Configuration.into()),
-        }
-    }
 }
 async fn local_actor(
     connection: &mut PgConnection,
@@ -238,7 +224,7 @@ impl<'s> PostgresAdminUsers<'s> {
         request: AdminUsersRequest<'_>,
         csrf: Option<&str>,
         original: Instant,
-    ) -> Result<AdminUsersResult<'a>, Error> {
+    ) -> Result<AdminUsersResult, Error> {
         let end = bounded_deadline(original, self.store.budgets.operation_timeout)?;
         let cookie_upstream;
         let mut actor = match authentication {
@@ -335,12 +321,9 @@ impl<'s> PostgresAdminUsers<'s> {
             .await?;
         actor.check(end)?;
         let result = AdminUsersResult {
-            witness: actor.witness()?,
-            original: end,
             status: output.status,
             body: output.body,
         };
-        result.check()?;
         Ok(result)
     }
     async fn transaction(

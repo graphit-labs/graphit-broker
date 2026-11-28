@@ -1,16 +1,9 @@
 //! Native LOCAL administration; request data never grants authority.
 
 pub(crate) mod validation;
-use crate::{
-    AdminBrokerSessionError, AdminBrokerSessionLimits, ControlError, SystemAction,
-    admin_read::ReadWitness,
-};
+use crate::{AdminBrokerSessionError, AdminBrokerSessionLimits, ControlError, SystemAction};
 use serde::Deserialize;
-use std::{
-    fmt,
-    num::NonZeroUsize,
-    time::{Duration, Instant},
-};
+use std::{fmt, num::NonZeroUsize, time::Duration};
 use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone, Debug)]
@@ -173,20 +166,11 @@ impl fmt::Display for AdminUsersError {
 }
 impl std::error::Error for AdminUsersError {}
 
-pub struct AdminUsersResult<'a> {
-    pub(crate) witness: ReadWitness<'a>,
-    pub(crate) original: Instant,
+pub struct AdminUsersResult {
     pub(crate) status: u16,
     pub(crate) body: Zeroizing<Vec<u8>>,
 }
-impl AdminUsersResult<'_> {
-    pub fn check(&self) -> Result<(), AdminUsersError> {
-        if Instant::now() >= self.original {
-            return Err(ControlError::Deadline.into());
-        }
-        self.witness.check()?;
-        Ok(())
-    }
+impl AdminUsersResult {
     pub fn status(&self) -> u16 {
         self.status
     }
@@ -197,7 +181,7 @@ impl AdminUsersResult<'_> {
         std::mem::take(&mut *self.body)
     }
 }
-impl fmt::Debug for AdminUsersResult<'_> {
+impl fmt::Debug for AdminUsersResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AdminUsersResult([REDACTED])")
     }

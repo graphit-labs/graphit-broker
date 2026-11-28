@@ -509,18 +509,6 @@ impl SqliteLocalAuthService<'_> {
         self.change(engine, raw, context, new_password, original, None)
             .await
     }
-    pub(crate) async fn complete_password_change_admitted(
-        &self,
-        engine: &LocalPasswordEngine,
-        raw: &str,
-        context: LocalAuthBinding<'_>,
-        new_password: &str,
-        original: Instant,
-        lease: Arc<PasswordWorkLease>,
-    ) -> Result<LocalAuthStep, Error> {
-        self.change(engine, raw, context, new_password, original, Some(lease))
-            .await
-    }
     async fn change(
         &self,
         engine: &LocalPasswordEngine,
@@ -712,5 +700,19 @@ impl SqliteLocalAuthService<'_> {
         }).await?;
         gates(end, Some(expires))?;
         Ok(result)
+    }
+}
+impl crate::LocalPasswordChange for SqliteLocalAuthService<'_> {
+    async fn complete_password_change_admitted(
+        &self,
+        engine: &LocalPasswordEngine,
+        raw: &str,
+        context: LocalAuthBinding<'_>,
+        new_password: &str,
+        original: Instant,
+        lease: Arc<PasswordWorkLease>,
+    ) -> Result<LocalAuthStep, Error> {
+        self.change(engine, raw, context, new_password, original, Some(lease))
+            .await
     }
 }

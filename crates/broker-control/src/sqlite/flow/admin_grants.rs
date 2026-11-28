@@ -2,7 +2,7 @@
 use super::admin_cookie_session::{CookieObserver, ObservedAdminCookie, cookie_hash};
 use super::{
     SqliteControlStore,
-    admin_local_observer::{self, LocalProof},
+    admin_local_observer::{self, LocalActor},
     admin_upstream_session, resource_grants,
 };
 use crate::{
@@ -11,7 +11,6 @@ use crate::{
     BrokerAccessVerifier, ControlError, SystemAction, VerifiedBrokerAccess, VerifiedLocalBearer,
     admin_grants::validation::{check, normalized, validate_snapshot},
     admin_local_bearer_session::check_authentication,
-    admin_read::ReadWitness,
     sqlite::executor::Work,
     upstream_oidc::VerifiedUpstreamBearer,
 };
@@ -118,16 +117,13 @@ fn mutate(
     tx: &Transaction<'_>,
     work: &Work,
     request: AdminGrantRequest<'_>,
-    expected: u64,
+    expected: Option<u64>,
     limits: AdminReadLimits,
     routes: &AdminGrantRoutes,
     end: Instant,
 ) -> Result<(), Error> {
     check(end)?;
     work.check().map_err(ControlError::from)?;
-    if expected == 0 {
-        return Err(Error::PreconditionRequired);
-    }
     let revision = tx
         .query_row(
             "SELECT revision FROM resource_acl_state WHERE id=1",
@@ -140,7 +136,7 @@ fn mutate(
     if revision <= 0 {
         return Err(Error::WriteFailed);
     }
-    if u64::try_from(revision).ok() != Some(expected) {
+    if expected.is_some_and(|expected| u64::try_from(revision).ok() != Some(expected)) {
         return Err(Error::RevisionConflict);
     }
     let next = revision.checked_add(1).ok_or(Error::WriteFailed)?;
@@ -254,14 +250,11 @@ fn authentication_gate(
     Ok(())
 }
 impl SqliteAdminGrants<'_> {
-    async fn finish<'a>(
+    async fn finish(
         &self,
-        witness: ReadWitness<'a>,
         factor_expiry: Instant,
         end: Instant,
-    ) -> Result<AdminGrantResult<'a>, Error> {
-        witness.check()?;
-        check(end)?;
+    ) -> Result<AdminGrantResult, Error> {
         let snapshot = self
             .store
             .resource_grants(self.limits.grants_json_bytes)?
@@ -275,34 +268,26 @@ impl SqliteAdminGrants<'_> {
         ) {
             return Err(ControlError::OutcomeUncertain.into());
         }
-        witness.check()?;
-        check(end)?;
         let snapshot = snapshot?;
         let payload = crate::admin_read::projection::grants_payload(
             &snapshot,
             self.limits.response_json_bytes.get(),
             end,
         );
-        witness.check()?;
-        check(end)?;
         let payload = payload?;
-        let result = AdminGrantResult {
+        Ok(AdminGrantResult {
             revision: snapshot.revision(),
             body: payload.body,
-            witness,
-            original: end,
-        };
-        result.check()?;
-        Ok(result)
+        })
     }
     async fn broker<'a>(
         &self,
         verifier: &'a BrokerAccessVerifier,
         proof: VerifiedBrokerAccess<'a>,
         request: OwnedMutation,
-        expected: u64,
+        expected: Option<u64>,
         end: Instant,
-    ) -> Result<AdminGrantResult<'a>, Error> {
+    ) -> Result<AdminGrantResult, Error> {
         proof.check().map_err(AuthError::from)?;
         if !proof.owned_by(verifier) {
             return Err(AuthError::from(BrokerAccessError::InvalidToken).into());
@@ -333,11 +318,10 @@ impl SqliteAdminGrants<'_> {
                     admin_local_observer::observe(
                         &tx,
                         work,
-                        LocalProof::Broker {
+                        LocalActor::Broker {
                             username: &username,
                             subject: &subject,
                             digester: &digester,
-                            expiry,
                         },
                         limits.authorization,
                         SystemAction::GrantsWrite,
@@ -380,15 +364,15 @@ impl SqliteAdminGrants<'_> {
         check(end)?;
         proof.check().map_err(AuthError::from)?;
         observed.map_err(ControlError::from)??;
-        self.finish(ReadWitness::Broker(proof), expiry.1, end).await
+        self.finish(expiry.1, end).await
     }
     async fn opaque(
         &self,
         proof: VerifiedLocalBearer,
         request: OwnedMutation,
-        expected: u64,
+        expected: Option<u64>,
         end: Instant,
-    ) -> Result<AdminGrantResult<'static>, Error> {
+    ) -> Result<AdminGrantResult, Error> {
         let expiry = proof.authentication_expiry();
         let limits = self.limits;
         let routes = self.routes.clone();
@@ -404,7 +388,7 @@ impl SqliteAdminGrants<'_> {
                     admin_local_observer::observe(
                         &tx,
                         work,
-                        LocalProof::Opaque(&proof),
+                        LocalActor::Opaque(&proof),
                         limits.authorization,
                         SystemAction::GrantsWrite,
                         end,
@@ -456,15 +440,15 @@ impl SqliteAdminGrants<'_> {
         let (proof, outcome) = observed.map_err(ControlError::from)?;
         check_authentication(&proof)?;
         outcome?;
-        self.finish(ReadWitness::Opaque(proof), expiry.1, end).await
+        self.finish(expiry.1, end).await
     }
     async fn upstream(
         &self,
         proof: VerifiedUpstreamBearer,
         request: OwnedMutation,
-        expected: u64,
+        expected: Option<u64>,
         end: Instant,
-    ) -> Result<AdminGrantResult<'static>, Error> {
+    ) -> Result<AdminGrantResult, Error> {
         let expiry = proof.expires_mono();
         let limits = self.limits;
         let routes = self.routes.clone();
@@ -539,7 +523,7 @@ impl SqliteAdminGrants<'_> {
         let (proof, outcome) = observed.map_err(ControlError::from)?;
         proof.check()?;
         outcome?;
-        self.finish(ReadWitness::Upstream(proof), expiry, end).await
+        self.finish(expiry, end).await
     }
 }
 
@@ -548,10 +532,10 @@ impl SqliteAdminGrants<'_> {
         &self,
         authentication: AdminReadAuthentication<'a, '_>,
         request: AdminGrantRequest<'_>,
-        expected_revision: u64,
+        expected_revision: Option<u64>,
         csrf: Option<&str>,
         original: Instant,
-    ) -> Result<AdminGrantResult<'a>, Error> {
+    ) -> Result<AdminGrantResult, Error> {
         let end = self
             .store
             .executor
@@ -623,7 +607,7 @@ impl SqliteAdminGrants<'_> {
                     .executor
                     .execute(end, move |owner, work| {
                         let mut cutoff = None;
-                        let outcome = (|| -> Result<(ReadWitness<'static>, Instant), Error> {
+                        let outcome = (|| -> Result<Instant, Error> {
                             work.check().map_err(ControlError::from)?;
                             check(end)?;
                             let tx = owner.begin(work).map_err(ControlError::from)?;
@@ -683,8 +667,7 @@ impl SqliteAdminGrants<'_> {
                             gate()?;
                             applied?;
                             work.commit(tx).map_err(ControlError::from)?;
-                            let expiry = observation.window().expiry().1;
-                            Ok((observation.into_witness(), expiry))
+                            Ok(observation.window().expiry().1)
                         })();
                         Ok((cutoff, outcome))
                     })
@@ -711,8 +694,7 @@ impl SqliteAdminGrants<'_> {
                     ))
                     .into());
                 }
-                let (witness, expiry) = outcome?;
-                self.finish(witness, expiry, end).await
+                self.finish(outcome?, end).await
             }
         }
     }

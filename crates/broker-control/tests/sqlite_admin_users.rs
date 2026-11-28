@@ -48,8 +48,7 @@ fn actions(db: &Connection, values: &[&str]) {
 fn count(db: &Connection, query: &str) -> i64 {
     db.query_row(query, [], |r| r.get(0)).unwrap()
 }
-fn observed(mut r: AdminUsersResult<'_>) -> Result<(u16, Zeroizing<Vec<u8>>), AdminUsersError> {
-    r.check()?;
+fn observed(mut r: AdminUsersResult) -> Result<(u16, Zeroizing<Vec<u8>>), AdminUsersError> {
     Ok((r.status(), Zeroizing::new(r.take_body())))
 }
 async fn opaque(
@@ -173,7 +172,6 @@ async fn sqlite_users_four_ingresses_crud_and_current_action() {
             .execute(auth(kind), AdminUsersRequest::Create(&u), csrf, end())
             .await
             .unwrap();
-        r.check().unwrap();
         assert_eq!(r.status(), 201);
         assert!(r.body().is_empty());
         assert_eq!(
@@ -205,8 +203,6 @@ async fn sqlite_users_four_ingresses_crud_and_current_action() {
                 end(),
             )
             .await
-            .unwrap()
-            .check()
             .unwrap();
         let row: (String, String, i64, i64) =
             f.db.query_row(
@@ -243,7 +239,6 @@ async fn sqlite_users_four_ingresses_crud_and_current_action() {
             )
             .await
             .unwrap();
-        inventory.check().unwrap();
         let v: Value = serde_json::from_slice(inventory.body()).unwrap();
         assert_eq!(v, json!({"credentials":[]}));
         assert_eq!(
@@ -267,8 +262,6 @@ async fn sqlite_users_four_ingresses_crud_and_current_action() {
                 end(),
             )
             .await
-            .unwrap()
-            .check()
             .unwrap();
     }
     actions(&f.db, &["users.write"]);
@@ -1411,8 +1404,6 @@ async fn sqlite_users_update_delete_preserve_federated_same_subject_and_atomicit
             end(),
         )
         .await
-        .unwrap()
-        .check()
         .unwrap();
     assert_eq!(
         count(

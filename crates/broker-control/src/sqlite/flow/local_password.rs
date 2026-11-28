@@ -239,7 +239,7 @@ impl SqliteAdmittedLocalPasswords<'_> {
             .verifier
             .load_current(username, end, Some(Arc::clone(&lease)))
             .await?;
-        let checked = self
+        let matched = self
             .verifier
             .engine
             .verify_admitted(
@@ -249,10 +249,8 @@ impl SqliteAdmittedLocalPasswords<'_> {
                 end,
             )
             .await?;
-        if !checked.matched() {
-            if let Some(incorrect) = checked.into_incorrect() {
-                lease.incorrect(incorrect, end)?;
-            }
+        if !matched {
+            lease.incorrect();
             return Err(LocalPasswordAdmissionError::Unauthenticated);
         }
         let proof = self
@@ -263,7 +261,7 @@ impl SqliteAdmittedLocalPasswords<'_> {
                 Some(Arc::clone(&lease)),
             )
             .await?;
-        lease.succeeded(&proof, end)?;
+        lease.succeeded();
         Ok(proof)
     }
 }

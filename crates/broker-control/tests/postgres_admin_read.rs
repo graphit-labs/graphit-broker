@@ -26,11 +26,11 @@ fn limits() -> AdminReadLimits {
         response_json_bytes: n(65536),
     }
 }
-async fn read<'a>(
+async fn read(
     fixture: &CookieFixture,
     raw: &str,
     command: AdminReadRequest<'_>,
-) -> Result<AdminReadResult<'a>, AdminReadError> {
+) -> Result<AdminReadResult, AdminReadError> {
     fixture
         .store
         .admin_reads(limits())
@@ -49,10 +49,7 @@ async fn read<'a>(
 }
 async fn json(fixture: &CookieFixture, raw: &str, command: AdminReadRequest<'_>) -> Value {
     let response = read(fixture, raw, command).await.unwrap();
-    response.check().unwrap();
-    let value = serde_json::from_slice(response.body()).unwrap();
-    response.check().unwrap();
-    value
+    serde_json::from_slice(response.body()).unwrap()
 }
 async fn action(fixture: &mut CookieFixture, action: SystemAction) {
     fixture

@@ -143,7 +143,7 @@ impl LoginBackend {
             Self::Sqlite { store, local, .. } => {
                 let o = local.as_ref().ok_or(ControlError::Configuration)?;
                 Ok(o.admit_password_change(end)?
-                    .complete_sqlite(
+                    .complete(
                         &o.authentication(store),
                         raw,
                         LocalAuthBinding::AdminLogin,

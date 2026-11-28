@@ -282,7 +282,6 @@ impl RealtimeHub {
         let heartbeat = Instant::now()
             .checked_add(self.state.heartbeat)
             .ok_or(RealtimeHubError::InvalidConfiguration)?;
-        proof.check()?;
         let slot = Slot {
             issuer: proof.registered_owner().issuer().into(),
             subject: proof.registered_owner().subject().into(),
@@ -294,7 +293,6 @@ impl RealtimeHub {
                 heartbeat,
             },
         };
-        proof.check()?;
         if let Some(old) = d.slots.insert(channel.clone(), slot) {
             old.identity.end(RealtimeHubError::Superseded);
         }
@@ -315,7 +313,6 @@ impl RealtimeHub {
         let mut d = self.state.lock()?;
         State::running(&d)?;
         State::prune(&mut d, SystemTime::now(), Instant::now());
-        proof.check()?;
         let sender = d
             .groups
             .entry(proof.project_id().into())
@@ -342,7 +339,6 @@ impl RealtimeHub {
             .cloned()
             .map(|channel| RealtimeHubCandidate { channel })
             .collect();
-        proof.check()?;
         Ok(channels)
     }
     pub fn replay<'v>(
@@ -376,20 +372,14 @@ impl RealtimeHub {
                 });
             }
         }
-        project.check()?;
-        for proof in &channels {
-            proof.check()?;
-        }
         drop(d);
         instances
             .sort_by(|a, b| (a.instance_id(), a.version()).cmp(&(b.instance_id(), b.version())));
-        let replay = RealtimeHubReplay {
+        Ok(RealtimeHubReplay {
             project,
             channels,
             instances,
-        };
-        replay.check()?;
-        Ok(replay)
+        })
     }
 }
 

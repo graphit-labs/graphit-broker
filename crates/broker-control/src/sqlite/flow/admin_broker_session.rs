@@ -1,6 +1,6 @@
 use super::{
     SqliteControlStore,
-    admin_local_observer::{self, LocalProof},
+    admin_local_observer::{self, LocalActor},
 };
 use crate::{
     AdminBrokerSession, AdminBrokerSessionError as Error, AdminBrokerSessionLimits,
@@ -72,11 +72,10 @@ impl<'v> SqliteAdminBrokerSessions<'_, 'v> {
                     let data = admin_local_observer::observe(
                         &tx,
                         work,
-                        LocalProof::Broker {
+                        LocalActor::Broker {
                             username: &username,
                             subject: &subject,
                             digester: &digester,
-                            expiry,
                         },
                         limits,
                         SystemAction::SessionRead,

@@ -168,7 +168,6 @@ impl State {
         behavior: TransactionBehavior,
     ) -> Result<Transaction<'_>> {
         work.check()?;
-        self.files.validate()?;
         let tx = self
             .connection
             .transaction_with_behavior(behavior)
@@ -252,7 +251,6 @@ impl Executor {
             if mode != "wal" || fk != 1 || busy != 5000 {
                 return Err(SqliteControlError::Connection);
             }
-            files.validate()?;
             let generation = connection
                 .pragma_query_value(None, "schema_version", |row| row.get(0))
                 .map_err(|error| task_work.sql(error))?;

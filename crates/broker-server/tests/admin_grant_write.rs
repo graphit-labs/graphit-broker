@@ -241,7 +241,6 @@ async fn broker_admin_grant_write_http_contract() {
     }
     let bearer = &factors[1];
     for version in [
-        None,
         Some("0"),
         Some("bad"),
         Some("\"1"),

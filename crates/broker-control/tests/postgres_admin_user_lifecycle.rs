@@ -61,8 +61,7 @@ fn input(username: &str, subject: &str, kind: &str, password: &str) -> AdminUser
     input
 }
 
-fn observed(mut result: AdminUsersResult<'_>) -> Result<(u16, Zeroizing<Vec<u8>>), Error> {
-    result.check()?;
+fn observed(mut result: AdminUsersResult) -> Result<(u16, Zeroizing<Vec<u8>>), Error> {
     Ok((result.status(), Zeroizing::new(result.take_body())))
 }
 async fn cookie_action(

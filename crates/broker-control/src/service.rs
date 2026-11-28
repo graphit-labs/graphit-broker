@@ -7,7 +7,7 @@ pub use embedding_admission::PostgresEmbeddingAdmissions;
 pub use embedding_cache::PostgresEmbeddingCache;
 pub(crate) mod admin_cookie_session;
 pub(crate) mod upstream_login;
-pub(crate) use admin_cookie_session::CookieReadProof;
+pub(crate) use admin_cookie_session::CookieIdentity;
 pub use admin_cookie_session::PostgresAdminCookieSessions;
 pub use upstream_login::{
     PostgresUpstreamLogins, UPSTREAM_LOGIN_STATE_BYTES, upstream_login_purpose_hint,

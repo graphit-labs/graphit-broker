@@ -506,8 +506,6 @@ async fn sqlite_users_http_failure_categories_do_not_release_credentials() {
         .unwrap()
         .execute(auth(), R::Create(&u), None, end())
         .await
-        .unwrap()
-        .check()
         .unwrap();
     f.store
         .admin_users(&f.engine, &limits)
@@ -522,8 +520,6 @@ async fn sqlite_users_http_failure_categories_do_not_release_credentials() {
             end(),
         )
         .await
-        .unwrap()
-        .check()
         .unwrap();
     let verifier = f.verifier();
     let engine = Arc::new(f.engine);

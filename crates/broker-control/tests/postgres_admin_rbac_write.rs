@@ -38,7 +38,7 @@ async fn write(
             deadline(),
         )
         .await
-        .and_then(|result| result.check())
+        .map(|_| ())
 }
 async fn roles_write(f: &mut CookieFixture) {
     f.admin.execute("DELETE FROM public.role_permissions WHERE role='user'; INSERT INTO public.role_permissions(role,action) VALUES('user','roles.write')").await.unwrap();

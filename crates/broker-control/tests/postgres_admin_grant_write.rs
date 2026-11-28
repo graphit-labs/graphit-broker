@@ -69,16 +69,14 @@ async fn write(
     let result = store
         .admin_grants(limits(), &routes)
         .unwrap()
-        .write(authentication(raw), request, expected, csrf, original)
+        .write(authentication(raw), request, Some(expected), csrf, original)
         .await?;
-    result.check()?;
     let document: Value = serde_json::from_slice(result.body()).unwrap();
     assert_eq!(document["v"], 1);
     assert_eq!(document["revision"].as_i64(), Some(result.revision()));
     assert!(result.revision() > 0);
     assert!(document["updated_at"].as_str().unwrap().ends_with('Z'));
     assert!(document["rules"].is_array());
-    result.check()?;
     Ok(document)
 }
 async fn revision(f: &mut CookieFixture) -> u64 {
@@ -210,8 +208,9 @@ async fn postgres_admin_grant_write_contract() {
             Err(AdminGrantError::CsrfFailed)
         );
     }
+    assert_eq!(parse_grant_if_match(None), Ok(None));
     for value in [
-        None,
+        Some(""),
         Some("0"),
         Some("-1"),
         Some("\"1"),
@@ -223,7 +222,7 @@ async fn postgres_admin_grant_write_contract() {
         );
     }
     for value in ["1", "\"1\"", "W/\"1\""] {
-        assert_eq!(parse_grant_if_match(Some(value)), Ok(1));
+        assert_eq!(parse_grant_if_match(Some(value)), Ok(Some(1)));
     }
     assert_eq!(
         write(
@@ -235,7 +234,7 @@ async fn postgres_admin_grant_write_contract() {
             deadline()
         )
         .await,
-        Err(AdminGrantError::PreconditionRequired)
+        Err(AdminGrantError::RevisionConflict)
     );
     assert_eq!(
         write(
@@ -413,7 +412,7 @@ async fn postgres_admin_grant_write_contract() {
             .write(
                 authentication(issued.secret()),
                 AdminGrantRequest::Create(&no_route),
-                current,
+                Some(current),
                 Some(&csrf),
                 deadline()
             )

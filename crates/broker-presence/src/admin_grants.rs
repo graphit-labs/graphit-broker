@@ -93,10 +93,10 @@ impl WriteState {
         &self,
         authentication: AdminReadAuthentication<'a, '_>,
         request: AdminGrantRequest<'_>,
-        expected: u64,
+        expected: Option<u64>,
         csrf: Option<&str>,
         original: Instant,
-    ) -> Result<AdminGrantResult<'a>, AdminGrantError> {
+    ) -> Result<AdminGrantResult, AdminGrantError> {
         let limits = AdminReadLimits {
             authorization: self.config.session.limits,
             grants_json_bytes: self.config.grants_json_bytes,
@@ -270,10 +270,13 @@ async fn write(state: Arc<WriteState>, mut request: Request, operation: Operatio
             } else {
                 None
             };
+            // An absent If-Match means last write wins; a repeated or unreadable one is invalid.
             let mut values = headers.get_all(header::IF_MATCH).iter();
-            let value = values.next().and_then(|value| value.to_str().ok());
-            let expected =
-                parse_grant_if_match(if values.next().is_none() { value } else { None })?;
+            let expected = parse_grant_if_match(match (values.next(), values.next()) {
+                (None, _) => None,
+                (Some(value), None) => Some(value.to_str().unwrap_or("")),
+                _ => Some(""),
+            })?;
             DefaultBodyLimit::max(state.config.body_bytes.get()).apply(&mut request);
             let status = if matches!(&operation, Operation::Create) {
                 StatusCode::CREATED
@@ -334,7 +337,6 @@ async fn write(state: Arc<WriteState>, mut request: Request, operation: Operatio
                         .await?
                 }
             };
-            committed.check()?;
             let revision = committed.revision();
             let mut response = response(status, committed.take_body(), &id);
             response.headers_mut().insert(
@@ -343,7 +345,6 @@ async fn write(state: Arc<WriteState>, mut request: Request, operation: Operatio
                     .parse()
                     .map_err(|_| ControlError::Configuration)?,
             );
-            committed.check()?;
             Ok::<_, AdminGrantError>(response)
         }
         .await;

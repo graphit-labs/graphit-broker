@@ -246,7 +246,7 @@ impl PostgresAdmittedLocalPasswords<'_> {
                     })?;
             }
             let initial = self.verifier.load_current(username).await?;
-            let checked = self
+            let matched = self
                 .verifier
                 .engine
                 .verify_admitted(
@@ -256,10 +256,8 @@ impl PostgresAdmittedLocalPasswords<'_> {
                     end,
                 )
                 .await?;
-            if !checked.matched() {
-                if let Some(incorrect) = checked.into_incorrect() {
-                    lease.incorrect(incorrect, end)?;
-                }
+            if !matched {
+                lease.incorrect();
                 return Err(LocalPasswordAdmissionError::Unauthenticated);
             }
             let initial = initial.ok_or(LocalPasswordAdmissionError::Unauthenticated)?;
@@ -267,7 +265,7 @@ impl PostgresAdmittedLocalPasswords<'_> {
                 .verifier
                 .finish_current(&initial, end, &commit_started)
                 .await?;
-            lease.succeeded(&proof, end)?;
+            lease.succeeded();
             Ok(proof)
         })
         .await

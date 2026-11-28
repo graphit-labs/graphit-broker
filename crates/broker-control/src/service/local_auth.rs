@@ -279,25 +279,6 @@ impl PostgresLocalAuthService<'_> {
         self.complete_password_change_impl(engine, raw, context, new_password, original, None)
             .await
     }
-    pub(crate) async fn complete_password_change_admitted(
-        &self,
-        engine: &LocalPasswordEngine,
-        raw: &str,
-        context: LocalAuthBinding<'_>,
-        new_password: &str,
-        original: Instant,
-        lease: Arc<PasswordWorkLease>,
-    ) -> Result<LocalAuthStep, LocalAuthError> {
-        self.complete_password_change_impl(
-            engine,
-            raw,
-            context,
-            new_password,
-            original,
-            Some(lease),
-        )
-        .await
-    }
     async fn complete_password_change_impl(
         &self,
         engine: &LocalPasswordEngine,
@@ -748,6 +729,27 @@ pub(super) async fn invalidate_local_user(
     Ok(())
 }
 
+impl crate::LocalPasswordChange for PostgresLocalAuthService<'_> {
+    async fn complete_password_change_admitted(
+        &self,
+        engine: &LocalPasswordEngine,
+        raw: &str,
+        context: LocalAuthBinding<'_>,
+        new_password: &str,
+        original: Instant,
+        lease: Arc<PasswordWorkLease>,
+    ) -> Result<LocalAuthStep, LocalAuthError> {
+        self.complete_password_change_impl(
+            engine,
+            raw,
+            context,
+            new_password,
+            original,
+            Some(lease),
+        )
+        .await
+    }
+}
 #[cfg(test)]
 mod invalidation_tests {
     use super::*;

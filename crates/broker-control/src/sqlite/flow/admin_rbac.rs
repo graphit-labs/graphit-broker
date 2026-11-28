@@ -2,7 +2,7 @@
 use super::admin_cookie_session::{CookieObserver, ObservedAdminCookie, cookie_hash};
 use super::{
     SqliteControlStore,
-    admin_local_observer::{self, LocalProof},
+    admin_local_observer::{self, LocalActor},
     admin_upstream_session,
     roles::replace_role,
 };
@@ -14,7 +14,7 @@ use crate::{
     admin_cookie_session::CookieClock,
     admin_local_bearer_session::{check_authentication, verification_error},
     admin_rbac::assignment_values,
-    admin_read::{ReadWitness, cookie_authorization},
+    admin_read::cookie_authorization,
     identity::{safe_identity_segment, valid_identity_subject},
     service::{admin_upstream_session::validate_profile, role_values},
     sqlite::executor::Work,
@@ -256,14 +256,6 @@ fn mutate(
     work.check().map_err(ControlError::from)?;
     Ok(())
 }
-fn finish(witness: ReadWitness<'_>, end: Instant) -> Result<AdminRbacResult<'_>, Error> {
-    let result = AdminRbacResult {
-        witness,
-        original: end,
-    };
-    result.check()?;
-    Ok(result)
-}
 
 fn authentication_gate(
     work: &Work,
@@ -284,7 +276,7 @@ impl SqliteAdminRbac<'_> {
         proof: VerifiedBrokerAccess<'a>,
         request: OwnedMutation,
         end: Instant,
-    ) -> Result<AdminRbacResult<'a>, Error> {
+    ) -> Result<AdminRbacResult, Error> {
         proof.check().map_err(AuthError::from)?;
         if !proof.owned_by(verifier) {
             return Err(AuthError::from(BrokerAccessError::InvalidToken).into());
@@ -311,11 +303,10 @@ impl SqliteAdminRbac<'_> {
                     admin_local_observer::observe(
                         &tx,
                         work,
-                        LocalProof::Broker {
+                        LocalActor::Broker {
                             username: &username,
                             subject: &subject,
                             digester: &digester,
-                            expiry,
                         },
                         limits,
                         SystemAction::RolesWrite,
@@ -350,14 +341,14 @@ impl SqliteAdminRbac<'_> {
         check(end)?;
         proof.check().map_err(AuthError::from)?;
         observed.map_err(ControlError::from)??;
-        finish(ReadWitness::Broker(proof), end)
+        Ok(AdminRbacResult)
     }
     async fn opaque(
         &self,
         proof: VerifiedLocalBearer,
         request: OwnedMutation,
         end: Instant,
-    ) -> Result<AdminRbacResult<'static>, Error> {
+    ) -> Result<AdminRbacResult, Error> {
         let expiry = proof.authentication_expiry();
         let limits = self.limits;
         let observed = self
@@ -372,7 +363,7 @@ impl SqliteAdminRbac<'_> {
                     admin_local_observer::observe(
                         &tx,
                         work,
-                        LocalProof::Opaque(&proof),
+                        LocalActor::Opaque(&proof),
                         limits,
                         SystemAction::RolesWrite,
                         end,
@@ -416,14 +407,14 @@ impl SqliteAdminRbac<'_> {
         let (proof, outcome) = observed.map_err(ControlError::from)?;
         check_authentication(&proof)?;
         outcome?;
-        finish(ReadWitness::Opaque(proof), end)
+        Ok(AdminRbacResult)
     }
     async fn upstream(
         &self,
         proof: VerifiedUpstreamBearer,
         request: OwnedMutation,
         end: Instant,
-    ) -> Result<AdminRbacResult<'static>, Error> {
+    ) -> Result<AdminRbacResult, Error> {
         let expiry = proof.expires_mono();
         let limits = self.limits;
         let observed = self
@@ -489,7 +480,7 @@ impl SqliteAdminRbac<'_> {
         let (proof, outcome) = observed.map_err(ControlError::from)?;
         proof.check()?;
         outcome?;
-        finish(ReadWitness::Upstream(proof), end)
+        Ok(AdminRbacResult)
     }
 }
 
@@ -500,7 +491,7 @@ impl SqliteAdminRbac<'_> {
         request: AdminRbacRequest<'_>,
         csrf: Option<&str>,
         original: Instant,
-    ) -> Result<AdminRbacResult<'a>, Error> {
+    ) -> Result<AdminRbacResult, Error> {
         let end = self
             .store
             .executor
@@ -569,7 +560,7 @@ impl SqliteAdminRbac<'_> {
                     .executor
                     .execute(end, move |owner, work| {
                         let mut cutoff = None;
-                        let outcome = (|| -> Result<ReadWitness<'static>, Error> {
+                        let outcome = (|| -> Result<(), Error> {
                             work.check().map_err(ControlError::from)?;
                             check(end)?;
                             let tx = owner.begin(work).map_err(ControlError::from)?;
@@ -621,7 +612,7 @@ impl SqliteAdminRbac<'_> {
                             gate()?;
                             applied?;
                             work.commit(tx).map_err(ControlError::from)?;
-                            Ok(observation.into_witness())
+                            Ok(())
                         })();
                         Ok((cutoff, outcome))
                     })
@@ -648,8 +639,8 @@ impl SqliteAdminRbac<'_> {
                     ))
                     .into());
                 }
-                let witness = outcome?;
-                finish(witness, end)
+                outcome?;
+                Ok(AdminRbacResult)
             }
         }
     }

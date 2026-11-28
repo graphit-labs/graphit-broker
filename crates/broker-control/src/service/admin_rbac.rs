@@ -10,7 +10,7 @@ use crate::{
     AdminRbacResult, AdminReadAuthentication, BrokerAccessError, ControlError, SystemAction,
     SystemPermission,
     admin_cookie_session::{CookieClock, decode_secret},
-    admin_read::{ReadWitness, cookie_authorization},
+    admin_read::cookie_authorization,
     identity::{safe_identity_segment, valid_identity_subject},
     upstream_oidc::VerifiedUpstreamBearer,
 };
@@ -82,9 +82,9 @@ impl PostgresAdminRbac<'_> {
         request: AdminRbacRequest<'_>,
         csrf: Option<&str>,
         original: Instant,
-    ) -> Result<AdminRbacResult<'a>, Error> {
+    ) -> Result<AdminRbacResult, Error> {
         let end = bounded_deadline(original, self.store.budgets.operation_timeout)?;
-        let witness = match authentication {
+        match authentication {
             AdminReadAuthentication::Broker { verifier, proof } => {
                 gate(&LocalAdminProof::Broker(&proof), end)?;
                 if !proof.owned_by(verifier) {
@@ -94,7 +94,6 @@ impl PostgresAdminRbac<'_> {
                 }
                 self.local(&LocalAdminProof::Broker(&proof), &request, end)
                     .await?;
-                ReadWitness::Broker(proof)
             }
             AdminReadAuthentication::Opaque {
                 raw,
@@ -111,12 +110,10 @@ impl PostgresAdminRbac<'_> {
                     .map_err(crate::admin_local_bearer_session::verification_error)?;
                 self.local(&LocalAdminProof::Opaque(&proof), &request, end)
                     .await?;
-                ReadWitness::Opaque(proof)
             }
             AdminReadAuthentication::Upstream { raw, verifier } => {
                 let proof = verifier.verify(raw, end).await?;
                 self.upstream(&proof, &request, end).await?;
-                ReadWitness::Upstream(proof)
             }
             AdminReadAuthentication::Cookie {
                 raw,
@@ -202,7 +199,7 @@ impl PostgresAdminRbac<'_> {
                     }
                     gate()?;
                     applied?;
-                    Ok::<_, Error>(ReadWitness::Cookie(observation.window))
+                    Ok::<_, Error>(())
                 })
                 .await
                 .unwrap_or_else(|_| Err(timeout_error(&commit_started).into()));
@@ -213,12 +210,7 @@ impl PostgresAdminRbac<'_> {
                 outcome?
             }
         };
-        let result = AdminRbacResult {
-            witness,
-            original: end,
-        };
-        result.check()?;
-        Ok(result)
+        Ok(AdminRbacResult)
     }
     async fn local(
         &self,

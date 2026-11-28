@@ -1,9 +1,9 @@
 //! Shared LOCAL password work and bounded ephemeral attempt state.
 use crate::{
     ControlError, LocalAuthError, LocalAuthStep, LocalPasswordEngine,
-    LocalPasswordVerificationError, PostgresLocalAuthService, VerifiedLocalPassword,
+    LocalPasswordVerificationError,
     local_captcha::{LocalCaptcha, LocalCaptchaChallenge},
-    local_password::{LocalPasswordWorkers, WrongPasswordEvidence},
+    local_password::LocalPasswordWorkers,
 };
 use broker_security::{LocalAuthBinding, LocalAuthPurpose, LocalPasswordError};
 use std::{
@@ -188,9 +188,6 @@ impl LocalPasswordAdmission {
         username: Option<&str>,
         original: Instant,
     ) -> Result<(Arc<PasswordWorkLease>, usize), LocalPasswordAdmissionError> {
-        if Instant::now() >= original {
-            return Err(ControlError::Deadline.into());
-        }
         let mut state = self.state.state.lock().map_err(|_| ControlError::Closed)?;
         let now = Instant::now();
         if now >= original {
@@ -272,113 +269,73 @@ impl LocalPasswordAdmission {
         Arc::ptr_eq(&self.worker_owner, engine.worker_owner())
     }
 }
-pub(crate) struct PasswordWorkLease {
+/// One admitted unit of password work; dropping it releases the admission.
+pub struct PasswordWorkLease {
     owner: Arc<AdmissionState>,
     username: Option<String>,
 }
 impl PasswordWorkLease {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.owner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
     pub(crate) fn check_work(&self, original: Instant) -> Result<(), ControlError> {
-        let state = self.owner.state.lock().map_err(|_| ControlError::Closed)?;
         if Instant::now() >= original {
             return Err(ControlError::Deadline);
         }
-        if state.closed {
+        if self.state().closed {
             return Err(ControlError::Closed);
         }
         Ok(())
     }
-    pub(crate) fn recheck_attempt(
-        &self,
-        original: Instant,
-    ) -> Result<(), LocalPasswordAdmissionError> {
-        let state = self.owner.state.lock().map_err(|_| ControlError::Closed)?;
+    /// The remaining lockout for this username, if one started after admission.
+    pub(crate) fn locked_for(&self) -> Option<Duration> {
         let now = Instant::now();
-        if now >= original {
-            return Err(ControlError::Deadline.into());
-        }
-        if state.closed {
-            return Err(ControlError::Closed.into());
-        }
-        if let Some(until) = self
+        let name = self.username.as_ref()?;
+        let until = self.state().attempts.get(name)?.blocked_until?;
+        (until > now).then(|| until.duration_since(now))
+    }
+    pub(crate) fn incorrect(&self) {
+        let policy = self.owner.policy;
+        let now = Instant::now();
+        let mut state = self.state();
+        let Some(entry) = self
             .username
             .as_ref()
-            .and_then(|name| state.attempts.get(name))
-            .and_then(|entry| entry.blocked_until)
-            .filter(|until| *until > now)
-        {
-            return Err(LocalPasswordAdmissionError::RateLimited(
-                until.duration_since(now),
-            ));
-        }
-        Ok(())
-    }
-    pub(crate) fn incorrect(
-        &self,
-        _evidence: WrongPasswordEvidence,
-        original: Instant,
-    ) -> Result<(), LocalPasswordAdmissionError> {
-        let mut state = self.owner.state.lock().map_err(|_| ControlError::Closed)?;
-        let now = Instant::now();
-        if now >= original {
-            return Err(ControlError::Deadline.into());
-        }
-        if state.closed {
-            return Err(ControlError::Closed.into());
-        }
-        let name = self.username.as_ref().ok_or(ControlError::Configuration)?;
-        let entry = state
-            .attempts
-            .get_mut(name)
-            .ok_or(ControlError::Configuration)?;
-        entry.refresh_window(now, self.owner.policy.window);
+            .and_then(|n| state.attempts.get_mut(n))
+        else {
+            return;
+        };
+        entry.refresh_window(now, policy.window);
         entry.failures = entry.failures.saturating_add(1);
         entry.last_seen = now;
-        if entry.failures >= self.owner.policy.max_failures.get() {
-            entry.blocked_until = Some(
-                now.checked_add(self.owner.policy.lockout)
-                    .ok_or(ControlError::Configuration)?,
-            );
+        if entry.failures >= policy.max_failures.get() {
+            // `validate` proved `now + lockout` is representable.
+            entry.blocked_until = now.checked_add(policy.lockout);
         }
-        Ok(())
     }
-    pub(crate) fn succeeded(
-        &self,
-        proof: &VerifiedLocalPassword,
-        original: Instant,
-    ) -> Result<(), LocalPasswordAdmissionError> {
-        let mut state = self.owner.state.lock().map_err(|_| ControlError::Closed)?;
+    pub(crate) fn succeeded(&self) {
         let now = Instant::now();
-        if now >= original {
-            return Err(ControlError::Deadline.into());
-        }
-        if state.closed {
-            return Err(ControlError::Closed.into());
-        }
-        let name = self
-            .username
-            .as_ref()
-            .filter(|name| name.as_str() == proof.username())
-            .ok_or(ControlError::Configuration)?;
-        let entry = state
-            .attempts
-            .get_mut(name)
-            .ok_or(ControlError::Configuration)?;
+        let mut state = self.state();
         // Keep the entry until all concurrent same-username leases finish. Removing
         // it here would let an old lease decrement a newly created entry's count.
-        entry.failures = 0;
-        entry.blocked_until = None;
-        entry.window_start = now;
-        entry.last_seen = now;
-        Ok(())
+        if let Some(entry) = self
+            .username
+            .as_ref()
+            .and_then(|n| state.attempts.get_mut(n))
+        {
+            entry.failures = 0;
+            entry.blocked_until = None;
+            entry.window_start = now;
+            entry.last_seen = now;
+        }
     }
 }
 impl Drop for PasswordWorkLease {
     fn drop(&mut self) {
-        let mut state = self
-            .owner
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state();
         state.occupied -= 1;
         if let Some(name) = &self.username {
             let remove = state.attempts.get_mut(name).is_some_and(|entry| {
@@ -391,8 +348,19 @@ impl Drop for PasswordWorkLease {
         }
     }
 }
-/// Admission only: the guarded current SQL procedure still authenticates the
-/// challenge, binding and revision. No Clone/Default/Serde or free constructor.
+/// The SQLite and Postgres local-auth services both finish an admitted password change.
+pub trait LocalPasswordChange {
+    fn complete_password_change_admitted(
+        &self,
+        engine: &LocalPasswordEngine,
+        raw: &str,
+        context: LocalAuthBinding<'_>,
+        new_password: &str,
+        original: Instant,
+        lease: Arc<PasswordWorkLease>,
+    ) -> impl Future<Output = Result<LocalAuthStep, LocalAuthError>> + Send;
+}
+/// Admission only: the store still authenticates the challenge, binding and revision.
 pub struct AdmittedLocalPasswordChange<'a> {
     engine: &'a LocalPasswordEngine,
     lease: Arc<PasswordWorkLease>,
@@ -400,45 +368,24 @@ pub struct AdmittedLocalPasswordChange<'a> {
 }
 impl fmt::Debug for AdmittedLocalPasswordChange<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("AdmittedLocalPasswordChange([REDACTED])")
+        f.write_str("AdmittedLocalPasswordChange")
     }
 }
 impl AdmittedLocalPasswordChange<'_> {
     pub async fn complete(
         self,
-        auth: &PostgresLocalAuthService<'_>,
+        auth: &impl LocalPasswordChange,
         raw: &str,
         context: LocalAuthBinding<'_>,
         new_password: &str,
     ) -> Result<LocalAuthStep, LocalPasswordAdmissionError> {
-        self.lease.check_work(self.original)?;
         auth.complete_password_change_admitted(
             self.engine,
             raw,
             context,
             new_password,
             self.original,
-            Arc::clone(&self.lease),
-        )
-        .await
-        .map_err(LocalPasswordAdmissionError::LocalAuth)
-    }
-    /// Consume the same protected engine/lease for the SQLite continuation.
-    pub async fn complete_sqlite(
-        self,
-        auth: &crate::SqliteLocalAuthService<'_>,
-        raw: &str,
-        context: LocalAuthBinding<'_>,
-        new_password: &str,
-    ) -> Result<LocalAuthStep, LocalPasswordAdmissionError> {
-        self.lease.check_work(self.original)?;
-        auth.complete_password_change_admitted(
-            self.engine,
-            raw,
-            context,
-            new_password,
-            self.original,
-            Arc::clone(&self.lease),
+            self.lease,
         )
         .await
         .map_err(LocalPasswordAdmissionError::LocalAuth)

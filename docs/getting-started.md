@@ -135,7 +135,7 @@ Local sign-in and the administration cookie session must be enabled first
 temporary password into `bootstrap-admin`:
 
 ```sh
-graphit-broker bootstrap-admin --password-stdin --config config.yaml < /run/secrets/first-admin-password
+graphit-broker bootstrap-admin --config config.yaml < /run/secrets/first-admin-password
 ```
 
 - The password comes from stdin only (never an argument or environment variable), must be
@@ -163,9 +163,8 @@ graphit-broker --version
 completes and 503 during shutdown. `healthcheck` exits non-zero unless it gets a 2xx; it
 follows no redirects, times out after five seconds and does not read the configuration.
 
-CLI results go to stdout; errors go to stderr as `Error:` plus a `Next:` hint. Exit codes are
-0 for success, 2 for usage errors and 1 for failures. Add `--json` to `check-config`,
-`bootstrap-admin` or `healthcheck` for a JSON result.
+CLI results go to stdout and errors go to stderr as one `Error:` line. Exit codes are 0 for
+success, 2 for usage errors and 1 for failures.
 
 SIGTERM and SIGINT stop accepting work, drain requests within `server.shutdown_timeout`, and
 close the database.

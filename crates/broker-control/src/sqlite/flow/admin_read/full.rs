@@ -1,5 +1,5 @@
 use super::super::{
-    admin_local_observer::{self, LocalProof},
+    admin_local_observer::{self, LocalActor},
     admin_upstream_session,
 };
 use super::{OwnedRequest, SqliteControlStore, projection};
@@ -7,8 +7,7 @@ use crate::{
     AdminBrokerSessionError as AuthenticationError, AdminReadAuthentication,
     AdminReadError as Error, AdminReadLimits, AdminReadRequest, AdminReadResult, BrokerAccessError,
     BrokerAccessVerifier, ControlError, SessionPrincipal, VerifiedBrokerAccess,
-    admin_read::ReadWitness, service::admin_upstream_session::validate_profile,
-    sqlite::executor::Work,
+    service::admin_upstream_session::validate_profile, sqlite::executor::Work,
 };
 use std::{
     fmt,
@@ -55,7 +54,7 @@ impl SqliteAdminReads<'_> {
         authentication: AdminReadAuthentication<'a, '_>,
         request: AdminReadRequest<'_>,
         original: Instant,
-    ) -> Result<AdminReadResult<'a>, Error> {
+    ) -> Result<AdminReadResult, Error> {
         let end = self
             .store
             .executor
@@ -160,12 +159,9 @@ impl SqliteAdminReads<'_> {
                 proof.check()?;
                 let payload = outcome?;
                 let result = AdminReadResult {
-                    witness: ReadWitness::Upstream(proof),
-                    original: end,
                     body: payload.body,
                     revision: payload.revision,
                 };
-                result.check()?;
                 Ok(result)
             }
             AdminReadAuthentication::Cookie {
@@ -206,7 +202,7 @@ impl SqliteAdminReads<'_> {
         proof: VerifiedBrokerAccess<'a>,
         request: AdminReadRequest<'_>,
         end: Instant,
-    ) -> Result<AdminReadResult<'a>, Error> {
+    ) -> Result<AdminReadResult, Error> {
         proof.check().map_err(AuthenticationError::from)?;
         if !proof.owned_by(verifier) {
             return Err(AuthenticationError::from(BrokerAccessError::InvalidToken).into());
@@ -239,11 +235,10 @@ impl SqliteAdminReads<'_> {
                     let (profile, principal, _, _) = admin_local_observer::observe(
                         &tx,
                         work,
-                        LocalProof::Broker {
+                        LocalActor::Broker {
                             username: &username,
                             subject: &subject,
                             digester: &digester,
-                            expiry,
                         },
                         limits.authorization,
                         request.kind().action(),
@@ -272,12 +267,9 @@ impl SqliteAdminReads<'_> {
         proof.check().map_err(AuthenticationError::from)?;
         let payload = observed.map_err(ControlError::from)??;
         let result = AdminReadResult {
-            witness: ReadWitness::Broker(proof),
-            original: end,
             body: payload.body,
             revision: payload.revision,
         };
-        result.check()?;
         Ok(result)
     }
 }

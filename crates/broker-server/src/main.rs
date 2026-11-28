@@ -28,7 +28,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli, operation: &Operation) -> Result<ExitCode, ServerError> {
-    if let Operation::Healthcheck { url, json } = operation {
+    if let Operation::Healthcheck { url } = operation {
         let url = reqwest::Url::parse(url).map_err(|_| ServerError::Configuration)?;
         if !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()
@@ -50,29 +50,21 @@ async fn run(cli: Cli, operation: &Operation) -> Result<ExitCode, ServerError> {
         if !result.status().is_success() {
             return Err(ServerError::Listener);
         }
-        return Ok(cli::success(*json, "healthcheck", "Broker is healthy."));
+        return Ok(cli::success("Broker is healthy."));
     }
     let path = match cli.config {
         Some(path) => path,
         None => default_config_path()?,
     };
     let config = load_config(&path).await?;
-    if let Operation::CheckConfig { json } = operation {
+    if let Operation::CheckConfig = operation {
         config.shutdown_models().await?;
-        return Ok(cli::success(
-            *json,
-            "check_config",
-            "Configuration is valid.",
-        ));
+        return Ok(cli::success("Configuration is valid."));
     }
-    if let Operation::BootstrapAdmin { json } = operation {
+    if let Operation::BootstrapAdmin = operation {
         let password = initial_administrator_password()?;
         bootstrap_local_administrator(config, &password).await?;
-        return Ok(cli::success(
-            *json,
-            "bootstrap_admin",
-            "Local administrator created.",
-        ));
+        return Ok(cli::success("Local administrator created."));
     }
     eprintln!("Starting Graphit Broker. Press Ctrl+C to stop.");
     // Install signal handlers before opening the database or admitting HTTP.

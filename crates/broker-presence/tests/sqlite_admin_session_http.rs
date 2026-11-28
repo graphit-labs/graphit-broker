@@ -538,20 +538,8 @@ async fn agent_instruction_drafts_publish_for_authenticated_sync_and_survive_reo
         server.send_headers("PUT", ADMIN, &active_bytes, &headers),
         server.send_headers("PUT", ADMIN, &active_bytes, &headers),
     );
-    let mut statuses = [first.status.as_u16(), second.status.as_u16()];
-    statuses.sort();
-    assert_eq!(
-        statuses,
-        [200, 409],
-        "one revision wins across concurrent writers"
-    );
-    assert_eq!(
-        server
-            .send_headers("PUT", ADMIN, &write(&active), &headers)
-            .await
-            .status,
-        409
-    );
+    // Concurrent writers both succeed; the last atomic write wins.
+    assert_eq!([first.status.as_u16(), second.status.as_u16()], [200, 200]);
     server.close().await;
 
     let reopened = Server::router(router()).await;

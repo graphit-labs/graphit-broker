@@ -50,7 +50,7 @@ async fn opaque(
     raw: &str,
     request: Request<'_>,
     original: Instant,
-) -> Result<AdminRbacResult<'static>, Error> {
+) -> Result<AdminRbacResult, Error> {
     store
         .admin_rbac(limits())
         .unwrap()
@@ -177,7 +177,6 @@ async fn sqlite_rbac_four_ingresses_current_action_and_cookie_csrf() {
                 .write(auth(kind), request, csrf, end())
                 .await
                 .unwrap();
-            committed.check().unwrap();
             assert_eq!(format!("{committed:?}"), "AdminRbacResult([REDACTED])");
             assert_eq!(revision(&f.db), initial);
         }
@@ -356,8 +355,6 @@ async fn sqlite_rbac_four_ingresses_current_action_and_cookie_csrf() {
                 end(),
             )
             .await
-            .unwrap()
-            .check()
             .unwrap();
     }
     assert_eq!(
@@ -427,8 +424,6 @@ async fn sqlite_rbac_definitions_assignments_and_no_acl_revision() {
         end(),
     )
     .await
-    .unwrap()
-    .check()
     .unwrap();
     let created: i64 =
         f.db.query_row(
@@ -666,7 +661,7 @@ subject"
     f.db.execute("DELETE FROM role_permissions WHERE role='user'", [])
         .unwrap();
     f.db.execute("INSERT INTO role_assignments(subject,role,created_at)SELECT 'local|'||subject,'operators',0 FROM local_users WHERE username='alice'",[]).unwrap();
-    let demotion = opaque(
+    opaque(
         &f.store,
         &raw,
         Request::SetRole {
@@ -677,7 +672,6 @@ subject"
     )
     .await
     .unwrap();
-    demotion.check().unwrap();
     assert_eq!(
         opaque(&f.store, &raw, Request::DeleteRole { name: "Admin" }, end())
             .await
@@ -696,13 +690,13 @@ subject"
     f.store.shutdown(end()).await.unwrap();
 }
 
-async fn upstream<'a>(
+async fn upstream(
     store: &SqliteControlStore,
     raw: &str,
-    trust: &'a broker_control::UpstreamBearerVerifier,
+    trust: &broker_control::UpstreamBearerVerifier,
     request: Request<'_>,
     original: Instant,
-) -> Result<AdminRbacResult<'a>, Error> {
+) -> Result<AdminRbacResult, Error> {
     store
         .admin_rbac(limits())
         .unwrap()
@@ -799,8 +793,6 @@ async fn sqlite_rbac_last_eligible_admin_and_two_physical_owners() {
     admin_pair(&f.db, "external|other");
     upstream(&f.store, &raw, &trust, revoke(), end())
         .await
-        .unwrap()
-        .check()
         .unwrap();
     assert_eq!(assignments(&f.db, "external|target", "admin"), 0);
 
@@ -1182,8 +1174,6 @@ async fn sqlite_rbac_native_ack_original_cancel_and_factor_expiry() {
         end(),
     )
     .await
-    .unwrap()
-    .check()
     .unwrap();
     assert_eq!(roles(&f.db, "recovered"), 1);
     assert_eq!(revision(&f.db), 1);

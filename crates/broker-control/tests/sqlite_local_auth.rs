@@ -584,7 +584,7 @@ async fn sqlite_local_password_change_and_rollback() {
         let step = admission
             .admit_password_change(&f.engine, end())
             .unwrap()
-            .complete_sqlite(&auth, p.challenge(), context, NEXT)
+            .complete(&auth, p.challenge(), context, NEXT)
             .await
             .unwrap();
         if required {

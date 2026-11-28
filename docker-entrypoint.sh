@@ -7,7 +7,7 @@ for argument do
     if [ "$skip_value" = true ]; then skip_value=false; continue; fi
     case "$argument" in
         --config|-c) skip_value=true ;;
-        --config=*|-c?*|--json|serve|check-config|bootstrap-admin|--password-stdin) ;;
+        --config=*|-c?*|serve|check-config|bootstrap-admin|--password-stdin) ;;
         -h|--help|-V|--version|help|healthcheck)
             exec /usr/local/bin/graphit-broker "$@" ;;
         *) break ;;

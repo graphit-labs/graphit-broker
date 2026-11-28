@@ -60,7 +60,7 @@ impl UserService<'_> {
         request: AdminUsersRequest<'_>,
         csrf: Option<&str>,
         original: Instant,
-    ) -> Result<AdminUsersResult<'a>, AdminUsersError> {
+    ) -> Result<AdminUsersResult, AdminUsersError> {
         match self {
             Self::Postgres(users) => users.execute(authentication, request, csrf, original).await,
             Self::Sqlite(users) => users.execute(authentication, request, csrf, original).await,
@@ -474,11 +474,9 @@ async fn execute(state: Arc<UserState>, mut request: Request, operation: Operati
                         .await?
                 }
             };
-            delivered.check()?;
             let status = StatusCode::from_u16(delivered.status())
                 .map_err(|_| ControlError::Configuration)?;
             let response = response(status, delivered.take_body(), &id);
-            delivered.check()?;
             Ok::<_, AdminUsersError>(response)
         }
         .await;

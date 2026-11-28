@@ -4,10 +4,9 @@ pub(crate) mod projection;
 use crate::{
     AdminBrokerSessionError, AdminBrokerSessionLimits, AdminCookieSessionError,
     AdminCookieSessionLimits, AdminCookieSessionPolicy, BrokerAccessError, BrokerAccessVerifier,
-    ControlError, SystemAction, UpstreamBearerVerifier, VerifiedBrokerAccess, VerifiedLocalBearer,
-    admin_cookie_session::CookieWindow, upstream_oidc::VerifiedUpstreamBearer,
+    ControlError, SystemAction, UpstreamBearerVerifier, VerifiedBrokerAccess,
 };
-use std::{fmt, num::NonZeroUsize, sync::Arc, time::Instant};
+use std::{fmt, num::NonZeroUsize, sync::Arc};
 
 #[derive(Clone, Copy, Debug)]
 pub struct AdminReadLimits {
@@ -161,38 +160,12 @@ pub(crate) fn cookie_authorization(error: AdminCookieSessionError) -> AdminBroke
         _ => BrokerAccessError::InvalidToken.into(),
     }
 }
-pub(crate) enum ReadWitness<'a> {
-    Broker(VerifiedBrokerAccess<'a>),
-    Opaque(VerifiedLocalBearer),
-    Upstream(VerifiedUpstreamBearer),
-    Cookie(CookieWindow),
-}
-impl ReadWitness<'_> {
-    pub(crate) fn check(&self) -> Result<(), AdminBrokerSessionError> {
-        match self {
-            Self::Broker(p) => p.check().map_err(Into::into),
-            Self::Opaque(p) => crate::admin_local_bearer_session::check_authentication(p),
-            Self::Upstream(p) => p.check(),
-            Self::Cookie(window) => window.check().map_err(|e| cookie_authorization(e.into())),
-        }
-    }
-}
 /// The body is DATA for this completed read, never authority for another operation.
-/// The HTTP consumer checks the retained factor before and after preparing headers.
-pub struct AdminReadResult<'a> {
-    pub(crate) witness: ReadWitness<'a>,
-    pub(crate) original: Instant,
+pub struct AdminReadResult {
     pub(crate) body: Vec<u8>,
     pub(crate) revision: Option<i64>,
 }
-impl AdminReadResult<'_> {
-    pub fn check(&self) -> Result<(), AdminReadError> {
-        if Instant::now() >= self.original {
-            return Err(ControlError::Deadline.into());
-        }
-        self.witness.check()?;
-        Ok(())
-    }
+impl AdminReadResult {
     pub fn body(&self) -> &[u8] {
         &self.body
     }
@@ -200,7 +173,7 @@ impl AdminReadResult<'_> {
         self.revision
     }
 }
-impl fmt::Debug for AdminReadResult<'_> {
+impl fmt::Debug for AdminReadResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AdminReadResult([REDACTED])")
     }

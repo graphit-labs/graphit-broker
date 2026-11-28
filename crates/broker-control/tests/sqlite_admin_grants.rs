@@ -54,8 +54,7 @@ fn revision(db: &Connection) -> u64 {
         .unwrap();
     u64::try_from(revision).unwrap()
 }
-fn value(result: &AdminGrantResult<'_>) -> Value {
-    result.check().unwrap();
+fn value(result: &AdminGrantResult) -> Value {
     serde_json::from_slice(result.body()).unwrap()
 }
 async fn opaque(
@@ -65,7 +64,7 @@ async fn opaque(
     expected: u64,
     read_limits: AdminReadLimits,
     original: Instant,
-) -> Result<AdminGrantResult<'static>, Error> {
+) -> Result<AdminGrantResult, Error> {
     store
         .admin_grants(read_limits, routes())
         .unwrap()
@@ -77,7 +76,7 @@ async fn opaque(
                 required_scopes: &["admin:session".into()],
             },
             request,
-            expected,
+            Some(expected),
             None,
             original,
         )
@@ -181,13 +180,20 @@ async fn sqlite_grants_four_ingresses_current_write_action_and_cookie_csrf() {
         };
         let mut expected = revision(&f.db);
         let created = writer
-            .write(auth(kind), Request::Create(&grant), expected, csrf, end())
+            .write(
+                auth(kind),
+                Request::Create(&grant),
+                Some(expected),
+                csrf,
+                end(),
+            )
             .await
             .unwrap();
         expected += 1;
         assert_eq!(created.revision() as u64, expected);
         assert_eq!(value(&created)["rules"][0]["id"], id);
         grant.name = "Updated".into();
+        // Without If-Match the last write wins.
         let updated = writer
             .write(
                 auth(kind),
@@ -195,7 +201,7 @@ async fn sqlite_grants_four_ingresses_current_write_action_and_cookie_csrf() {
                     id: &id,
                     grant: &grant,
                 },
-                expected,
+                None,
                 csrf,
                 end(),
             )
@@ -207,7 +213,7 @@ async fn sqlite_grants_four_ingresses_current_write_action_and_cookie_csrf() {
             .write(
                 auth(kind),
                 Request::Delete { id: &id },
-                expected,
+                Some(expected),
                 csrf,
                 end(),
             )
@@ -228,7 +234,13 @@ async fn sqlite_grants_four_ingresses_current_write_action_and_cookie_csrf() {
         };
         assert_eq!(
             writer
-                .write(auth(kind), Request::Create(&grant), expected, csrf, end())
+                .write(
+                    auth(kind),
+                    Request::Create(&grant),
+                    Some(expected),
+                    csrf,
+                    end()
+                )
                 .await
                 .unwrap_err(),
             Error::Authorization(AuthError::Forbidden)
@@ -245,7 +257,7 @@ async fn sqlite_grants_four_ingresses_current_write_action_and_cookie_csrf() {
                     proof: verifier.verify(&jwt, &[], end()).unwrap()
                 },
                 Request::Create(&grant),
-                expected,
+                Some(expected),
                 None,
                 end()
             )
@@ -272,7 +284,7 @@ async fn sqlite_grants_four_ingresses_current_write_action_and_cookie_csrf() {
                     .write(
                         auth(kind),
                         Request::Create(&grant),
-                        expected,
+                        Some(expected),
                         supplied,
                         end()
                     )
@@ -302,7 +314,7 @@ async fn sqlite_grants_four_ingresses_current_write_action_and_cookie_csrf() {
                         upstream: Some(trust)
                     },
                     Request::Create(&grant),
-                    expected,
+                    Some(expected),
                     Some(&external_csrf),
                     end()
                 )
@@ -322,7 +334,7 @@ async fn sqlite_grants_four_ingresses_current_write_action_and_cookie_csrf() {
                 .write(
                     auth(kind),
                     Request::Create(&grant),
-                    expected,
+                    Some(expected),
                     Some(&local_csrf),
                     end()
                 )
@@ -355,7 +367,7 @@ async fn sqlite_grants_four_ingresses_current_write_action_and_cookie_csrf() {
                     verifier: &trust
                 },
                 Request::Create(&grant),
-                expected,
+                Some(expected),
                 None,
                 end()
             )
@@ -373,7 +385,7 @@ async fn sqlite_grants_four_ingresses_current_write_action_and_cookie_csrf() {
                     verifier: &trust
                 },
                 Request::Create(&grant),
-                expected,
+                Some(expected),
                 None,
                 end()
             )
@@ -743,7 +755,7 @@ async fn sqlite_grants_post_ack_data_and_original_are_causal() {
             proof: verifier.verify(&jwt, &[], end()).unwrap(),
         },
         Request::Create(&first),
-        2,
+        Some(2),
         None,
         end(),
     ));
@@ -772,7 +784,7 @@ async fn sqlite_grants_post_ack_data_and_original_are_causal() {
                 proof: verifier.verify(&jwt, &[], end()).unwrap(),
             },
             Request::Create(&deadline),
-            4,
+            Some(4),
             None,
             Instant::now() + Duration::from_millis(150),
         )
@@ -793,7 +805,7 @@ async fn sqlite_grants_post_ack_data_and_original_are_causal() {
             proof: verifier.verify(&jwt, &[], end()).unwrap(),
         },
         Request::Create(&cancelled),
-        4,
+        Some(4),
         None,
         end(),
     ));
@@ -837,7 +849,7 @@ async fn sqlite_grants_post_ack_data_and_original_are_causal() {
                     verifier: &trust
                 },
                 Request::Delete { id: "absent" },
-                4,
+                Some(4),
                 None,
                 end()
             )
@@ -853,7 +865,7 @@ async fn sqlite_grants_post_ack_data_and_original_are_causal() {
             verifier: &trust,
         },
         Request::Create(&expires),
-        4,
+        Some(4),
         None,
         end(),
     );

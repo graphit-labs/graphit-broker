@@ -121,7 +121,7 @@ impl WriteState {
         request: AdminRbacRequest<'_>,
         csrf: Option<&str>,
         original: Instant,
-    ) -> Result<AdminRbacResult<'a>, AdminRbacError> {
+    ) -> Result<AdminRbacResult, AdminRbacError> {
         match &self.backend {
             WriteBackend::Postgres(store) => {
                 store
@@ -307,7 +307,7 @@ async fn write(state: Arc<WriteState>, mut request: Request, operation: Operatio
             None
         };
         DefaultBodyLimit::max(state.body_bytes.get()).apply(&mut request);
-        let committed = match operation {
+        match operation {
             Operation::SetRole(path) => {
                 let Path(name) = path.map_err(|_| invalid)?;
                 let Json(body) = tokio::time::timeout_at(
@@ -362,9 +362,7 @@ async fn write(state: Arc<WriteState>, mut request: Request, operation: Operatio
                 state.apply(authentication, command, csrf, original).await?
             }
         };
-        committed.check()?;
         let response = response(StatusCode::NO_CONTENT, Vec::new(), &id);
-        committed.check()?;
         Ok::<_, AdminRbacError>(response)
     }
     .await;

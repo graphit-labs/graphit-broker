@@ -94,8 +94,8 @@ The console uses this API; scripts can call it too. Authenticate with the consol
 | `GET projects` | `projects.read` | Projects the caller's grants cover |
 | `GET config` | `configuration.read` | Redacted configuration |
 | `GET grants` | `grants.read` | All grants, with an `ETag` |
-| `POST grants` | `grants.write` | Create a grant (`If-Match` required) |
-| `PUT grants/{id}`, `DELETE grants/{id}` | `grants.write` | Replace or delete a grant (`If-Match` required) |
+| `POST grants` | `grants.write` | Create a grant (`If-Match` optional) |
+| `PUT grants/{id}`, `DELETE grants/{id}` | `grants.write` | Replace or delete a grant (`If-Match` optional) |
 | `GET roles` | `roles.read` | Role definitions |
 | `PUT roles/{name}`, `DELETE roles/{name}` | `roles.write` | Define or delete a custom role: `{"permissions":["users.read"]}` |
 | `GET role-assignments` | `roles.read` | Assignments |
@@ -131,8 +131,9 @@ A user document:
 `kind` is `human` or `service`; services take no password. Responses never contain password
 hashes or credentials, except the token in the response that issues a service credential.
 
-Grant writes use optimistic concurrency: read `GET grants`, send its `ETag` in `If-Match`, and
-expect `409 Conflict` if the rules changed in between.
+Without `If-Match` the last grant write wins. To guard against concurrent edits, read
+`GET grants`, send its `ETag` in `If-Match`, and expect `409 Conflict` if the rules changed in
+between.
 
 ```sh
 curl -i https://broker.example.com/admin/api/v1/grants -H "Authorization: Bearer $TOKEN"

@@ -9,7 +9,7 @@ use crate::{
     AdminBrokerSessionError, AdminBrokerSessionLimits, AdminGrantError as Error, AdminGrantRequest,
     AdminGrantResult, AdminReadAuthentication, BrokerAccessError, ControlError, SystemAction,
     admin_cookie_session::{CookieClock, decode_secret},
-    admin_read::{ReadWitness, cookie_authorization},
+    admin_read::cookie_authorization,
     upstream_oidc::VerifiedUpstreamBearer,
 };
 use sqlx_core::{connection::Connection, row::Row};
@@ -66,12 +66,12 @@ impl PostgresAdminGrants<'_> {
         &self,
         authentication: AdminReadAuthentication<'a, '_>,
         request: AdminGrantRequest<'_>,
-        expected_revision: u64,
+        expected_revision: Option<u64>,
         csrf: Option<&str>,
         original: Instant,
-    ) -> Result<AdminGrantResult<'a>, Error> {
+    ) -> Result<AdminGrantResult, Error> {
         let end = bounded_deadline(original, self.store.budgets.operation_timeout)?;
-        let (witness, factor_expiry) = match authentication {
+        let factor_expiry = match authentication {
             AdminReadAuthentication::Broker { verifier, proof } => {
                 gate(&LocalAdminProof::Broker(&proof), end)?;
                 if !proof.owned_by(verifier) {
@@ -86,8 +86,7 @@ impl PostgresAdminGrants<'_> {
                     end,
                 )
                 .await?;
-                let expiry = LocalAdminProof::Broker(&proof).authentication_expiry().1;
-                (ReadWitness::Broker(proof), expiry)
+                LocalAdminProof::Broker(&proof).authentication_expiry().1
             }
             AdminReadAuthentication::Opaque {
                 raw,
@@ -109,15 +108,13 @@ impl PostgresAdminGrants<'_> {
                     end,
                 )
                 .await?;
-                let expiry = LocalAdminProof::Opaque(&proof).authentication_expiry().1;
-                (ReadWitness::Opaque(proof), expiry)
+                LocalAdminProof::Opaque(&proof).authentication_expiry().1
             }
             AdminReadAuthentication::Upstream { raw, verifier } => {
                 let proof = verifier.verify(raw, end).await?;
                 self.upstream(&proof, &request, expected_revision, end)
                     .await?;
-                let expiry = proof.expires_mono();
-                (ReadWitness::Upstream(proof), expiry)
+                proof.expires_mono()
             }
             AdminReadAuthentication::Cookie {
                 raw,
@@ -204,7 +201,7 @@ impl PostgresAdminGrants<'_> {
                     gate()?;
                     applied?;
                     let expiry = observation.window.expiry().1;
-                    Ok::<_, Error>((ReadWitness::Cookie(observation.window), expiry))
+                    Ok::<_, Error>(expiry)
                 })
                 .await
                 .unwrap_or_else(|_| Err(timeout_error(&commit_started).into()));
@@ -215,7 +212,6 @@ impl PostgresAdminGrants<'_> {
                 outcome?
             }
         };
-        witness.check()?;
         check(end)?;
         let snapshot = self
             .store
@@ -230,7 +226,6 @@ impl PostgresAdminGrants<'_> {
         ) {
             return Err(ControlError::OutcomeUncertain.into());
         }
-        witness.check()?;
         check(end)?;
         let snapshot = snapshot?;
         let payload = super::admin_read::grants_payload(
@@ -241,17 +236,14 @@ impl PostgresAdminGrants<'_> {
         let result = AdminGrantResult {
             revision: snapshot.revision(),
             body: payload.body,
-            witness,
-            original: end,
         };
-        result.check()?;
         Ok(result)
     }
     async fn local(
         &self,
         proof: &LocalAdminProof<'_, '_>,
         request: &AdminGrantRequest<'_>,
-        expected_revision: u64,
+        expected_revision: Option<u64>,
         end: Instant,
     ) -> Result<(), Error> {
         gate(proof, end)?;
@@ -307,7 +299,7 @@ impl PostgresAdminGrants<'_> {
         &self,
         proof: &VerifiedUpstreamBearer,
         request: &AdminGrantRequest<'_>,
-        expected_revision: u64,
+        expected_revision: Option<u64>,
         end: Instant,
     ) -> Result<(), Error> {
         let gate = || -> Result<(), Error> {
@@ -370,12 +362,9 @@ impl PostgresAdminGrants<'_> {
         &self,
         connection: &mut PgConnection,
         request: &AdminGrantRequest<'_>,
-        expected: u64,
+        expected: Option<u64>,
         end: Instant,
     ) -> Result<(), Error> {
-        if expected == 0 {
-            return Err(Error::PreconditionRequired);
-        }
         let row = sqlx_core::query::query(
             "SELECT revision FROM public.resource_acl_state WHERE id=1 FOR UPDATE",
         )
@@ -387,7 +376,7 @@ impl PostgresAdminGrants<'_> {
         if revision <= 0 {
             return Err(Error::WriteFailed);
         }
-        if u64::try_from(revision).ok() != Some(expected) {
+        if expected.is_some_and(|expected| u64::try_from(revision).ok() != Some(expected)) {
             return Err(Error::RevisionConflict);
         }
         let next = revision.checked_add(1).ok_or(Error::WriteFailed)?;

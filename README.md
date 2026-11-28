@@ -60,7 +60,7 @@ state.
 4. Create the first administrator from a protected password file, then sign in at `/admin/`:
 
    ```sh
-   graphit-broker bootstrap-admin --password-stdin --config config.yaml < first-admin-password.txt
+   graphit-broker bootstrap-admin --config config.yaml < first-admin-password.txt
    ```
 
 5. In **Project access**, give people access to projects. A new database denies everything.

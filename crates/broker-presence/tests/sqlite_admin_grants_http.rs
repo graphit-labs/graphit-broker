@@ -338,7 +338,6 @@ async fn sqlite_admin_grants_http_four_ingresses_cas_csrf_and_wire() {
     .finite(403, "admin_forbidden");
     let valid = serde_json::to_vec(&body("must-not-apply")).unwrap();
     for value in [
-        None,
         Some("0"),
         Some("garbage"),
         Some("-1"),
