@@ -1,5 +1,8 @@
 //! Explicit RFC7009 route using the same native store and verifier as the server.
-use crate::oauth_token::{OidcTokenHttpConfigurationError, failure, no_store};
+use crate::{
+    http::no_store,
+    oauth_token::{OidcTokenHttpConfigurationError, failure},
+};
 use axum::{
     Router,
     extract::{Request, State},
@@ -50,8 +53,7 @@ fn router(
     authorization: Arc<OidcAuthorizationPolicy>,
     config: OidcRevocationHttpConfig,
 ) -> Result<Router, OidcTokenHttpConfigurationError> {
-    if config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+    if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
     {
         return Err(OidcTokenHttpConfigurationError);

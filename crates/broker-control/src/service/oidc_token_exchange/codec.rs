@@ -1,10 +1,6 @@
 use crate::service::oidc_principal::OidcPrincipal;
 use crate::{OidcTokenExchangeError as Error, oidc_authorization::PendingFields};
-use serde::{
-    Deserialize, Deserializer,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
-};
-use std::{fmt, marker::PhantomData};
+use serde::{Deserialize, Deserializer};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,7 +18,7 @@ pub(crate) struct AuthorizedFields {
     nonce: String,
     code_challenge: String,
     code_challenge_method: String,
-    #[serde(deserialize_with = "map_only")]
+    #[serde(deserialize_with = "broker_now_wire::object")]
     pub(crate) principal: OidcPrincipal,
     pub(crate) oidc_subject: String,
     pub(crate) amr: Vec<String>,
@@ -59,25 +55,9 @@ impl AuthorizedFields {
         Ok(())
     }
 }
-struct Object<T>(PhantomData<T>);
-impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
-    type Value = T;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a native authorization object")
-    }
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
-        T::deserialize(MapAccessDeserializer::new(map))
-    }
-}
-fn map_only<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
-    d.deserialize_map(Object(PhantomData))
-}
 fn resource<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Option::<String>::deserialize(d)
 }
 pub(crate) fn parse(raw: &str) -> Result<AuthorizedFields, Error> {
-    let mut d = serde_json::Deserializer::from_str(raw);
-    let result = map_only(&mut d).map_err(|_| Error::MalformedStored)?;
-    d.end().map_err(|_| Error::MalformedStored)?;
-    Ok(result)
+    broker_now_wire::parse_object(raw).map_err(|_| Error::MalformedStored)
 }

@@ -218,8 +218,7 @@ impl RealtimeHub {
         broadcast_capacity: NonZeroUsize,
     ) -> Result<Arc<Self>, RealtimeHubError> {
         let capacity = broadcast_capacity.get();
-        if heartbeat_timeout.is_zero()
-            || Instant::now().checked_add(heartbeat_timeout).is_none()
+        if !crate::http::valid_timeout(heartbeat_timeout)
             || SystemTime::now().checked_add(heartbeat_timeout).is_none()
             || capacity > usize::MAX >> 1
             || capacity.checked_next_power_of_two().is_none()
@@ -656,10 +655,7 @@ impl Serialize for InstanceView<'_> {
         view.end()
     }
 }
-macro_rules! redacted {
-    ($($name:ty),+ $(,)?) => { $(impl fmt::Debug for $name { fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result { f.write_str(concat!(stringify!($name),"([REDACTED])")) } })+ };
-}
-redacted!(
+broker_security::redacted!(
     RealtimeHub,
     RealtimeHubMaintenance,
     RealtimePublisherHandle,

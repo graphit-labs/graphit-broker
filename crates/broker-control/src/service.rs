@@ -1,10 +1,8 @@
 pub(crate) use roles::role_values;
-mod embedding_admission;
-mod rerank_admission;
-pub use rerank_admission::PostgresRerankAdmissions;
 mod embedding_cache;
-pub use embedding_admission::PostgresEmbeddingAdmissions;
+mod model_admission;
 pub use embedding_cache::PostgresEmbeddingCache;
+pub use model_admission::PostgresModelAdmissions;
 pub(crate) mod admin_cookie_session;
 pub(crate) mod upstream_login;
 pub(crate) use admin_cookie_session::CookieIdentity;

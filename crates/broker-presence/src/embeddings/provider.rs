@@ -1,6 +1,6 @@
 use crate::local_model::{LocalEmbeddingConfig, LocalError, LocalModel};
 use axum::http::{HeaderMap, header};
-use broker_control::{EmbeddingAdmission, EmbeddingAdmissionError};
+use broker_control::{ModelAdmission, ModelAdmissionError};
 use graphit_ai::native_embedding::{NativeEmbeddingInput, worker::NativeWorkerErrorKind};
 use graphit_ai::{
     cohere_embedding::{CohereEmbeddings, CohereInput},
@@ -56,7 +56,7 @@ pub struct EmbeddingBackend {
 }
 pub(super) enum Failure {
     Remote(EmbeddingError, NetworkEffect),
-    Admission(EmbeddingAdmissionError, NetworkEffect),
+    Admission(ModelAdmissionError, NetworkEffect),
     Local(NativeWorkerError),
     Closed,
 }
@@ -258,7 +258,7 @@ impl EmbeddingBackend {
         &self,
         texts: Vec<String>,
         input: super::InputType,
-        admission: &mut EmbeddingAdmission<'_>,
+        admission: &mut ModelAdmission<'_>,
         cancel: &Cancellation,
     ) -> Outcome {
         if let Err(error) = admission.check() {
@@ -303,14 +303,14 @@ impl Remote {
         texts: &[String],
         input: super::InputType,
         context: InferenceContext<'_>,
-        admission: &mut EmbeddingAdmission<'_>,
+        admission: &mut ModelAdmission<'_>,
         owner: &EmbeddingBackend,
     ) -> Outcome {
         let texts: Vec<_> = texts.iter().map(String::as_str).collect();
         let mut gate = || {
             admission.check()?;
             if owner.closed() {
-                Err(EmbeddingAdmissionError::Control(
+                Err(ModelAdmissionError::Control(
                     broker_control::ControlError::Closed,
                 ))
             } else {
@@ -422,7 +422,7 @@ fn failed(error: EmbeddingError) -> Outcome {
     }
 }
 fn remote_outcome(
-    result: Result<EmbeddingBatch<'_>, GuardedEmbeddingError<EmbeddingAdmissionError>>,
+    result: Result<EmbeddingBatch<'_>, GuardedEmbeddingError<ModelAdmissionError>>,
 ) -> Outcome {
     match result {
         Ok(mut batch) => {
@@ -457,7 +457,7 @@ async fn local_infer(
     worker: &Arc<LocalModel>,
     texts: Vec<String>,
     input: super::InputType,
-    admission: &mut EmbeddingAdmission<'_>,
+    admission: &mut ModelAdmission<'_>,
     context: InferenceContext<'_>,
 ) -> Outcome {
     let input = if input == super::InputType::Query {

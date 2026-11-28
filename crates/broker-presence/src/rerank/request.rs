@@ -1,5 +1,5 @@
 use super::{RerankHttpConfig, WireError, check};
-use broker_control::RerankAdmission;
+use broker_control::ModelAdmission;
 use graphit_core::file_lock::Cancellation;
 use serde::{
     Deserialize,
@@ -25,7 +25,7 @@ pub(super) struct Decoded {
 pub(super) fn decode(
     bytes: &[u8],
     config: &RerankHttpConfig,
-    proof: &mut RerankAdmission<'_>,
+    proof: &mut ModelAdmission<'_>,
     cancel: &Cancellation,
 ) -> Result<Decoded, WireError> {
     check(proof, cancel)?;
@@ -75,7 +75,7 @@ pub(super) fn decode(
 }
 struct Documents<'a, 'p> {
     config: &'a RerankHttpConfig,
-    proof: &'a mut RerankAdmission<'p>,
+    proof: &'a mut ModelAdmission<'p>,
     cancel: &'a Cancellation,
     first: &'a mut Option<WireError>,
 }

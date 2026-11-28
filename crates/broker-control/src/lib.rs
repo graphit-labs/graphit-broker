@@ -30,19 +30,15 @@ pub use admin_cookie_session::{
     AdminCookieSessionPolicy, AdminLoginPreparationError, IssuedAdminCookie, PreparedAdminLogin,
 };
 pub use service::PostgresAdminCookieSessions;
-mod embedding_admission;
-mod rerank_admission;
-pub use rerank_admission::{RerankAdmission, RerankAdmissionError, RerankAdmissionLimits};
+mod model_admission;
+pub use model_admission::{ModelAdmission, ModelAdmissionError, ModelAdmissionLimits, ModelKind};
 mod embedding_cache;
-pub use embedding_admission::{
-    EmbeddingAdmission, EmbeddingAdmissionError, EmbeddingAdmissionLimits,
-};
 pub use embedding_cache::{
     EmbeddingCacheEntry, EmbeddingCacheError, EmbeddingCacheKey, EmbeddingCacheLimits,
     EmbeddingCacheProvenance, EmbeddingCacheWrite,
 };
 pub use service::PostgresEmbeddingCache;
-pub use service::{PostgresEmbeddingAdmissions, PostgresRerankAdmissions};
+pub use service::PostgresModelAdmissions;
 mod admin_broker_session;
 mod admin_grants;
 mod admin_rbac;
@@ -283,13 +279,13 @@ pub use sqlite::{
     SqliteBrokerHubAccessResolver, SqliteBrokerInstanceInventoryReader,
     SqliteBrokerInstanceRegistrar, SqliteBrokerProjectAuthorizer, SqliteBrokerStorageAuthorizer,
     SqliteControlConfig, SqliteControlError, SqliteControlStore, SqliteDeviceAuthorizations,
-    SqliteEmbeddingAdmissions, SqliteEmbeddingCache, SqliteInstanceInventories,
-    SqliteInstanceInventoryCandidates, SqliteLocalAdminCookieSessions, SqliteLocalAdminReads,
-    SqliteLocalAuthService, SqliteLocalBearerVerifier, SqliteLocalHubAccessResolver,
-    SqliteLocalIdentities, SqliteLocalInstanceInventoryLister, SqliteLocalInstanceInventoryReader,
+    SqliteEmbeddingCache, SqliteInstanceInventories, SqliteInstanceInventoryCandidates,
+    SqliteLocalAdminCookieSessions, SqliteLocalAdminReads, SqliteLocalAuthService,
+    SqliteLocalBearerVerifier, SqliteLocalHubAccessResolver, SqliteLocalIdentities,
+    SqliteLocalInstanceInventoryLister, SqliteLocalInstanceInventoryReader,
     SqliteLocalInstanceRegistrar, SqliteLocalPasswordVerifier, SqliteLocalProjectAuthorizer,
-    SqliteLocalStorageAuthorizer, SqliteNowChannelAuthorizer, SqliteOidcAuthorizationService,
-    SqliteOidcEndSession, SqliteOidcIntrospection, SqliteOidcRefresh,
-    SqliteOidcRegistrationService, SqliteOidcRevocation, SqliteOidcTokenExchange,
-    SqliteOidcUserInfo, SqliteRerankAdmissions, SqliteResourceGrants, SqliteUpstreamLogins,
+    SqliteLocalStorageAuthorizer, SqliteModelAdmissions, SqliteNowChannelAuthorizer,
+    SqliteOidcAuthorizationService, SqliteOidcEndSession, SqliteOidcIntrospection,
+    SqliteOidcRefresh, SqliteOidcRegistrationService, SqliteOidcRevocation,
+    SqliteOidcTokenExchange, SqliteOidcUserInfo, SqliteResourceGrants, SqliteUpstreamLogins,
 };

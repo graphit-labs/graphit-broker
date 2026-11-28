@@ -57,12 +57,7 @@ fn make_router(
     reader: Arc<HubCatalogReader>,
     config: HubCatalogHttpConfig,
 ) -> Result<Router, super::HubAccessHttpConfigurationError> {
-    if config.default_route.is_empty()
-        || config.request_timeout.is_zero()
-        || std::time::Instant::now()
-            .checked_add(config.request_timeout)
-            .is_none()
-    {
+    if config.default_route.is_empty() || !crate::http::valid_timeout(config.request_timeout) {
         return Err(super::HubAccessHttpConfigurationError);
     }
     store.validate_broker(&verifier, config.grants_json_bytes)?;

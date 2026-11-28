@@ -21,10 +21,7 @@ use broker_control::{
 };
 use broker_now_wire::NowSnapshotData;
 use futures_util::StreamExt;
-use serde::{
-    Deserialize, Deserializer, Serialize,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
-};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     fmt,
     io::{self, Write},
@@ -437,10 +434,7 @@ fn routes(
     runtime: &RealtimeServerRuntime,
 ) -> Result<Router, RealtimeServerError> {
     if runtime.state.closed.load(Ordering::Acquire)
-        || config.operation_timeout.is_zero()
-        || Instant::now()
-            .checked_add(config.operation_timeout)
-            .is_none()
+        || !crate::http::valid_timeout(config.operation_timeout)
         || config.required_scopes.iter().any(|s| s.trim().is_empty())
         || config.command_bytes.get() > isize::MAX as usize
         || config.outbound_bytes.get() > isize::MAX as usize
@@ -676,23 +670,7 @@ enum Command {
     },
     Heartbeat {},
 }
-// Require a JSON object while delegating keys, duplicates and enum decoding to Serde.
-struct MapOnly<T>(T);
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Object<T>(std::marker::PhantomData<T>);
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
-            type Value = MapOnly<T>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a realtime command object")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                T::deserialize(MapAccessDeserializer::new(map)).map(MapOnly)
-            }
-        }
-        d.deserialize_map(Object(std::marker::PhantomData))
-    }
-}
+use broker_now_wire::MapOnly;
 struct Filter {
     project: String,
     instance: Option<String>,

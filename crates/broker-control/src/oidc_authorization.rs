@@ -15,10 +15,7 @@ use oxide_auth::{
         scope::Scope,
     },
 };
-use serde::{
-    Deserialize, Serialize,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
-};
+use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     fmt,
@@ -401,23 +398,7 @@ pub(crate) struct PendingFields {
     pub(crate) code_challenge_method: String,
 }
 pub(crate) fn parse_pending(raw: &str) -> Result<PendingFields, Error> {
-    struct Object;
-    impl<'de> Visitor<'de> for Object {
-        type Value = PendingFields;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a native pending authorization object")
-        }
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            PendingFields::deserialize(MapAccessDeserializer::new(map))
-        }
-    }
-    use serde::Deserializer;
-    let mut d = serde_json::Deserializer::from_str(raw);
-    let fields = d
-        .deserialize_map(Object)
-        .map_err(|_| Error::MalformedStored)?;
-    d.end().map_err(|_| Error::MalformedStored)?;
-    Ok(fields)
+    broker_now_wire::parse_object(raw).map_err(|_| Error::MalformedStored)
 }
 pub struct OidcAuthorizationRequestInfo {
     pub(crate) fields: PendingFields,

@@ -179,14 +179,7 @@ pub enum LocalIdentityRead {
     Current(LocalIdentitySnapshot),
     Unavailable(LocalIdentityUnavailable),
 }
-macro_rules! redacted {
-    ($($ty:ty),+ $(,)?) => { $(impl fmt::Debug for $ty {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(concat!(stringify!($ty), "([REDACTED])"))
-        }
-    })+ };
-}
-redacted!(
+broker_security::redacted!(
     LocalIdentityReference<'_>,
     LocalIdentitySnapshot,
     LocalIdentityRead

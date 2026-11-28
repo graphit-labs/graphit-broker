@@ -38,7 +38,7 @@ const LOGIN: &[&str] = &[
 #[derive(Default)]
 pub(super) struct Fields {
     values: BTreeMap<String, Zeroizing<String>>,
-    pub resources: Vec<Zeroizing<String>>,
+    pub resources: Vec<String>,
 }
 impl Fields {
     pub fn get(&self, name: &str) -> &str {
@@ -66,7 +66,7 @@ impl Fields {
                 return Err(Error::Input(StatusCode::BAD_REQUEST));
             }
             if resource && key == "resource" {
-                self.resources.push(Zeroizing::new(value.into_owned()));
+                self.resources.push(value.into_owned());
             } else if self
                 .values
                 .insert(key.into_owned(), Zeroizing::new(value.into_owned()))

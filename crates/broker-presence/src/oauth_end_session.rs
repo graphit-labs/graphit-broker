@@ -1,5 +1,8 @@
 //! RP-initiated disposal using a signed Broker ID hint; no redirect or alternate authority.
-use crate::oauth_token::{OidcTokenHttpConfigurationError, failure, no_store};
+use crate::{
+    http::no_store,
+    oauth_token::{OidcTokenHttpConfigurationError, failure},
+};
 use axum::{
     Router,
     body::to_bytes,
@@ -52,8 +55,7 @@ fn router(
     authorization: Arc<OidcAuthorizationPolicy>,
     config: OidcEndSessionHttpConfig,
 ) -> Result<Router, OidcTokenHttpConfigurationError> {
-    if config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+    if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
     {
         return Err(OidcTokenHttpConfigurationError);

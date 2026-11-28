@@ -18,13 +18,9 @@ use broker_control::{
     PostgresControlStore, RegistrationChange, RegistrationResult, ResourceGrantReadError,
     SqliteControlStore,
 };
-use serde::{
-    Deserialize,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
-};
+use serde::Deserialize;
 use std::{
     fmt,
-    marker::PhantomData,
     num::NonZeroUsize,
     sync::Arc,
     time::{Duration, Instant},
@@ -128,9 +124,7 @@ struct ReadState {
     config: BrokerOwnReadHttpConfig,
 }
 fn valid_config(scopes: &[String], timeout: Duration) -> bool {
-    !timeout.is_zero()
-        && Instant::now().checked_add(timeout).is_some()
-        && !scopes.iter().any(|s| s.trim().is_empty())
+    crate::http::valid_timeout(timeout) && !scopes.iter().any(|s| s.trim().is_empty())
 }
 /// Compose Native PUT and own GET before finite JSON fallbacks; all responses are no-store.
 /// The application owns its listener and shutdown; there is no opaque probing.
@@ -232,24 +226,7 @@ async fn no_store(request: Request, next: Next) -> Response {
     );
     response
 }
-// Serde's struct decoder accepts sequence representations. This adapter admits
-// maps only, then delegates field/duplicate validation to the actual SDK decoder.
-struct MapOnly<T>(T);
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct MapVisitor<T>(PhantomData<fn() -> T>);
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for MapVisitor<T> {
-            type Value = MapOnly<T>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a JSON object")
-            }
-            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-                T::deserialize(MapAccessDeserializer::new(map)).map(MapOnly)
-            }
-        }
-        deserializer.deserialize_map(MapVisitor(PhantomData))
-    }
-}
+use broker_now_wire::MapOnly;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NativeInventoryRequest {

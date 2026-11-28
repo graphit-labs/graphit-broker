@@ -60,8 +60,7 @@ fn list_backend(
 ) -> Result<MethodRouter, InstanceInventoryReadHttpConfigurationError> {
     if config.audience.trim().is_empty()
         || config.required_scopes.iter().any(|s| s.trim().is_empty())
-        || config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+        || !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.query_bytes.get()).is_err()
     {
         return Err(InstanceInventoryReadHttpConfigurationError);

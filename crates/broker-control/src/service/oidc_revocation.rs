@@ -14,7 +14,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Instant, UNIX_EPOCH},
 };
-use zeroize::Zeroizing;
 
 const REFRESH: &str = r#"SELECT token_id,oidc_subject,client_id,audience,family_id,
  local_user_revision,expires_at,created_at,revoked_at,
@@ -208,7 +207,7 @@ struct Refresh {
     client_id: String,
     audience: String,
     family: String,
-    principal_json: Zeroizing<String>,
+    principal_json: String,
     revision: i64,
     expires_at: i64,
     created_at: i64,
@@ -235,7 +234,7 @@ fn refresh(row: &PgRow, cap: i64) -> Result<(Refresh, Option<i64>), Error> {
         client_id: text("client_id")?,
         audience: text("audience")?,
         family: text("family_id")?,
-        principal_json: Zeroizing::new(bounded("principal_bytes", "principal_json")?),
+        principal_json: bounded("principal_bytes", "principal_json")?,
         revision: number("local_user_revision")?,
         expires_at: number("expires_at")?,
         created_at: number("created_at")?,

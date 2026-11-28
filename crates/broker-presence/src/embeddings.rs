@@ -7,18 +7,17 @@ use axum::{
     Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::Response,
     routing::post,
 };
 use broker_control::{
-    BrokerAccessVerifier, ControlError, EmbeddingAdmission, EmbeddingAdmissionError,
-    EmbeddingAdmissionLimits, EmbeddingCacheEntry, EmbeddingCacheError, EmbeddingCacheKey,
-    EmbeddingCacheLimits, EmbeddingCacheProvenance, PostgresControlStore, SqliteControlStore,
+    BrokerAccessVerifier, ControlError, EmbeddingCacheEntry, EmbeddingCacheError,
+    EmbeddingCacheKey, EmbeddingCacheLimits, EmbeddingCacheProvenance, ModelAdmission,
+    ModelAdmissionError, ModelAdmissionLimits, PostgresControlStore, SqliteControlStore,
     UpstreamBearerVerifier, new_admin_request_id,
 };
 use graphit_core::file_lock::Cancellation;
-use headers::{Authorization, Header, authorization::Bearer};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
@@ -57,7 +56,7 @@ pub struct EmbeddingsHttpConfig {
     pub request_timeout: Duration,
     pub local_audience: String,
     pub required_scopes: Vec<String>,
-    pub admission_limits: EmbeddingAdmissionLimits,
+    pub admission_limits: ModelAdmissionLimits,
     pub cache_limits: EmbeddingCacheLimits,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -119,8 +118,7 @@ fn router(
                 || value.chars().any(char::is_control)
         })
         || config.revision.trim().is_empty()
-        || config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+        || !crate::http::valid_timeout(config.request_timeout)
         || config.dimensions != config.cache_limits.dimensions
         || config.dimensions.get() != backend.dimensions()
         || config.max_batch.get() > config.cache_limits.max_entries.get()
@@ -171,7 +169,8 @@ fn router(
                 .embedding_cache(state.config.cache_limits)
                 .map_err(|_| EmbeddingsError::Configuration)?;
             store
-                .embedding_admissions(
+                .model_admissions(
+                    broker_control::ModelKind::Embeddings,
                     &state.verifier,
                     state.upstream.as_deref(),
                     &state.config.local_audience,
@@ -185,7 +184,8 @@ fn router(
                 .embedding_cache(state.config.cache_limits)
                 .map_err(|_| EmbeddingsError::Configuration)?;
             store
-                .embedding_admissions(
+                .model_admissions(
+                    broker_control::ModelKind::Embeddings,
                     &state.verifier,
                     state.upstream.as_deref(),
                     &state.config.local_audience,
@@ -263,68 +263,24 @@ impl WireError {
         }
     }
 }
-#[derive(Serialize)]
-struct ErrorBody<'a> {
-    error: ErrorFields,
-    request_id: Option<&'a str>,
-}
-#[derive(Serialize)]
-struct ErrorFields {
-    code: &'static str,
-    message: &'static str,
-}
 fn error_response(error: WireError, request_id: Option<&str>) -> Response {
     let (status, code, message) = error.fields();
-    let body = serde_json::to_vec(&ErrorBody {
-        error: ErrorFields { code, message },
-        request_id,
-    })
-    .expect("static error envelope serializes");
-    let mut response = Response::new(Body::from(body));
-    *response.status_mut() = status;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    if status == StatusCode::UNAUTHORIZED {
-        response
-            .headers_mut()
-            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-    }
-    response
+    crate::http::model_error(status, code, message, request_id)
 }
-fn admission_error(error: EmbeddingAdmissionError) -> WireError {
+fn admission_error(error: ModelAdmissionError) -> WireError {
     use broker_control::{AdminBrokerSessionError, LocalBearerVerificationError};
     match error {
-        EmbeddingAdmissionError::Forbidden => WireError::Forbidden,
-        EmbeddingAdmissionError::Control(_)
-        | EmbeddingAdmissionError::Grants(_)
-        | EmbeddingAdmissionError::InvalidPolicy => WireError::AuthorizationUnavailable,
-        EmbeddingAdmissionError::LocalAuthentication(LocalBearerVerificationError::Control(_)) => {
+        ModelAdmissionError::Forbidden => WireError::Forbidden,
+        ModelAdmissionError::Control(_)
+        | ModelAdmissionError::Grants(_)
+        | ModelAdmissionError::InvalidPolicy => WireError::AuthorizationUnavailable,
+        ModelAdmissionError::LocalAuthentication(LocalBearerVerificationError::Control(_)) => {
             WireError::AuthorizationUnavailable
         }
-        EmbeddingAdmissionError::Upstream(AdminBrokerSessionError::Control(_)) => {
+        ModelAdmissionError::Upstream(AdminBrokerSessionError::Control(_)) => {
             WireError::AuthorizationUnavailable
         }
         _ => WireError::Authentication,
-    }
-}
-fn bearer(headers: &HeaderMap) -> Result<Option<Authorization<Bearer>>, WireError> {
-    let count = headers.get_all(header::AUTHORIZATION).iter().count();
-    if count > 1 {
-        return Err(WireError::Authentication);
-    }
-    if count == 0 {
-        return Ok(None);
-    }
-    Authorization::<Bearer>::decode(&mut headers.get_all(header::AUTHORIZATION).iter())
-        .map(Some)
-        .map_err(|_| WireError::Authentication)
-}
-struct RequestCancellation(Cancellation);
-impl Drop for RequestCancellation {
-    fn drop(&mut self) {
-        self.0.cancel();
     }
 }
 async fn handle(State(state): State<Arc<EmbeddingsState>>, request: Request) -> Response {
@@ -333,7 +289,7 @@ async fn handle(State(state): State<Arc<EmbeddingsState>>, request: Request) -> 
         Err(_) => return error_response(WireError::Upstream, None),
     };
     let original = Instant::now() + state.config.request_timeout;
-    let cancel = RequestCancellation(Cancellation::default());
+    let cancel = crate::http::RequestCancellation(Cancellation::default());
     let result = serve(&state, request, original, &cancel.0).await;
     result.unwrap_or_else(|error| error_response(error, Some(&request_id)))
 }
@@ -343,11 +299,13 @@ async fn serve(
     original: Instant,
     cancel: &Cancellation,
 ) -> Result<Response, WireError> {
-    let authorization = bearer(request.headers())?;
+    let authorization =
+        crate::http::optional_bearer(request.headers()).map_err(|()| WireError::Authentication)?;
     let raw = authorization.as_ref().map(|value| value.token());
     let mut proof = match &state.store {
         Store::Postgres(store) => store
-            .embedding_admissions(
+            .model_admissions(
+                broker_control::ModelKind::Embeddings,
                 &state.verifier,
                 state.upstream.as_deref(),
                 &state.config.local_audience,
@@ -359,7 +317,8 @@ async fn serve(
             .await
             .map_err(admission_error)?,
         Store::Sqlite(store) => store
-            .embedding_admissions(
+            .model_admissions(
+                broker_control::ModelKind::Embeddings,
                 &state.verifier,
                 state.upstream.as_deref(),
                 &state.config.local_audience,
@@ -387,7 +346,7 @@ async fn serve(
     let request = request::decode(&bytes, &state.config, &mut proof, cancel)?;
     pipeline(state, request, proof, cancel).await
 }
-fn check(proof: &mut EmbeddingAdmission<'_>, cancel: &Cancellation) -> Result<(), WireError> {
+fn check(proof: &mut ModelAdmission<'_>, cancel: &Cancellation) -> Result<(), WireError> {
     proof.check().map_err(admission_error)?;
     if cancel.is_cancelled() {
         return Err(WireError::Upstream);
@@ -396,7 +355,7 @@ fn check(proof: &mut EmbeddingAdmission<'_>, cancel: &Cancellation) -> Result<()
 }
 fn check_owner(
     backend: &EmbeddingBackend,
-    proof: &mut EmbeddingAdmission<'_>,
+    proof: &mut ModelAdmission<'_>,
     cancel: &Cancellation,
 ) -> Result<(), WireError> {
     check(proof, cancel)?;
@@ -432,7 +391,7 @@ fn namespace(state: &EmbeddingsState, input: InputType) -> [u8; 32] {
 async fn pipeline(
     state: &EmbeddingsState,
     request: request::Decoded,
-    mut proof: EmbeddingAdmission<'_>,
+    mut proof: ModelAdmission<'_>,
     cancel: &Cancellation,
 ) -> Result<Response, WireError> {
     let mut unique = Vec::new();
@@ -627,7 +586,7 @@ fn failure_wire(failure: &provider::Failure) -> WireError {
 }
 fn cache_result<T>(
     result: Result<T, EmbeddingCacheError>,
-    proof: &mut EmbeddingAdmission<'_>,
+    proof: &mut ModelAdmission<'_>,
     cancel: &Cancellation,
 ) -> Result<T, WireError> {
     match result {
@@ -673,7 +632,7 @@ struct Metadata<'a> {
 struct BoundedWriter<'a, 'p> {
     bytes: Vec<u8>,
     maximum: usize,
-    proof: &'a mut EmbeddingAdmission<'p>,
+    proof: &'a mut ModelAdmission<'p>,
     cancel: &'a Cancellation,
     backend: &'a EmbeddingBackend,
     failure: Option<WireError>,

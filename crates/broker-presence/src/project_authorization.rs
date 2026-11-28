@@ -63,8 +63,7 @@ fn valid_broker_config(config: &BrokerProjectAuthorizationHttpConfig) -> bool {
         .required_scopes
         .iter()
         .any(|s| s.trim().is_empty() || s.contains(' '))
-        && !config.request_timeout.is_zero()
-        && Instant::now().checked_add(config.request_timeout).is_some()
+        && crate::http::valid_timeout(config.request_timeout)
 }
 /// Serve the exact PROJECT POST route with local Broker JWT verification.
 /// The application explicitly selects this factory and owns listener/shutdown.
@@ -152,6 +151,15 @@ impl From<BrokerProjectAuthorizationError> for HttpFailure {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectRequestFields {
+    project_id: String,
+    #[serde(deserialize_with = "string_enum")]
+    module: ModuleRequest,
+    #[serde(deserialize_with = "string_enum")]
+    action: ActionRequest,
+}
 struct ProjectRequest {
     project_id: String,
     module: ModuleRequest,
@@ -159,35 +167,12 @@ struct ProjectRequest {
 }
 impl<'de> Deserialize<'de> for ProjectRequest {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor;
-        impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
-            type Value = ProjectRequest;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a project authorization object")
-            }
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                map: M,
-            ) -> Result<Self::Value, M::Error> {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Fields {
-                    project_id: String,
-                    #[serde(deserialize_with = "string_enum")]
-                    module: ModuleRequest,
-                    #[serde(deserialize_with = "string_enum")]
-                    action: ActionRequest,
-                }
-                let fields =
-                    Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-                Ok(ProjectRequest {
-                    project_id: fields.project_id,
-                    module: fields.module,
-                    action: fields.action,
-                })
-            }
-        }
-        deserializer.deserialize_map(ObjectVisitor)
+        let fields: ProjectRequestFields = broker_now_wire::object(deserializer)?;
+        Ok(ProjectRequest {
+            project_id: fields.project_id,
+            module: fields.module,
+            action: fields.action,
+        })
     }
 }
 fn string_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>

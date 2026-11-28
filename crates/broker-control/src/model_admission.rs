@@ -1,20 +1,37 @@
-//! Current resource capability admission with retained genuine authentication.
+//! Fresh embeddings and rerank capability admission with retained authentication.
 use crate::{
     AdminBrokerSessionError, BrokerAccessError, BrokerAccessVerifier, ControlError,
     LocalBearerVerificationError, ResourceGrantReadError, ResourceGrantSnapshot,
     UpstreamBearerVerifier, VerifiedBrokerAccess, VerifiedLocalBearer,
     flow::now_micros,
-    resource_policy::{HubResourcePolicy, ResourcePolicyError, check_deadline},
+    resource_policy::{
+        HubResourcePolicy, ResourcePolicyError, check_deadline, inference_cache_scope,
+    },
     upstream_oidc::VerifiedUpstreamBearer,
 };
 use std::{fmt, num::NonZeroUsize, time::Instant};
 
+/// The model capability a request needs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModelKind {
+    Embeddings,
+    Rerank,
+}
+impl ModelKind {
+    fn capability(self) -> &'static [u8] {
+        match self {
+            Self::Embeddings => b"embeddings",
+            Self::Rerank => b"rerank",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
-pub struct EmbeddingAdmissionLimits {
+pub struct ModelAdmissionLimits {
     pub identity_json_bytes: NonZeroUsize,
     pub grants_json_bytes: NonZeroUsize,
 }
-impl EmbeddingAdmissionLimits {
+impl ModelAdmissionLimits {
     pub(crate) fn validate(&self, audience: &str, scopes: &[String]) -> Result<(), ControlError> {
         if audience.trim().is_empty() || scopes.iter().any(|s| s.trim().is_empty()) {
             return Err(ControlError::Configuration);
@@ -31,7 +48,7 @@ impl EmbeddingAdmissionLimits {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EmbeddingAdmissionError {
+pub enum ModelAdmissionError {
     Authentication(BrokerAccessError),
     LocalAuthentication(LocalBearerVerificationError),
     Upstream(AdminBrokerSessionError),
@@ -40,40 +57,40 @@ pub enum EmbeddingAdmissionError {
     InvalidPolicy,
     Forbidden,
 }
-impl fmt::Display for EmbeddingAdmissionError {
+impl fmt::Display for ModelAdmissionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Authentication(_) | Self::LocalAuthentication(_) | Self::Upstream(_) => {
-                "embedding authentication failed"
+                "model authentication failed"
             }
-            Self::Grants(_) | Self::InvalidPolicy => "embedding authorization unavailable",
-            Self::Control(_) => "embedding admission failed",
-            Self::Forbidden => "embedding capability denied",
+            Self::Grants(_) | Self::InvalidPolicy => "model authorization unavailable",
+            Self::Control(_) => "model admission failed",
+            Self::Forbidden => "model capability denied",
         })
     }
 }
-impl std::error::Error for EmbeddingAdmissionError {}
-impl From<BrokerAccessError> for EmbeddingAdmissionError {
+impl std::error::Error for ModelAdmissionError {}
+impl From<BrokerAccessError> for ModelAdmissionError {
     fn from(value: BrokerAccessError) -> Self {
         Self::Authentication(value)
     }
 }
-impl From<LocalBearerVerificationError> for EmbeddingAdmissionError {
+impl From<LocalBearerVerificationError> for ModelAdmissionError {
     fn from(value: LocalBearerVerificationError) -> Self {
         Self::LocalAuthentication(value)
     }
 }
-impl From<ResourceGrantReadError> for EmbeddingAdmissionError {
+impl From<ResourceGrantReadError> for ModelAdmissionError {
     fn from(value: ResourceGrantReadError) -> Self {
         Self::Grants(value)
     }
 }
-impl From<ControlError> for EmbeddingAdmissionError {
+impl From<ControlError> for ModelAdmissionError {
     fn from(value: ControlError) -> Self {
         Self::Control(value)
     }
 }
-impl From<ResourcePolicyError> for EmbeddingAdmissionError {
+impl From<ResourcePolicyError> for ModelAdmissionError {
     fn from(value: ResourcePolicyError) -> Self {
         match value {
             ResourcePolicyError::InvalidPolicy => Self::InvalidPolicy,
@@ -82,16 +99,15 @@ impl From<ResourcePolicyError> for EmbeddingAdmissionError {
     }
 }
 
-pub(crate) enum EmbeddingIdentity<'v> {
+pub(crate) enum ModelIdentity<'v> {
     Anonymous,
     Broker(VerifiedBrokerAccess<'v>),
     Local(VerifiedLocalBearer),
     Upstream(VerifiedUpstreamBearer),
 }
-impl EmbeddingIdentity<'_> {
-    pub(crate) fn check(&mut self, original: Instant) -> Result<(), EmbeddingAdmissionError> {
-        // Classify the first captured boundary even if the caller resumes after both.
-        // This uses only the genuine retained authentication cutoff and returns denial.
+impl ModelIdentity<'_> {
+    pub(crate) fn check(&mut self, original: Instant) -> Result<(), ModelAdmissionError> {
+        // Report an authentication expiry that came before the request deadline as such.
         let cutoff = self.deadline(original);
         if cutoff < original && Instant::now() >= cutoff {
             return Err(match self {
@@ -99,7 +115,7 @@ impl EmbeddingIdentity<'_> {
                 Self::Broker(_) => BrokerAccessError::Expired.into(),
                 Self::Local(_) => LocalBearerVerificationError::Unauthenticated.into(),
                 Self::Upstream(_) => {
-                    EmbeddingAdmissionError::Upstream(BrokerAccessError::Expired.into())
+                    ModelAdmissionError::Upstream(BrokerAccessError::Expired.into())
                 }
             });
         }
@@ -108,7 +124,7 @@ impl EmbeddingIdentity<'_> {
             Self::Anonymous => Ok(()),
             Self::Broker(proof) => Ok(proof.check()?),
             Self::Local(proof) => Ok(proof.finish(now_micros()?)?),
-            Self::Upstream(proof) => proof.check().map_err(EmbeddingAdmissionError::Upstream),
+            Self::Upstream(proof) => proof.check().map_err(ModelAdmissionError::Upstream),
         }
     }
     pub(crate) fn deadline(&self, original: Instant) -> Instant {
@@ -121,21 +137,23 @@ impl EmbeddingIdentity<'_> {
     }
 }
 
-/// One fresh capability observation, never reusable authority for another request.
-/// The private authentication result remains alive through the consumer's effects.
-/// Diagnostic and serialization access to identity payloads is deliberately absent.
-pub struct EmbeddingAdmission<'v> {
-    identity: EmbeddingIdentity<'v>,
+/// One fresh capability observation for one request; the retained authentication
+/// stays alive while the model work runs.
+pub struct ModelAdmission<'v> {
+    identity: ModelIdentity<'v>,
     original: Instant,
+    cache_scope: [u8; 32],
 }
-impl EmbeddingAdmission<'_> {
-    pub fn check(&mut self) -> Result<(), EmbeddingAdmissionError> {
-        self.identity.check(self.original)?;
-        check_deadline(self.original)?;
-        Ok(())
+impl ModelAdmission<'_> {
+    pub fn check(&mut self) -> Result<(), ModelAdmissionError> {
+        self.identity.check(self.original)
     }
     pub fn deadline(&self) -> Instant {
         self.identity.deadline(self.original)
+    }
+    /// An opaque per-principal cache partition; never reusable authority.
+    pub fn cache_scope(&self) -> [u8; 32] {
+        self.cache_scope
     }
 }
 
@@ -145,52 +163,53 @@ pub(crate) async fn authenticate_nonlocal<'v>(
     raw: Option<&str>,
     scopes: &[String],
     original: Instant,
-) -> Result<EmbeddingIdentity<'v>, EmbeddingAdmissionError> {
+) -> Result<ModelIdentity<'v>, ModelAdmissionError> {
     check_deadline(original)?;
     match raw {
-        None => Ok(EmbeddingIdentity::Anonymous),
+        None => Ok(ModelIdentity::Anonymous),
         Some(raw) => {
             if let Some(verifier) = upstream
                 && !verifier
                     .selects_native(raw, original)
-                    .map_err(EmbeddingAdmissionError::Upstream)?
+                    .map_err(ModelAdmissionError::Upstream)?
             {
                 return verifier
                     .verify(raw, original)
                     .await
-                    .map(EmbeddingIdentity::Upstream)
-                    .map_err(EmbeddingAdmissionError::Upstream);
+                    .map(ModelIdentity::Upstream)
+                    .map_err(ModelAdmissionError::Upstream);
             }
-            Ok(EmbeddingIdentity::Broker(
-                native.verify(raw, scopes, original)?,
-            ))
+            Ok(ModelIdentity::Broker(native.verify(raw, scopes, original)?))
         }
     }
 }
 
 pub(crate) fn admit<'v>(
-    mut identity: EmbeddingIdentity<'v>,
+    kind: ModelKind,
+    mut identity: ModelIdentity<'v>,
     observation: Result<ResourceGrantSnapshot, ResourceGrantReadError>,
     original: Instant,
-) -> Result<EmbeddingAdmission<'v>, EmbeddingAdmissionError> {
+) -> Result<ModelAdmission<'v>, ModelAdmissionError> {
     let snapshot = match observation {
         Ok(snapshot) => snapshot,
         Err(ResourceGrantReadError::Control(ControlError::Deadline)) => {
-            // This wait may have ended at authentication expiry rather than
-            // Original. Reclassify that temporal boundary through the real proof.
+            // The wait may have ended at authentication expiry rather than the request
+            // deadline; report it through the identity.
             identity.check(original)?;
             return Err(ResourceGrantReadError::Control(ControlError::Deadline).into());
         }
-        // In particular, an uncertain COMMIT must never be masked by a late
-        // proof expiry. Preserve already-observed non-temporal failures as well.
+        // An uncertain COMMIT must never be masked by a late identity expiry.
         Err(error) => return Err(error.into()),
     };
     identity.check(original)?;
     let policy = HubResourcePolicy::compile(&snapshot, original)?;
-    if !policy.allows_inference(&identity, b"embeddings", original)? {
-        return Err(EmbeddingAdmissionError::Forbidden);
+    if !policy.allows_inference(&identity, kind.capability(), original)? {
+        return Err(ModelAdmissionError::Forbidden);
     }
-    let mut result = EmbeddingAdmission { identity, original };
-    result.check()?;
-    Ok(result)
+    let cache_scope = inference_cache_scope(&identity);
+    Ok(ModelAdmission {
+        identity,
+        original,
+        cache_scope,
+    })
 }

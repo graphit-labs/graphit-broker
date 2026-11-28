@@ -2,7 +2,7 @@
 use crate::{ControlError, PostgresControlStore};
 use broker_store::time::TimestampMicros;
 use std::{
-    fmt, io,
+    io,
     num::NonZeroUsize,
     time::{Duration, Instant, SystemTime},
 };
@@ -89,12 +89,7 @@ pub struct SessionClaimRoles {
     pub selector: String,
     pub roles: Vec<String>,
 }
-macro_rules! redacted_debug {
-    ($($ty:ty),+ $(,)?) => {$ (impl fmt::Debug for $ty {
-        fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result { f.write_str(concat!(stringify!($ty),"([REDACTED])")) }
-    })+};
-}
-redacted_debug!(
+broker_security::redacted!(
     SessionProfile,
     SessionPrincipal,
     SessionClaimRoles,

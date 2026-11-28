@@ -72,8 +72,7 @@ fn login_router(
     verifier: Option<Arc<UpstreamBearerVerifier>>,
     config: UpstreamLoginHttpConfig,
 ) -> Result<Router, ControlError> {
-    let valid_timeout =
-        |timeout: Duration| !timeout.is_zero() && Instant::now().checked_add(timeout).is_some();
+    use crate::http::valid_timeout;
     if isize::try_from(config.input_bytes.get()).is_err() {
         return Err(ControlError::Configuration);
     }

@@ -18,13 +18,9 @@ use broker_control::{
     SqliteLocalStorageAuthorizer, StorageAdmissionError, StorageModule, StorageScope,
 };
 use broker_storage::{IssuedStorageCredentials, StorageCredentialsService, StorageIssueError};
-use serde::{
-    Deserialize, Serialize,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
-};
+use serde::{Deserialize, Serialize};
 use std::{
     fmt,
-    marker::PhantomData,
     num::NonZeroUsize,
     sync::Arc,
     time::{Duration, Instant},
@@ -173,9 +169,7 @@ struct LocalState {
     config: LocalStorageCredentialsHttpConfig,
 }
 fn valid_config(scopes: &[String], timeout: Duration) -> bool {
-    !timeout.is_zero()
-        && Instant::now().checked_add(timeout).is_some()
-        && !scopes.iter().any(|s| s.trim().is_empty())
+    crate::http::valid_timeout(timeout) && !scopes.iter().any(|s| s.trim().is_empty())
 }
 fn finish(router: Router) -> Router {
     finalize_inventory_routes(router).layer(middleware::from_fn(no_store))
@@ -297,23 +291,7 @@ async fn composed_issue(
     }
 }
 
-// Only map root representations reach the mature field/duplicate decoder.
-struct MapOnly<T>(T);
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct MapVisitor<T>(PhantomData<fn() -> T>);
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for MapVisitor<T> {
-            type Value = MapOnly<T>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a JSON object")
-            }
-            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-                T::deserialize(MapAccessDeserializer::new(map)).map(MapOnly)
-            }
-        }
-        deserializer.deserialize_map(MapVisitor(PhantomData))
-    }
-}
+use broker_now_wire::MapOnly;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CredentialsRequest {

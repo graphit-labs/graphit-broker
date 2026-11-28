@@ -2,10 +2,7 @@
 //! JWT access authentication is local until expiry; this reader is not a per-request gate.
 use crate::{ControlError, LocalIdentityKind, identity::valid_identity_subject};
 use broker_store::time::TimestampMicros;
-use serde::{
-    Deserialize,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
-};
+use serde::Deserialize;
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -104,23 +101,7 @@ pub(crate) fn literal_identity(value: &str) -> bool {
     !value.trim().is_empty() && !value.contains('\0')
 }
 pub(crate) fn parse_principal(raw: &str) -> Result<StoredOidcPrincipal, OidcAccessGrantReadError> {
-    use serde::Deserializer;
-    struct Object;
-    impl<'de> Visitor<'de> for Object {
-        type Value = PrincipalFields;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a stored principal object")
-        }
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            PrincipalFields::deserialize(MapAccessDeserializer::new(map))
-        }
-    }
-    let mut decoder = serde_json::Deserializer::from_str(raw);
-    let fields = decoder
-        .deserialize_map(Object)
-        .map_err(|_| OidcAccessGrantReadError::MalformedStored)?;
-    decoder
-        .end()
+    let fields: PrincipalFields = broker_now_wire::parse_object(raw)
         .map_err(|_| OidcAccessGrantReadError::MalformedStored)?;
     let local = fields.issuer == "local";
     if !canonical(&fields.issuer)
@@ -281,14 +262,7 @@ impl OidcAccessGrantSnapshot {
         self.dynamic_registration.as_ref()
     }
 }
-macro_rules! redacted {
-    ($($ty:ty),+ $(,)?) => { $(impl fmt::Debug for $ty {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(concat!(stringify!($ty), "([REDACTED])"))
-        }
-    })+ };
-}
-redacted!(
+broker_security::redacted!(
     StoredOidcPrincipal,
     OidcCurrentLocalUser,
     OidcDynamicClientRegistration,

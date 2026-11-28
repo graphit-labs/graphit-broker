@@ -1,6 +1,7 @@
 //! Authenticated instance inventory HTTP routing for the Rust Broker server.
 //! The router owns no separate runtime or SQL pool. Supply the shared store,
 //! explicit audience/scopes, useful byte limits and a positive request timeout.
+mod http;
 mod rerank;
 pub use rerank::{
     RerankConfigurationError, RerankHttpConfig, disabled_rerank_router, postgres_rerank_router,
@@ -114,7 +115,7 @@ mod project_authorization;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Path, Request, State, rejection::PathRejection},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{MethodRouter, put},
 };
@@ -123,7 +124,7 @@ use broker_control::{
     InstanceRegistryError, LocalBearerStateError, LocalBearerVerificationError,
     PostgresControlStore, PresenceAuthorizationError, RegistrationChange, ResourceGrantReadError,
 };
-use headers::{Authorization, Header, authorization::Bearer};
+use headers::{Authorization, authorization::Bearer};
 pub use inventory_list::InstanceInventoryListHttpConfig;
 pub use inventory_read::{
     InstanceInventoryReadHttpConfig, InstanceInventoryReadHttpConfigurationError,
@@ -231,8 +232,7 @@ pub(crate) fn registration_methods(
     config: InstanceRegistryHttpConfig,
 ) -> Result<MethodRouter, RegistryHttpConfigurationError> {
     if config.audience.trim().is_empty()
-        || config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+        || !crate::http::valid_timeout(config.request_timeout)
         || config.required_scopes.iter().any(|s| s.trim().is_empty())
     {
         return Err(RegistryHttpConfigurationError);
@@ -317,26 +317,20 @@ struct ErrorCode {
 }
 impl IntoResponse for HttpFailure {
     fn into_response(self) -> Response {
-        let mut response = (
+        let response = (
             self.status,
             Json(ErrorResponse {
                 error: ErrorCode { code: self.code },
             }),
         )
             .into_response();
-        if self.status == StatusCode::UNAUTHORIZED {
-            response.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                headers::HeaderValue::from_static("Bearer"),
-            );
+        match (self.status, self.code) {
+            (StatusCode::UNAUTHORIZED, _) => http::challenge(response, "Bearer"),
+            (StatusCode::FORBIDDEN, "insufficient_scope") => {
+                http::challenge(response, "Bearer error=\"insufficient_scope\"")
+            }
+            _ => response,
         }
-        if self.status == StatusCode::FORBIDDEN && self.code == "insufficient_scope" {
-            response.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                headers::HeaderValue::from_static("Bearer error=\"insufficient_scope\""),
-            );
-        }
-        response
     }
 }
 fn control_failure(error: ControlError, unavailable: &'static str) -> HttpFailure {
@@ -401,11 +395,10 @@ impl From<InstanceRegistrationError> for HttpFailure {
     }
 }
 fn bearer(headers: &HeaderMap) -> Result<Authorization<Bearer>, HttpFailure> {
-    let values = headers.get_all(header::AUTHORIZATION);
-    if values.iter().count() != 1 {
-        return Err(HttpFailure::unauthenticated());
-    }
-    Authorization::<Bearer>::decode(&mut values.iter()).map_err(|_| HttpFailure::unauthenticated())
+    http::optional_bearer(headers)
+        .ok()
+        .flatten()
+        .ok_or_else(HttpFailure::unauthenticated)
 }
 async fn register_inventory(
     State(state): State<Arc<RegistryState>>,
@@ -458,6 +451,7 @@ async fn register_inventory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::header;
     #[test]
     fn strict_wire_and_inventory_validation_reject_supplied_authority() {
         for raw in [

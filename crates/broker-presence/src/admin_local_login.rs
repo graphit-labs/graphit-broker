@@ -203,8 +203,7 @@ struct LoginState {
     config: AdminLocalLoginHttpConfig,
 }
 fn validate_config(config: AdminLocalLoginHttpConfig) -> Result<(), ControlError> {
-    if config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+    if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
         || isize::try_from(config.response_json_bytes.get()).is_err()
     {

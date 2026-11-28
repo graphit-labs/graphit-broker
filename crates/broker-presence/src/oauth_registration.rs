@@ -3,7 +3,7 @@ use axum::{
     Json, Router,
     body::to_bytes,
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -11,7 +11,6 @@ use broker_control::{
     ControlError, OIDC_REGISTRATION_BODY_BYTES, OidcAuthorizationPolicy,
     OidcRegistrationError as Error, PostgresControlStore, SqliteControlStore,
 };
-use serde::Serialize;
 use std::{
     fmt,
     sync::Arc,
@@ -32,7 +31,7 @@ impl fmt::Display for OidcRegistrationHttpConfigurationError {
 impl std::error::Error for OidcRegistrationHttpConfigurationError {}
 impl OidcRegistrationHttpConfig {
     pub fn new(request_timeout: Duration) -> Result<Self, OidcRegistrationHttpConfigurationError> {
-        if request_timeout.is_zero() || Instant::now().checked_add(request_timeout).is_none() {
+        if !crate::http::valid_timeout(request_timeout) {
             return Err(OidcRegistrationHttpConfigurationError);
         }
         Ok(Self { request_timeout })
@@ -84,19 +83,7 @@ fn registration_router(
             config,
         }))
 }
-#[derive(Serialize)]
-struct ErrorWire {
-    error: &'static str,
-}
-fn no_store(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-        .headers_mut()
-        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-    response
-}
+use crate::http::no_store;
 fn failure(error: Error) -> Response {
     let (status, code) = match error {
         Error::Disabled => (StatusCode::NOT_FOUND, "not_found"),
@@ -109,7 +96,7 @@ fn failure(error: Error) -> Response {
         }
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
     };
-    no_store((status, Json(ErrorWire { error: code })).into_response())
+    no_store(crate::http::oauth_error(status, code))
 }
 async fn register(State(state): State<Arc<RegistrationState>>, request: Request) -> Response {
     let Some(end) = Instant::now().checked_add(state.config.request_timeout) else {
@@ -148,6 +135,7 @@ async fn register(State(state): State<Arc<RegistrationState>>, request: Request)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::header;
     #[tokio::test]
     async fn registration_errors_are_finite_uncertainty_precedes_deadline_and_no_store() {
         for (error, status, code) in [

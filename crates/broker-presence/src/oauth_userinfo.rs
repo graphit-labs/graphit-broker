@@ -1,10 +1,10 @@
 //! Explicit profile lookup; never a mandatory authentication gate for JWT consumers.
-use crate::oauth_token::{OidcTokenHttpConfigurationError, no_store};
+use crate::{http::no_store, oauth_token::OidcTokenHttpConfigurationError};
 use axum::{
     Json, Router,
     body::to_bytes,
     extract::{Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{Method, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
     routing::{MethodFilter, on},
@@ -14,7 +14,6 @@ use broker_control::{
     PostgresControlStore, SqliteControlStore, UpstreamBearerVerifier,
 };
 use headers::{Authorization, ContentType, Header, authorization::Bearer};
-use serde::Serialize;
 use std::{
     num::NonZeroUsize,
     sync::Arc,
@@ -45,8 +44,7 @@ pub fn oidc_userinfo_router(
     upstream: Option<Arc<UpstreamBearerVerifier>>,
     config: OidcUserInfoHttpConfig,
 ) -> Result<Router, OidcTokenHttpConfigurationError> {
-    if config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+    if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
     {
         return Err(OidcTokenHttpConfigurationError);
@@ -78,8 +76,7 @@ pub fn sqlite_oidc_userinfo_router(
     upstream: Option<Arc<UpstreamBearerVerifier>>,
     config: OidcUserInfoHttpConfig,
 ) -> Result<Router, OidcTokenHttpConfigurationError> {
-    if config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+    if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
     {
         return Err(OidcTokenHttpConfigurationError);
@@ -133,10 +130,6 @@ impl UserInfoState {
 async fn private_response(response: Response) -> Response {
     no_store(response)
 }
-#[derive(Serialize)]
-struct ErrorWire {
-    error: &'static str,
-}
 fn failure(error: Error) -> Response {
     let (status, code) = match error {
         Error::InvalidToken => (StatusCode::UNAUTHORIZED, "invalid_token"),
@@ -148,23 +141,17 @@ fn failure(error: Error) -> Response {
         }
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
     };
-    let mut response = (status, Json(ErrorWire { error: code })).into_response();
+    let response = crate::http::oauth_error(status, code);
     if status == StatusCode::UNAUTHORIZED {
-        response.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            HeaderValue::from_static("Bearer realm=\"graphit-broker\", error=\"invalid_token\""),
+        return crate::http::challenge(
+            response,
+            "Bearer realm=\"graphit-broker\", error=\"invalid_token\"",
         );
     }
     response
 }
 fn invalid_request() -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(ErrorWire {
-            error: "invalid_request",
-        }),
-    )
-        .into_response()
+    crate::http::oauth_error(StatusCode::BAD_REQUEST, "invalid_request")
 }
 async fn userinfo(State(state): State<Arc<UserInfoState>>, request: Request) -> Response {
     if !matches!(*request.method(), Method::GET | Method::POST) {
@@ -183,12 +170,10 @@ async fn userinfo(State(state): State<Arc<UserInfoState>>, request: Request) -> 
     {
         Ok(Some(token)) => token,
         Ok(None) => {
-            let mut response = StatusCode::UNAUTHORIZED.into_response();
-            response.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                HeaderValue::from_static("Bearer realm=\"graphit-broker\""),
+            return crate::http::challenge(
+                StatusCode::UNAUTHORIZED.into_response(),
+                "Bearer realm=\"graphit-broker\"",
             );
-            return response;
         }
         Err(error) => return error.response(),
     };

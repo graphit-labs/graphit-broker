@@ -175,8 +175,7 @@ pub fn sqlite_local_oidc_device_router(
 }
 fn router(backend: Backend, config: OidcDeviceHttpConfig) -> Result<Router, ControlError> {
     let uri = &config.verification_uri;
-    if config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+    if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
         || !matches!(uri.scheme_str(), Some("http" | "https"))
         || uri.host().is_none()
@@ -361,7 +360,7 @@ pub(crate) fn failure(error: DeviceError) -> Response {
         DeviceError::AccessDenied => "access_denied",
         DeviceError::ExpiredToken => "expired_token",
         DeviceError::Protocol(Protocol::Control(ControlError::Unavailable)) => {
-            return crate::oauth_token::no_store(
+            return crate::http::no_store(
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     Json(serde_json::json!({"error":"temporarily_unavailable"})),
@@ -371,7 +370,7 @@ pub(crate) fn failure(error: DeviceError) -> Response {
         }
         DeviceError::Protocol(e) => return crate::oauth_token::failure(e),
     };
-    crate::oauth_token::no_store(
+    crate::http::no_store(
         (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":code})),
@@ -423,7 +422,7 @@ async fn authorize(State(state): State<Arc<DeviceState>>, request: Request) -> R
         })
         .into_response();
         codes.expires_in(end)?;
-        Ok(crate::oauth_token::no_store(response))
+        Ok(crate::http::no_store(response))
     }
     .await;
     result.unwrap_or_else(failure)

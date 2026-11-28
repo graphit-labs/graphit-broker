@@ -1,5 +1,5 @@
 use super::{EmbeddingsHttpConfig, InputType, WireError, check};
-use broker_control::EmbeddingAdmission;
+use broker_control::ModelAdmission;
 use graphit_core::file_lock::Cancellation;
 use serde::{
     Deserialize,
@@ -23,7 +23,7 @@ pub(super) struct Decoded {
 pub(super) fn decode(
     bytes: &[u8],
     config: &EmbeddingsHttpConfig,
-    proof: &mut EmbeddingAdmission<'_>,
+    proof: &mut ModelAdmission<'_>,
     cancel: &Cancellation,
 ) -> Result<Decoded, WireError> {
     check(proof, cancel)?;
@@ -62,7 +62,7 @@ pub(super) fn decode(
 }
 struct Inputs<'a, 'p> {
     config: &'a EmbeddingsHttpConfig,
-    proof: &'a mut EmbeddingAdmission<'p>,
+    proof: &'a mut ModelAdmission<'p>,
     cancel: &'a Cancellation,
     first: &'a mut Option<WireError>,
 }

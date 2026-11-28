@@ -1,6 +1,6 @@
 //! Captured native embeddings configuration and verified provider preparation.
 use super::*;
-use broker_control::{EmbeddingAdmissionLimits, EmbeddingCacheLimits};
+use broker_control::{EmbeddingCacheLimits, ModelAdmissionLimits};
 use broker_presence::{
     EmbeddingBackend, EmbeddingsHttpConfig, LocalEmbeddingConfig, RemoteEmbeddingsConfig,
 };
@@ -48,31 +48,85 @@ struct Embeddings {
     metadata_bytes: Option<NonZeroUsize>,
     upstream: Option<Upstream>,
 }
+/// One upstream model provider, shared by embeddings and rerank.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Upstream {
-    protocol: String,
+pub(super) struct Upstream {
+    pub(super) protocol: String,
     #[serde(default)]
-    model: String,
-    model_revision: Option<String>,
-    recipe: Option<String>,
-    url: Option<String>,
-    api_key: Option<Secret>,
-    api_key_header: Option<String>,
-    api_key_scheme: Option<String>,
+    pub(super) model: String,
+    pub(super) model_revision: Option<String>,
+    pub(super) recipe: Option<String>,
+    /// Rerank only: the upstream service revision and its document limit.
+    pub(super) service_revision: Option<String>,
+    pub(super) max_documents: Option<NonZeroUsize>,
+    pub(super) url: Option<String>,
+    pub(super) api_key: Option<Secret>,
+    pub(super) api_key_header: Option<String>,
+    pub(super) api_key_scheme: Option<String>,
     #[serde(default)]
-    send_dimensions: bool,
-    transport: Option<Transport>,
-    directory: Option<PathBuf>,
-    manifest_file: Option<PathBuf>,
-    max_artifact_bytes: Option<NonZeroU64>,
-    threads: Option<NonZeroU32>,
-    queue_capacity: Option<NonZeroUsize>,
-    idle_timeout_seconds: Option<NonZeroU64>,
-    device: Option<String>,
+    pub(super) send_dimensions: bool,
+    pub(super) transport: Option<Transport>,
+    pub(super) directory: Option<PathBuf>,
+    pub(super) manifest_file: Option<PathBuf>,
+    pub(super) max_artifact_bytes: Option<NonZeroU64>,
+    pub(super) threads: Option<NonZeroU32>,
+    pub(super) queue_capacity: Option<NonZeroUsize>,
+    pub(super) idle_timeout_seconds: Option<NonZeroU64>,
+    pub(super) device: Option<String>,
     #[serde(default)]
-    device_id: i32,
-    manifest_limits: Option<ManifestBounds>,
+    pub(super) device_id: i32,
+    pub(super) manifest_limits: Option<ManifestBounds>,
+}
+impl Upstream {
+    /// The provider API-key header: `x-goog-api-key` for Google, otherwise a bearer
+    /// `Authorization` header, both overridable.
+    pub(super) fn api_key_headers(&self) -> Result<axum::http::HeaderMap, ServerError> {
+        let mut result = axum::http::HeaderMap::new();
+        let Some(key) = self.api_key.as_ref().filter(|k| !k.0.is_empty()) else {
+            return Ok(result);
+        };
+        let is_google = google(&self.protocol);
+        let name = self
+            .api_key_header
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if is_google {
+                "x-goog-api-key"
+            } else {
+                "Authorization"
+            });
+        let name = axum::http::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| ServerError::Configuration)?;
+        if matches!(
+            name.as_str(),
+            "host"
+                | "content-type"
+                | "content-length"
+                | "transfer-encoding"
+                | "connection"
+                | "trailer"
+                | "upgrade"
+        ) {
+            return Err(ServerError::Configuration);
+        }
+        let scheme = self
+            .api_key_scheme
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if is_google { "" } else { "Bearer" })
+            .trim();
+        let value = Zeroizing::new(if scheme.is_empty() {
+            key.0.to_string()
+        } else {
+            format!("{scheme} {}", key.0.as_str())
+        });
+        let mut value =
+            axum::http::HeaderValue::from_str(&value).map_err(|_| ServerError::Configuration)?;
+        value.set_sensitive(true);
+        result.insert(name, value);
+        Ok(result)
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,10 +234,10 @@ pub(crate) struct PreparedEmbeddings {
     pub backend: Arc<EmbeddingBackend>,
     pub(super) view: ServicesView,
 }
-fn required<T>(value: Option<T>) -> Result<T, ServerError> {
+pub(super) fn required<T>(value: Option<T>) -> Result<T, ServerError> {
     value.ok_or(ServerError::Configuration)
 }
-fn nz(value: usize) -> Result<NonZeroUsize, ServerError> {
+pub(super) fn nz(value: usize) -> Result<NonZeroUsize, ServerError> {
     let value = NonZeroUsize::new(value).ok_or(ServerError::Configuration)?;
     presence_sql_cap(value)?;
     Ok(value)
@@ -217,7 +271,7 @@ fn safe_model(model: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
-fn google(protocol: &str) -> bool {
+pub(super) fn google(protocol: &str) -> bool {
     matches!(
         protocol,
         "google" | "google-embed-content-v1beta" | "gemini" | "gemini-embed-content-v1beta"
@@ -610,48 +664,19 @@ impl Embeddings {
                 || upstream.device.is_some()
                 || upstream.device_id != 0
                 || upstream.manifest_limits.is_some()
+                || upstream.service_revision.is_some()
+                || upstream.max_documents.is_some()
                 || self.revision.trim().is_empty()
             {
                 return Err(ServerError::Configuration);
             }
+            let headers = upstream.api_key_headers()?;
             let model_revision = declared_metadata(required(upstream.model_revision)?)?;
             let recipe = declared_metadata(required(upstream.recipe)?)?;
             let dimensions = nz(self.dimensions)?;
             let transport = required(upstream.transport)?;
             let endpoint = required(upstream.url)?;
-            let url = Url::parse(&endpoint).map_err(|_| ServerError::Configuration)?;
-            let origin = url.origin().ascii_serialization();
-            let mut roots = Vec::new();
-            if let Some(path) = transport.ca_file {
-                let bytes = read_bounded(
-                    &resolve(base, path)?,
-                    transport.max_certificate_bytes.get(),
-                    ServerError::Certificate,
-                )?;
-                for cert in CertificateDer::pem_slice_iter(&bytes) {
-                    roots.push(
-                        cert.map_err(|_| ServerError::Certificate)?
-                            .as_ref()
-                            .to_vec(),
-                    );
-                }
-                if roots.is_empty() {
-                    return Err(ServerError::Certificate);
-                }
-            }
-            let root_refs = roots.iter().map(Vec::as_slice).collect::<Vec<_>>();
-            let limits = Limits {
-                request_body_bytes: transport.request_body_bytes.get(),
-                response_body_bytes: transport.response_body_bytes.get(),
-                url_bytes: transport.url_bytes.get(),
-                header_bytes: transport.header_bytes.get(),
-                header_count: transport.header_count.get(),
-                max_in_flight: transport.max_in_flight.get(),
-                max_idle_per_host: transport.max_idle_per_host.get(),
-                idle_timeout: transport.idle_timeout.0,
-                max_certificates: transport.max_certificates.get(),
-                max_certificate_bytes: transport.max_certificate_bytes.get(),
-            };
+            let client = transport.client(base, &endpoint)?;
             let is_google = google(&upstream.protocol);
             let (endpoint, batch_endpoint, model, family) = if is_google {
                 let (one, batch, model, family) = google_endpoints(&endpoint, &upstream.model)?;
@@ -669,60 +694,9 @@ impl Embeddings {
                 max_batch,
                 sdk_input,
                 dimensions.get(),
-                limits.request_body_bytes,
-                limits.response_body_bytes,
+                transport.request_body_bytes.get(),
+                transport.response_body_bytes.get(),
             )?;
-            let client = BoundedClient::new(
-                ClientPolicy {
-                    origin: &origin,
-                    allow_loopback_http: transport.allow_loopback_http,
-                    proxy: None,
-                    additional_roots: &root_refs,
-                },
-                limits,
-            )
-            .map_err(|_| ServerError::Configuration)?;
-            let mut headers = axum::http::HeaderMap::new();
-            if let Some(key) = upstream.api_key.filter(|v| !v.0.is_empty()) {
-                let name = upstream
-                    .api_key_header
-                    .as_deref()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or(if is_google {
-                        "x-goog-api-key"
-                    } else {
-                        "Authorization"
-                    });
-                let name = axum::http::HeaderName::from_bytes(name.as_bytes())
-                    .map_err(|_| ServerError::Configuration)?;
-                if matches!(
-                    name.as_str(),
-                    "host"
-                        | "content-type"
-                        | "content-length"
-                        | "transfer-encoding"
-                        | "connection"
-                        | "trailer"
-                        | "upgrade"
-                ) {
-                    return Err(ServerError::Configuration);
-                }
-                let scheme = upstream
-                    .api_key_scheme
-                    .as_deref()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or(if is_google { "" } else { "Bearer" })
-                    .trim();
-                let value = Zeroizing::new(if scheme.is_empty() {
-                    key.0.to_string()
-                } else {
-                    format!("{scheme} {}", key.0.as_str())
-                });
-                let mut value = axum::http::HeaderValue::from_str(&value)
-                    .map_err(|_| ServerError::Configuration)?;
-                value.set_sensitive(true);
-                headers.insert(name, value);
-            }
             let backend = EmbeddingBackend::remote(RemoteEmbeddingsConfig {
                 client,
                 protocol: upstream.protocol,
@@ -753,7 +727,7 @@ impl Embeddings {
             request_timeout,
             local_audience: audience.to_owned(),
             required_scopes: scopes.clone(),
-            admission_limits: EmbeddingAdmissionLimits {
+            admission_limits: ModelAdmissionLimits {
                 identity_json_bytes: identity,
                 grants_json_bytes: grants,
             },
@@ -811,6 +785,51 @@ pub(super) struct TransportView {
     ca_file: Option<PathBuf>,
 }
 impl Transport {
+    /// A bounded HTTP client for one provider origin, trusting the optional CA file.
+    pub(super) fn client(&self, base: &Path, endpoint: &str) -> Result<BoundedClient, ServerError> {
+        let url = Url::parse(endpoint).map_err(|_| ServerError::Configuration)?;
+        let origin = url.origin().ascii_serialization();
+        let mut roots = Vec::new();
+        if let Some(path) = &self.ca_file {
+            let bytes = read_bounded(
+                &resolve(base, path.clone())?,
+                self.max_certificate_bytes.get(),
+                ServerError::Certificate,
+            )?;
+            for cert in CertificateDer::pem_slice_iter(&bytes) {
+                roots.push(
+                    cert.map_err(|_| ServerError::Certificate)?
+                        .as_ref()
+                        .to_vec(),
+                );
+            }
+            if roots.is_empty() {
+                return Err(ServerError::Certificate);
+            }
+        }
+        let refs = roots.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        BoundedClient::new(
+            ClientPolicy {
+                origin: &origin,
+                allow_loopback_http: self.allow_loopback_http,
+                proxy: None,
+                additional_roots: &refs,
+            },
+            Limits {
+                request_body_bytes: self.request_body_bytes.get(),
+                response_body_bytes: self.response_body_bytes.get(),
+                url_bytes: self.url_bytes.get(),
+                header_bytes: self.header_bytes.get(),
+                header_count: self.header_count.get(),
+                max_in_flight: self.max_in_flight.get(),
+                max_idle_per_host: self.max_idle_per_host.get(),
+                idle_timeout: self.idle_timeout.0,
+                max_certificates: self.max_certificates.get(),
+                max_certificate_bytes: self.max_certificate_bytes.get(),
+            },
+        )
+        .map_err(|_| ServerError::Configuration)
+    }
     pub(super) fn view(&self, base: &Path) -> Result<TransportView, ServerError> {
         Ok(TransportView {
             request_body_bytes: self.request_body_bytes,

@@ -5,7 +5,7 @@ mod ingress;
 #[allow(dead_code, reason = "shared persisted identity fixture")]
 mod opaque;
 use axum::{Json, Router, extract::State, routing::post};
-use broker_control::RerankAdmissionLimits;
+use broker_control::ModelAdmissionLimits;
 use broker_presence::{
     RerankBackend, RerankHttpConfig, disabled_rerank_router, sqlite_rerank_router,
 };
@@ -38,7 +38,7 @@ fn config() -> RerankHttpConfig {
         request_timeout: Duration::from_secs(3),
         local_audience: "admin-api".into(),
         required_scopes: vec![],
-        admission_limits: RerankAdmissionLimits {
+        admission_limits: ModelAdmissionLimits {
             identity_json_bytes: n(8192),
             grants_json_bytes: n(16384),
         },

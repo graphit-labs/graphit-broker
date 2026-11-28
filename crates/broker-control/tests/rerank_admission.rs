@@ -8,8 +8,8 @@ mod opaque;
 use broker_test_support::postgres as support;
 
 use broker_control::{
-    ControlError, PostgresConfig, PostgresControlStore, PostgresCredentials, PostgresEndpoint,
-    RerankAdmissionError, RerankAdmissionLimits,
+    ControlError, ModelAdmissionError, ModelAdmissionLimits, PostgresConfig, PostgresControlStore,
+    PostgresCredentials, PostgresEndpoint,
 };
 use opaque::{Fixture, end, n};
 use rusqlite::params;
@@ -20,8 +20,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-fn limits() -> RerankAdmissionLimits {
-    RerankAdmissionLimits {
+fn limits() -> ModelAdmissionLimits {
+    ModelAdmissionLimits {
         identity_json_bytes: n(8192),
         grants_json_bytes: n(16384),
     }
@@ -46,21 +46,29 @@ async fn sqlite_rerank_is_separate_from_embeddings_and_scoped_to_current_identit
     let scopes = Vec::new();
     let admissions = f
         .store
-        .rerank_admissions(&verifier, None, "admin-api", &scopes, limits())
+        .model_admissions(
+            broker_control::ModelKind::Rerank,
+            &verifier,
+            None,
+            "admin-api",
+            &scopes,
+            limits(),
+        )
         .unwrap();
     grants(&f, "authenticated", "embeddings");
     assert!(matches!(
         admissions.authorize(Some(&f.access), end()).await,
-        Err(RerankAdmissionError::Forbidden)
+        Err(ModelAdmissionError::Forbidden)
     ));
     assert!(
         f.store
-            .embedding_admissions(
+            .model_admissions(
+                broker_control::ModelKind::Embeddings,
                 &verifier,
                 None,
                 "admin-api",
                 &scopes,
-                broker_control::EmbeddingAdmissionLimits {
+                broker_control::ModelAdmissionLimits {
                     identity_json_bytes: n(8192),
                     grants_json_bytes: n(16384)
                 }
@@ -77,7 +85,7 @@ async fn sqlite_rerank_is_separate_from_embeddings_and_scoped_to_current_identit
     human.check().unwrap();
     assert!(matches!(
         admissions.authorize(None, end()).await,
-        Err(RerankAdmissionError::Forbidden)
+        Err(ModelAdmissionError::Forbidden)
     ));
     grants(&f, "authenticated", "rerank*");
     let current = admissions.authorize(Some(&f.access), end()).await.unwrap();
@@ -85,7 +93,7 @@ async fn sqlite_rerank_is_separate_from_embeddings_and_scoped_to_current_identit
     grants(&f, "authenticated", "embeddings");
     assert!(matches!(
         admissions.authorize(Some(&f.access), end()).await,
-        Err(RerankAdmissionError::Forbidden)
+        Err(ModelAdmissionError::Forbidden)
     ));
     grants(&f, "authenticated", "rerank");
     f.db()
@@ -96,7 +104,7 @@ async fn sqlite_rerank_is_separate_from_embeddings_and_scoped_to_current_identit
         .unwrap();
     assert!(matches!(
         admissions.authorize(Some(&f.access), end()).await,
-        Err(RerankAdmissionError::LocalAuthentication(_))
+        Err(ModelAdmissionError::LocalAuthentication(_))
     ));
     drop((human, service, current, admissions));
     f.store.shutdown(end()).await.unwrap();
@@ -111,7 +119,14 @@ async fn sqlite_rerank_preserves_deadline_and_sql_failure_without_fabricating_de
     let scopes = Vec::new();
     let admissions = f
         .store
-        .rerank_admissions(&verifier, None, "admin-api", &scopes, limits())
+        .model_admissions(
+            broker_control::ModelKind::Rerank,
+            &verifier,
+            None,
+            "admin-api",
+            &scopes,
+            limits(),
+        )
         .unwrap();
     grants(&f, "global", "rerank");
     let original = Instant::now() + Duration::from_secs(1);
@@ -120,14 +135,14 @@ async fn sqlite_rerank_preserves_deadline_and_sql_failure_without_fabricating_de
     tokio::time::sleep_until((original + Duration::from_millis(5)).into()).await;
     assert!(matches!(
         proof.check(),
-        Err(RerankAdmissionError::Control(ControlError::Deadline))
+        Err(ModelAdmissionError::Control(ControlError::Deadline))
     ));
     f.db()
         .execute_batch("DROP TABLE grant_capabilities;")
         .unwrap();
     assert!(matches!(
         admissions.authorize(None, end()).await,
-        Err(RerankAdmissionError::Grants(_))
+        Err(ModelAdmissionError::Grants(_))
     ));
     drop((proof, admissions));
     f.store.shutdown(end()).await.unwrap();
@@ -170,12 +185,19 @@ async fn postgres_rerank_requires_its_own_current_capability_and_preserves_sql_f
     let verifier = issuer.verifier();
     let scopes = Vec::new();
     let admissions = store
-        .rerank_admissions(&verifier, None, "admin-api", &scopes, limits())
+        .model_admissions(
+            broker_control::ModelKind::Rerank,
+            &verifier,
+            None,
+            "admin-api",
+            &scopes,
+            limits(),
+        )
         .unwrap();
     admin.execute("INSERT INTO resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at)VALUES('rerank-fixture','fixture','global','','',0,0);INSERT INTO grant_capabilities(grant_id,value)VALUES('rerank-fixture','embeddings');").await.unwrap();
     assert!(matches!(
         admissions.authorize(None, support::deadline()).await,
-        Err(RerankAdmissionError::Forbidden)
+        Err(ModelAdmissionError::Forbidden)
     ));
     admin
         .execute("UPDATE grant_capabilities SET value='rerank' WHERE grant_id='rerank-fixture'")
@@ -192,7 +214,7 @@ async fn postgres_rerank_requires_its_own_current_capability_and_preserves_sql_f
         .unwrap();
     assert!(matches!(
         admissions.authorize(None, support::deadline()).await,
-        Err(RerankAdmissionError::Forbidden)
+        Err(ModelAdmissionError::Forbidden)
     ));
     admin
         .execute("ALTER TABLE grant_capabilities RENAME TO unavailable_grant_capabilities")
@@ -200,7 +222,7 @@ async fn postgres_rerank_requires_its_own_current_capability_and_preserves_sql_f
         .unwrap();
     assert!(matches!(
         admissions.authorize(None, support::deadline()).await,
-        Err(RerankAdmissionError::Grants(_))
+        Err(ModelAdmissionError::Grants(_))
     ));
     drop((proof, admissions));
     store.shutdown(support::deadline()).await.unwrap();

@@ -30,9 +30,7 @@ pub struct AdminSessionHttpConfig {
 impl AdminSessionHttpConfig {
     pub fn validate(&self) -> Result<(), ControlError> {
         self.limits.validate()?;
-        if self.request_timeout.is_zero()
-            || Instant::now().checked_add(self.request_timeout).is_none()
-        {
+        if !crate::http::valid_timeout(self.request_timeout) {
             return Err(ControlError::Configuration);
         }
         Ok(())

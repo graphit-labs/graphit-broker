@@ -20,8 +20,8 @@ use axum::{
     routing::post,
 };
 use broker_control::{
-    BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, EmbeddingAdmissionLimits,
-    EmbeddingCacheLimits,
+    BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, EmbeddingCacheLimits,
+    ModelAdmissionLimits,
 };
 use broker_presence::{
     EmbeddingBackend, EmbeddingsHttpConfig, RemoteEmbeddingsConfig, disabled_embeddings_router,
@@ -54,7 +54,7 @@ fn config() -> EmbeddingsHttpConfig {
         request_timeout: Duration::from_secs(2),
         local_audience: "admin-api".into(),
         required_scopes: vec![],
-        admission_limits: EmbeddingAdmissionLimits {
+        admission_limits: ModelAdmissionLimits {
             identity_json_bytes: n(8192),
             grants_json_bytes: n(16384),
         },
@@ -836,7 +836,8 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
         let prepared = config();
         let admissions = f
             .store
-            .embedding_admissions(
+            .model_admissions(
+                broker_control::ModelKind::Embeddings,
                 native.as_ref(),
                 None,
                 &prepared.local_audience,
@@ -871,7 +872,7 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
         assert!(
             matches!(
                 retained.check(),
-                Err(broker_control::EmbeddingAdmissionError::Authentication(
+                Err(broker_control::ModelAdmissionError::Authentication(
                     broker_control::BrokerAccessError::Expired
                 ))
             ),

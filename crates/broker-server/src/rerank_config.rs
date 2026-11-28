@@ -1,10 +1,10 @@
 //! Native rerank settings; secrets and runtime owners never enter the administrative view.
 use super::embeddings_config::{
-    ManifestBounds, Transport, declared_metadata, gguf_source, google_endpoints, local_identity,
-    local_idle_timeout, local_provider, local_recipe, local_threads,
+    Upstream, declared_metadata, gguf_source, google, google_endpoints, local_identity,
+    local_idle_timeout, local_provider, local_recipe, local_threads, nz, required,
 };
 use super::*;
-use broker_control::RerankAdmissionLimits;
+use broker_control::ModelAdmissionLimits;
 use broker_presence::{
     LocalRerankConfig, RemoteEmbeddingsConfig, RemoteRerankConfig, RerankBackend, RerankHttpConfig,
 };
@@ -18,7 +18,6 @@ use graphit_ai::{
 };
 use graphit_auth::broker::{BrokerModelIdentity, BrokerRerankService};
 use graphit_core::file_lock::Cancellation;
-use graphit_http::client::{BoundedClient, ClientPolicy, Limits};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Rerank {
@@ -46,46 +45,10 @@ struct Cache {
     ttl: Budget,
     max_entries: usize,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Upstream {
-    protocol: String,
-    #[serde(default)]
-    model: String,
-    model_revision: Option<String>,
-    recipe: Option<String>,
-    service_revision: Option<String>,
-    max_documents: Option<NonZeroUsize>,
-    url: Option<String>,
-    api_key: Option<Secret>,
-    api_key_header: Option<String>,
-    api_key_scheme: Option<String>,
-    #[serde(default)]
-    send_dimensions: bool,
-    transport: Option<Transport>,
-    directory: Option<PathBuf>,
-    manifest_file: Option<PathBuf>,
-    max_artifact_bytes: Option<NonZeroU64>,
-    threads: Option<NonZeroU32>,
-    queue_capacity: Option<NonZeroUsize>,
-    idle_timeout_seconds: Option<NonZeroU64>,
-    device: Option<String>,
-    #[serde(default)]
-    device_id: i32,
-    manifest_limits: Option<ManifestBounds>,
-}
 pub(crate) struct PreparedRerank {
     pub http: RerankHttpConfig,
     pub backend: Arc<RerankBackend>,
     pub(super) view: serde_json::Value,
-}
-fn required<T>(v: Option<T>) -> Result<T, ServerError> {
-    v.ok_or(ServerError::Configuration)
-}
-fn nz(v: usize) -> Result<NonZeroUsize, ServerError> {
-    let v = NonZeroUsize::new(v).ok_or(ServerError::Configuration)?;
-    presence_sql_cap(v)?;
-    Ok(v)
 }
 fn embedding(protocol: &str) -> bool {
     matches!(
@@ -100,101 +63,6 @@ fn embedding(protocol: &str) -> bool {
             | "gemini"
             | "gemini-embed-content-v1beta"
     )
-}
-fn google(protocol: &str) -> bool {
-    matches!(
-        protocol,
-        "google" | "google-embed-content-v1beta" | "gemini" | "gemini-embed-content-v1beta"
-    )
-}
-fn client(t: Transport, base: &Path, endpoint: &str) -> Result<BoundedClient, ServerError> {
-    let url = Url::parse(endpoint).map_err(|_| ServerError::Configuration)?;
-    let origin = url.origin().ascii_serialization();
-    let mut roots = Vec::new();
-    if let Some(path) = t.ca_file {
-        let bytes = read_bounded(
-            &resolve(base, path)?,
-            t.max_certificate_bytes.get(),
-            ServerError::Certificate,
-        )?;
-        for cert in CertificateDer::pem_slice_iter(&bytes) {
-            roots.push(
-                cert.map_err(|_| ServerError::Certificate)?
-                    .as_ref()
-                    .to_vec(),
-            );
-        }
-        if roots.is_empty() {
-            return Err(ServerError::Certificate);
-        }
-    }
-    let refs = roots.iter().map(Vec::as_slice).collect::<Vec<_>>();
-    BoundedClient::new(
-        ClientPolicy {
-            origin: &origin,
-            allow_loopback_http: t.allow_loopback_http,
-            proxy: None,
-            additional_roots: &refs,
-        },
-        Limits {
-            request_body_bytes: t.request_body_bytes.get(),
-            response_body_bytes: t.response_body_bytes.get(),
-            url_bytes: t.url_bytes.get(),
-            header_bytes: t.header_bytes.get(),
-            header_count: t.header_count.get(),
-            max_in_flight: t.max_in_flight.get(),
-            max_idle_per_host: t.max_idle_per_host.get(),
-            idle_timeout: t.idle_timeout.0,
-            max_certificates: t.max_certificates.get(),
-            max_certificate_bytes: t.max_certificate_bytes.get(),
-        },
-    )
-    .map_err(|_| ServerError::Configuration)
-}
-fn headers(u: &Upstream) -> Result<axum::http::HeaderMap, ServerError> {
-    let mut result = axum::http::HeaderMap::new();
-    let is_google = google(&u.protocol);
-    if let Some(key) = u.api_key.as_ref().filter(|k| !k.0.is_empty()) {
-        let name = u
-            .api_key_header
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(if is_google {
-                "x-goog-api-key"
-            } else {
-                "Authorization"
-            });
-        let name = axum::http::HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| ServerError::Configuration)?;
-        if matches!(
-            name.as_str(),
-            "host"
-                | "content-type"
-                | "content-length"
-                | "transfer-encoding"
-                | "connection"
-                | "trailer"
-                | "upgrade"
-        ) {
-            return Err(ServerError::Configuration);
-        }
-        let scheme = u
-            .api_key_scheme
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(if is_google { "" } else { "Bearer" })
-            .trim();
-        let value = Zeroizing::new(if scheme.is_empty() {
-            key.0.to_string()
-        } else {
-            format!("{scheme} {}", key.0.as_str())
-        });
-        let mut value =
-            axum::http::HeaderValue::from_str(&value).map_err(|_| ServerError::Configuration)?;
-        value.set_sensitive(true);
-        result.insert(name, value);
-    }
-    Ok(result)
 }
 impl Rerank {
     pub(super) fn needs_native_sdk(&self) -> bool {
@@ -397,12 +265,12 @@ impl Rerank {
             let model = declared_metadata(u.model.clone())?;
             let model_revision = declared_metadata(required(u.model_revision.clone())?)?;
             let recipe = declared_metadata(required(u.recipe.clone())?)?;
-            let headers = headers(&u)?;
+            let headers = u.api_key_headers()?;
             let endpoint = required(u.url)?;
             let transport = required(u.transport)?;
             let req = transport.request_body_bytes.get();
             let res = transport.response_body_bytes.get();
-            let client = client(transport, base, &endpoint)?;
+            let client = transport.client(base, &endpoint)?;
             let backend = if cosine {
                 let (endpoint, batch_endpoint, model, family) = if google(&u.protocol) {
                     let (one, many, model, family) = google_endpoints(&endpoint, &u.model)?;
@@ -517,7 +385,7 @@ impl Rerank {
             request_timeout: timeout,
             local_audience: audience.to_owned(),
             required_scopes: scopes.clone(),
-            admission_limits: RerankAdmissionLimits {
+            admission_limits: ModelAdmissionLimits {
                 identity_json_bytes: identity,
                 grants_json_bytes: grants,
             },

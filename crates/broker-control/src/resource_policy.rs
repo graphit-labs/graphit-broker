@@ -21,13 +21,13 @@ struct Principal<'a> {
     teams: &'a [String],
 }
 impl<'a> Principal<'a> {
-    fn inference(identity: &'a crate::embedding_admission::EmbeddingIdentity<'_>) -> Option<Self> {
-        use crate::embedding_admission::EmbeddingIdentity;
+    fn inference(identity: &'a crate::model_admission::ModelIdentity<'_>) -> Option<Self> {
+        use crate::model_admission::ModelIdentity;
         match identity {
-            EmbeddingIdentity::Anonymous => None,
-            EmbeddingIdentity::Broker(proof) => Some(Self::broker(proof)),
-            EmbeddingIdentity::Local(proof) => Some(Self::local(proof.current_local_user())),
-            EmbeddingIdentity::Upstream(proof) => Some(Principal {
+            ModelIdentity::Anonymous => None,
+            ModelIdentity::Broker(proof) => Some(Self::broker(proof)),
+            ModelIdentity::Local(proof) => Some(Self::local(proof.current_local_user())),
+            ModelIdentity::Upstream(proof) => Some(Principal {
                 issuer: proof.issuer(),
                 subject: &proof.profile().subject,
                 username: Some(proof.username()),
@@ -175,7 +175,7 @@ impl<'a> HubResourcePolicy<'a> {
     }
     pub(crate) fn allows_inference(
         &self,
-        identity: &crate::embedding_admission::EmbeddingIdentity<'_>,
+        identity: &crate::model_admission::ModelIdentity<'_>,
         capability: &[u8],
         end: Instant,
     ) -> Result<bool, ResourcePolicyError> {
@@ -469,7 +469,7 @@ impl<'a> ResourcePolicy<'a> {
 }
 
 pub(crate) fn inference_cache_scope(
-    identity: &crate::embedding_admission::EmbeddingIdentity<'_>,
+    identity: &crate::model_admission::ModelIdentity<'_>,
 ) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();

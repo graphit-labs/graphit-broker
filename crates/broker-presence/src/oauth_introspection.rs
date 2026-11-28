@@ -1,9 +1,9 @@
 //! RFC7662 inspection authorized by a Broker access Bearer, never a public client identifier.
-use crate::oauth_token::{OidcTokenHttpConfigurationError, no_store};
+use crate::{http::no_store, oauth_token::OidcTokenHttpConfigurationError};
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
     routing::post,
@@ -12,8 +12,6 @@ use broker_control::{
     BrokerAccessVerifier, ControlError, OidcAuthorizationPolicy, OidcIntrospectionError as Error,
     PostgresControlStore, SqliteControlStore,
 };
-use headers::{Authorization, Header, authorization::Bearer};
-use serde::Serialize;
 use std::{
     num::NonZeroUsize,
     sync::Arc,
@@ -54,8 +52,7 @@ fn router(
     authorization: Arc<OidcAuthorizationPolicy>,
     config: OidcIntrospectionHttpConfig,
 ) -> Result<Router, OidcTokenHttpConfigurationError> {
-    if config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+    if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
     {
         return Err(OidcTokenHttpConfigurationError);
@@ -77,10 +74,6 @@ fn router(
 async fn private_response(response: Response) -> Response {
     no_store(response)
 }
-#[derive(Serialize)]
-struct ErrorWire {
-    error: &'static str,
-}
 fn failure(error: Error) -> Response {
     let (status, code) = match error {
         Error::InvalidAuthority => (StatusCode::UNAUTHORIZED, "invalid_token"),
@@ -92,23 +85,17 @@ fn failure(error: Error) -> Response {
         }
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
     };
-    let mut response = (status, Json(ErrorWire { error: code })).into_response();
+    let response = crate::http::oauth_error(status, code);
     if status == StatusCode::UNAUTHORIZED {
-        response.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            HeaderValue::from_static(r#"Bearer realm="graphit-broker", error="invalid_token""#),
+        return crate::http::challenge(
+            response,
+            r#"Bearer realm="graphit-broker", error="invalid_token""#,
         );
     }
     response
 }
 fn invalid_request() -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(ErrorWire {
-            error: "invalid_request",
-        }),
-    )
-        .into_response()
+    crate::http::oauth_error(StatusCode::BAD_REQUEST, "invalid_request")
 }
 fn authority(request: &mut Request) -> Result<Zeroizing<String>, Error> {
     for (name, value) in request.headers_mut().iter_mut() {
@@ -116,13 +103,10 @@ fn authority(request: &mut Request) -> Result<Zeroizing<String>, Error> {
             value.set_sensitive(true);
         }
     }
-    let mut values = request.headers().get_all(header::AUTHORIZATION).iter();
-    let first = values.next().ok_or(Error::InvalidAuthority)?;
-    if values.next().is_some() {
-        return Err(Error::InvalidAuthority);
-    }
-    let token = Authorization::<Bearer>::decode(&mut std::iter::once(first))
-        .map_err(|_| Error::InvalidAuthority)?;
+    let token = crate::http::optional_bearer(request.headers())
+        .ok()
+        .flatten()
+        .ok_or(Error::InvalidAuthority)?;
     let token = Zeroizing::new(token.token().to_owned());
     // The shared form parser handles client credentials elsewhere; this route accepts only Bearer.
     request.headers_mut().remove(header::AUTHORIZATION);

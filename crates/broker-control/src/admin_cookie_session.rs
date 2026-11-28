@@ -296,12 +296,7 @@ impl AdminCookieLogout {
         self.disposition
     }
 }
-macro_rules! redacted {
-    ($($ty:ty),+) => {$(impl fmt::Debug for $ty {
-        fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result { f.write_str(concat!(stringify!($ty),"([REDACTED])")) }
-    })+};
-}
-redacted!(IssuedAdminCookie, AdminCookieReadSession, AdminCookieLogout);
+broker_security::redacted!(IssuedAdminCookie, AdminCookieReadSession, AdminCookieLogout);
 
 #[cfg(test)]
 mod tests {

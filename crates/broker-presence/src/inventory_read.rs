@@ -53,8 +53,7 @@ struct ReadState {
 }
 fn valid_config(config: &InstanceInventoryReadHttpConfig) -> bool {
     !config.audience.trim().is_empty()
-        && !config.request_timeout.is_zero()
-        && Instant::now().checked_add(config.request_timeout).is_some()
+        && crate::http::valid_timeout(config.request_timeout)
         && !config.required_scopes.iter().any(|s| s.trim().is_empty())
 }
 fn read_method_router(

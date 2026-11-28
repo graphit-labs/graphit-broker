@@ -7,18 +7,17 @@ use axum::{
     Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::Response,
     routing::post,
 };
 use broker_control::{
-    AdminBrokerSessionError, BrokerAccessVerifier, LocalBearerVerificationError,
-    PostgresControlStore, RerankAdmission, RerankAdmissionError, RerankAdmissionLimits,
-    SqliteControlStore, UpstreamBearerVerifier, new_admin_request_id,
+    AdminBrokerSessionError, BrokerAccessVerifier, LocalBearerVerificationError, ModelAdmission,
+    ModelAdmissionError, ModelAdmissionLimits, PostgresControlStore, SqliteControlStore,
+    UpstreamBearerVerifier, new_admin_request_id,
 };
 use graphit_ai::context::InferenceContext;
 use graphit_core::file_lock::Cancellation;
-use headers::{Authorization, Header, authorization::Bearer};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -42,7 +41,7 @@ pub struct RerankHttpConfig {
     pub request_timeout: Duration,
     pub local_audience: String,
     pub required_scopes: Vec<String>,
-    pub admission_limits: RerankAdmissionLimits,
+    pub admission_limits: ModelAdmissionLimits,
     pub cache_ttl: Duration,
     pub cache_entries: usize,
 }
@@ -101,8 +100,7 @@ fn router(
                 || value.chars().any(char::is_control)
         })
         || config.revision.trim().is_empty()
-        || config.request_timeout.is_zero()
-        || Instant::now().checked_add(config.request_timeout).is_none()
+        || !crate::http::valid_timeout(config.request_timeout)
         || Instant::now().checked_add(config.cache_ttl).is_none()
         || config.local_audience.trim().is_empty()
         || config.required_scopes.iter().any(|s| s.trim().is_empty())
@@ -123,7 +121,8 @@ fn router(
     match &store {
         Store::Postgres(store) => {
             store
-                .rerank_admissions(
+                .model_admissions(
+                    broker_control::ModelKind::Rerank,
                     &verifier,
                     upstream.as_deref(),
                     &config.local_audience,
@@ -134,7 +133,8 @@ fn router(
         }
         Store::Sqlite(store) => {
             store
-                .rerank_admissions(
+                .model_admissions(
+                    broker_control::ModelKind::Rerank,
                     &verifier,
                     upstream.as_deref(),
                     &config.local_audience,
@@ -219,59 +219,24 @@ impl WireError {
         }
     }
 }
-#[derive(Serialize)]
-struct ErrorFields {
-    code: &'static str,
-    message: &'static str,
-}
-#[derive(Serialize)]
-struct ErrorBody<'a> {
-    error: ErrorFields,
-    request_id: Option<&'a str>,
-}
 fn error_response(error: WireError, request_id: Option<&str>) -> Response {
     let (status, code, message) = error.fields();
-    let bytes = serde_json::to_vec(&ErrorBody {
-        error: ErrorFields { code, message },
-        request_id,
-    })
-    .expect("static error serializes");
-    let mut response = Response::new(Body::from(bytes));
-    *response.status_mut() = status;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    if status == StatusCode::UNAUTHORIZED {
-        response
-            .headers_mut()
-            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-    }
-    response
+    crate::http::model_error(status, code, message, request_id)
 }
-fn admission_error(error: RerankAdmissionError) -> WireError {
+fn admission_error(error: ModelAdmissionError) -> WireError {
     match error {
-        RerankAdmissionError::Forbidden => WireError::Forbidden,
-        RerankAdmissionError::Control(_)
-        | RerankAdmissionError::Grants(_)
-        | RerankAdmissionError::InvalidPolicy => WireError::AuthorizationUnavailable,
-        RerankAdmissionError::LocalAuthentication(LocalBearerVerificationError::Control(_))
-        | RerankAdmissionError::Upstream(AdminBrokerSessionError::Control(_)) => {
+        ModelAdmissionError::Forbidden => WireError::Forbidden,
+        ModelAdmissionError::Control(_)
+        | ModelAdmissionError::Grants(_)
+        | ModelAdmissionError::InvalidPolicy => WireError::AuthorizationUnavailable,
+        ModelAdmissionError::LocalAuthentication(LocalBearerVerificationError::Control(_))
+        | ModelAdmissionError::Upstream(AdminBrokerSessionError::Control(_)) => {
             WireError::AuthorizationUnavailable
         }
         _ => WireError::Authentication,
     }
 }
-fn bearer(headers: &HeaderMap) -> Result<Option<Authorization<Bearer>>, WireError> {
-    match headers.get_all(header::AUTHORIZATION).iter().count() {
-        0 => Ok(None),
-        1 => Authorization::<Bearer>::decode(&mut headers.get_all(header::AUTHORIZATION).iter())
-            .map(Some)
-            .map_err(|_| WireError::Authentication),
-        _ => Err(WireError::Authentication),
-    }
-}
-fn check(proof: &mut RerankAdmission<'_>, cancel: &Cancellation) -> Result<(), WireError> {
+fn check(proof: &mut ModelAdmission<'_>, cancel: &Cancellation) -> Result<(), WireError> {
     proof.check().map_err(admission_error)?;
     if cancel.is_cancelled() {
         return Err(WireError::Upstream);
@@ -280,7 +245,7 @@ fn check(proof: &mut RerankAdmission<'_>, cancel: &Cancellation) -> Result<(), W
 }
 fn check_owner(
     backend: &RerankBackend,
-    proof: &mut RerankAdmission<'_>,
+    proof: &mut ModelAdmission<'_>,
     cancel: &Cancellation,
 ) -> Result<(), WireError> {
     check(proof, cancel)?;
@@ -289,19 +254,13 @@ fn check_owner(
     }
     Ok(())
 }
-struct RequestCancellation(Cancellation);
-impl Drop for RequestCancellation {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
 async fn handle(State(state): State<Arc<RerankState>>, request: Request) -> Response {
     let id = match new_admin_request_id() {
         Ok(id) => id,
         Err(_) => return error_response(WireError::Upstream, None),
     };
     let original = Instant::now() + state.config.request_timeout;
-    let cancel = RequestCancellation(Cancellation::default());
+    let cancel = crate::http::RequestCancellation(Cancellation::default());
     serve(&state, request, original, &cancel.0)
         .await
         .unwrap_or_else(|e| error_response(e, Some(&id)))
@@ -312,7 +271,8 @@ async fn serve(
     original: Instant,
     cancel: &Cancellation,
 ) -> Result<Response, WireError> {
-    let authorization = bearer(request.headers())?;
+    let authorization =
+        crate::http::optional_bearer(request.headers()).map_err(|()| WireError::Authentication)?;
     let raw = authorization.as_ref().map(|v| v.token());
     let mut proof = authorize(state, raw, original)
         .await
@@ -412,7 +372,7 @@ async fn serve(
 fn cache_key(
     state: &RerankState,
     input: &request::Decoded,
-    proof: &mut RerankAdmission<'_>,
+    proof: &mut ModelAdmission<'_>,
     cancel: &Cancellation,
 ) -> Result<[u8; 32], WireError> {
     let mut hash = Sha256::new();
@@ -457,8 +417,8 @@ struct Success<'a> {
 struct Output<'a, 'v> {
     bytes: Vec<u8>,
     maximum: usize,
-    proof: &'a mut RerankAdmission<'v>,
-    fresh: &'a mut RerankAdmission<'v>,
+    proof: &'a mut ModelAdmission<'v>,
+    fresh: &'a mut ModelAdmission<'v>,
     cancel: &'a Cancellation,
     backend: &'a RerankBackend,
     error: Option<WireError>,
@@ -495,8 +455,8 @@ impl Write for Output<'_, '_> {
 fn encode<'v>(
     state: &RerankState,
     results: &[RerankResult],
-    proof: &mut RerankAdmission<'v>,
-    fresh: &mut RerankAdmission<'v>,
+    proof: &mut ModelAdmission<'v>,
+    fresh: &mut ModelAdmission<'v>,
     cancel: &Cancellation,
 ) -> Result<Vec<u8>, WireError> {
     let mut output = Output {
@@ -528,11 +488,12 @@ async fn authorize<'a>(
     state: &'a RerankState,
     raw: Option<&str>,
     original: Instant,
-) -> Result<RerankAdmission<'a>, RerankAdmissionError> {
+) -> Result<ModelAdmission<'a>, ModelAdmissionError> {
     match &state.store {
         Store::Postgres(store) => {
             store
-                .rerank_admissions(
+                .model_admissions(
+                    broker_control::ModelKind::Rerank,
                     &state.verifier,
                     state.upstream.as_deref(),
                     &state.config.local_audience,
@@ -544,7 +505,8 @@ async fn authorize<'a>(
         }
         Store::Sqlite(store) => {
             store
-                .rerank_admissions(
+                .model_admissions(
+                    broker_control::ModelKind::Rerank,
                     &state.verifier,
                     state.upstream.as_deref(),
                     &state.config.local_audience,
@@ -557,24 +519,24 @@ async fn authorize<'a>(
     }
 }
 
-fn admission_temporal(error: RerankAdmissionError) -> bool {
+fn admission_temporal(error: ModelAdmissionError) -> bool {
     use broker_control::{ControlError, ResourceGrantReadError};
     matches!(
         error,
-        RerankAdmissionError::Control(ControlError::Deadline)
-            | RerankAdmissionError::Grants(ResourceGrantReadError::Control(ControlError::Deadline))
-            | RerankAdmissionError::LocalAuthentication(LocalBearerVerificationError::Control(
+        ModelAdmissionError::Control(ControlError::Deadline)
+            | ModelAdmissionError::Grants(ResourceGrantReadError::Control(ControlError::Deadline))
+            | ModelAdmissionError::LocalAuthentication(LocalBearerVerificationError::Control(
                 ControlError::Deadline
             ))
-            | RerankAdmissionError::Upstream(AdminBrokerSessionError::Control(
+            | ModelAdmissionError::Upstream(AdminBrokerSessionError::Control(
                 ControlError::Deadline
             ))
     )
 }
 fn check_current(
     state: &RerankState,
-    proof: &mut RerankAdmission<'_>,
-    fresh: &mut RerankAdmission<'_>,
+    proof: &mut ModelAdmission<'_>,
+    fresh: &mut ModelAdmission<'_>,
     cancel: &Cancellation,
 ) -> Result<(), WireError> {
     check_owner(&state.backend, proof, cancel)?;

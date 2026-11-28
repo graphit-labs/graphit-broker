@@ -2,7 +2,7 @@
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -53,8 +53,7 @@ impl OidcTokenHttpConfig {
         request_timeout: Duration,
         body_bytes: NonZeroUsize,
     ) -> Result<Self, OidcTokenHttpConfigurationError> {
-        if request_timeout.is_zero()
-            || Instant::now().checked_add(request_timeout).is_none()
+        if !crate::http::valid_timeout(request_timeout)
             || isize::try_from(body_bytes.get()).is_err()
         {
             return Err(OidcTokenHttpConfigurationError);
@@ -311,19 +310,7 @@ struct TokenWire<'a> {
     expires_in: u64,
     scope: &'a str,
 }
-#[derive(Serialize)]
-struct ErrorWire {
-    error: &'static str,
-}
-pub(super) fn no_store(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-        .headers_mut()
-        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-    response
-}
+use crate::http::no_store;
 pub(super) fn failure(error: Error) -> Response {
     let (status, code) = match error {
         Error::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
@@ -340,12 +327,9 @@ pub(super) fn failure(error: Error) -> Response {
         }
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
     };
-    let mut response = no_store((status, Json(ErrorWire { error: code })).into_response());
+    let response = no_store(crate::http::oauth_error(status, code));
     if status == StatusCode::UNAUTHORIZED {
-        response.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            HeaderValue::from_static("Basic realm=\"graphit-broker\""),
-        );
+        return crate::http::challenge(response, "Basic realm=\"graphit-broker\"");
     }
     response
 }

@@ -412,9 +412,10 @@ impl NowSnapshotData {
     }
 }
 
-// Serde's derived struct decoder also accepts positional sequences. Use its
-// map decoder explicitly at every object boundary, preserving duplicate checks.
-fn object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+/// Deserializes `T` from an object only. Serde's derived struct decoder also accepts
+/// positional sequences; this keeps every object boundary keyed and keeps Serde's
+/// duplicate-field and unknown-field checks.
+pub fn object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -431,18 +432,23 @@ where
     }
     deserializer.deserialize_map(ObjectVisitor(PhantomData))
 }
+/// A `T` that must be written as an object (see [`object`]).
+pub struct MapOnly<T>(pub T);
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        object(deserializer).map(Self)
+    }
+}
+/// Parses exactly one JSON object, rejecting arrays and trailing input.
+pub fn parse_object<T: serde::de::DeserializeOwned>(raw: &str) -> serde_json::Result<T> {
+    serde_json::from_str::<MapOnly<T>>(raw).map(|value| value.0)
+}
 fn object_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
 {
-    struct Object<T>(T);
-    impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            object(deserializer).map(Self)
-        }
-    }
-    Vec::<Object<T>>::deserialize(deserializer)
+    Vec::<MapOnly<T>>::deserialize(deserializer)
         .map(|rows| rows.into_iter().map(|row| row.0).collect())
 }
 

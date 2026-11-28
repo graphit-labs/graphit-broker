@@ -292,24 +292,10 @@ mod tests {
 }
 
 use crate::OidcTokenExchangeError as Error;
-use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 impl OidcPrincipal {
     pub(crate) fn parse(raw: &str) -> Result<OidcPrincipal, Error> {
-        struct Object;
-        impl<'de> Visitor<'de> for Object {
-            type Value = OidcPrincipal;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a native OIDC principal object")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                OidcPrincipal::deserialize(MapAccessDeserializer::new(map))
-            }
-        }
-        let mut decoder = serde_json::Deserializer::from_str(raw);
-        let p = decoder
-            .deserialize_map(Object)
-            .map_err(|_| Error::MalformedStored)?;
-        decoder.end().map_err(|_| Error::MalformedStored)?;
+        let p: OidcPrincipal =
+            broker_now_wire::parse_object(raw).map_err(|_| Error::MalformedStored)?;
         if !p.valid() {
             return Err(Error::MalformedStored);
         }

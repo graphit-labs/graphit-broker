@@ -25,6 +25,18 @@
 
 pub mod credentials;
 
+/// Implements `Debug` as `Type([REDACTED])` for types that hold secrets or personal data.
+#[macro_export]
+macro_rules! redacted {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl ::std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(concat!(stringify!($ty), "([REDACTED])"))
+            }
+        }
+    )+};
+}
+
 pub use credentials::{
     CredentialDigest, CredentialDigester, CredentialError, DigestLimits, LocalAuthBinding,
     LocalAuthPurpose, NativeOidcSubject, TokenKind,
