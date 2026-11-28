@@ -363,7 +363,7 @@ impl PostgresControlStore {
             let mut guard =
                 ConnectionGuard(Some(self.pool.acquire().await.map_err(storage_error)?));
             let mut tx = schema::transaction(guard.connection()?).await?;
-            let session = load_admin_session(&mut tx, &hash, limits)
+            let session = load_admin_session(&mut tx, &hash, limits, false)
                 .await?
                 .ok_or(ControlError::SessionUnavailable)?;
             let after_lock = now_micros()?;
@@ -379,7 +379,8 @@ impl PostgresControlStore {
                 .await
                 .map_err(|_| ControlError::Storage)?
                 .rows_affected();
-                if changed != 1 {
+                // A concurrent request may already have removed the expired session.
+                if changed > 1 {
                     return Err(ControlError::Storage);
                 }
             }
@@ -499,15 +500,34 @@ async fn insert_admin_session(
     }
     Ok(())
 }
+// Cap every potentially large text in SQL, before SDK decoding or JSON allocation.
+// Child-presence booleans distinguish missing rows from cap-rejected SQL NULLs.
+macro_rules! session_select {
+    () => {
+        "SELECT CASE WHEN pg_catalog.octet_length(s.subject)::bigint<=$2 THEN s.subject END AS subject,CASE WHEN pg_catalog.octet_length(s.name)::bigint<=$2 THEN s.name END AS name,CASE WHEN pg_catalog.octet_length(s.email)::bigint<=$2 THEN s.email END AS email,CASE WHEN pg_catalog.octet_length(s.csrf_token)::bigint<=$3 THEN s.csrf_token END AS csrf, s.created_at,s.expires_at,p.token_hash IS NOT NULL AS principal_present,CASE WHEN pg_catalog.octet_length(p.issuer)::bigint<=$2 THEN p.issuer END AS issuer,CASE WHEN pg_catalog.octet_length(p.username)::bigint<=$2 THEN p.username END AS username,CASE WHEN pg_catalog.octet_length(p.organization)::bigint<=$2 THEN p.organization END AS organization,CASE WHEN pg_catalog.octet_length(p.teams_json)::bigint<=$4 THEN p.teams_json END AS teams,p.local_user_revision,c.token_hash IS NOT NULL AS claims_present,CASE WHEN pg_catalog.octet_length(c.claim_selector)::bigint<=$2 THEN c.claim_selector END AS selector,CASE WHEN pg_catalog.octet_length(c.roles_json)::bigint<=$5 THEN c.roles_json END AS roles FROM public.admin_sessions s LEFT JOIN public.admin_session_principals p ON p.token_hash=s.token_hash LEFT JOIN public.admin_session_claim_roles c ON c.token_hash=s.token_hash WHERE s.token_hash=$1"
+    };
+}
+/// `lock` takes the session row for update; plain reads need no lock.
 async fn load_admin_session(
     connection: &mut PgConnection,
     hash: &str,
     limits: &SessionLimits,
+    lock: bool,
 ) -> Result<Option<AdminSession>, ControlError> {
-    // Cap every potentially large text in SQL, before SDK decoding or JSON allocation.
-    // Child-presence booleans distinguish missing rows from cap-rejected SQL NULLs.
-    let row = sqlx_core::query::query("SELECT CASE WHEN pg_catalog.octet_length(s.subject)::bigint<=$2 THEN s.subject END AS subject,CASE WHEN pg_catalog.octet_length(s.name)::bigint<=$2 THEN s.name END AS name,CASE WHEN pg_catalog.octet_length(s.email)::bigint<=$2 THEN s.email END AS email,CASE WHEN pg_catalog.octet_length(s.csrf_token)::bigint<=$3 THEN s.csrf_token END AS csrf, s.created_at,s.expires_at,p.token_hash IS NOT NULL AS principal_present,CASE WHEN pg_catalog.octet_length(p.issuer)::bigint<=$2 THEN p.issuer END AS issuer,CASE WHEN pg_catalog.octet_length(p.username)::bigint<=$2 THEN p.username END AS username,CASE WHEN pg_catalog.octet_length(p.organization)::bigint<=$2 THEN p.organization END AS organization,CASE WHEN pg_catalog.octet_length(p.teams_json)::bigint<=$4 THEN p.teams_json END AS teams,p.local_user_revision,c.token_hash IS NOT NULL AS claims_present,CASE WHEN pg_catalog.octet_length(c.claim_selector)::bigint<=$2 THEN c.claim_selector END AS selector,CASE WHEN pg_catalog.octet_length(c.roles_json)::bigint<=$5 THEN c.roles_json END AS roles FROM public.admin_sessions s LEFT JOIN public.admin_session_principals p ON p.token_hash=s.token_hash LEFT JOIN public.admin_session_claim_roles c ON c.token_hash=s.token_hash WHERE s.token_hash=$1 FOR UPDATE OF s")
-        .bind(hash).bind(limits.text_bytes.get() as i64).bind(limits.csrf_bytes.get() as i64).bind(limits.teams_json_bytes.get() as i64).bind(limits.roles_json_bytes.get() as i64).fetch_optional(&mut *connection).await.map_err(|_|ControlError::Storage)?;
+    let select = if lock {
+        sqlx_core::query::query(concat!(session_select!(), " FOR UPDATE OF s"))
+    } else {
+        sqlx_core::query::query(session_select!())
+    };
+    let row = select
+        .bind(hash)
+        .bind(limits.text_bytes.get() as i64)
+        .bind(limits.csrf_bytes.get() as i64)
+        .bind(limits.teams_json_bytes.get() as i64)
+        .bind(limits.roles_json_bytes.get() as i64)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| ControlError::Storage)?;
     let Some(row) = row else {
         return Ok(None);
     };

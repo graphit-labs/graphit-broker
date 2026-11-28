@@ -3,13 +3,13 @@ use crate::{
     ControlError, InstanceReadError as Error, StoredInstanceInventory,
     instance_read::decode_inventory, instance_registry::canonical_instance_id,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use std::{fmt, num::NonZeroUsize, time::Instant};
 const SELECT_CANDIDATE: &str = r#"
 WITH candidate AS MATERIALIZED (
  SELECT instance_id,owner_issuer,owner_subject,created_at,updated_at FROM broker_instances
  WHERE (?1 IS NULL OR instance_id COLLATE BINARY > ?1 COLLATE BINARY)
- ORDER BY instance_id COLLATE BINARY LIMIT 1
+ ORDER BY instance_id COLLATE BINARY LIMIT ?3
 ), inventory AS MATERIALIZED (
  SELECT i.instance_id,json_object(
   'instance_id',CASE WHEN typeof(i.instance_id)='text' THEN i.instance_id END,
@@ -30,7 +30,7 @@ WITH candidate AS MATERIALIZED (
 SELECT length(CAST(payload AS BLOB)),
  CASE WHEN length(CAST(payload AS BLOB))<=?2 THEN payload END,
  CASE WHEN length(CAST(payload AS BLOB))<=?2 THEN instance_id END
-FROM inventory
+FROM inventory ORDER BY instance_id COLLATE BINARY
 "#;
 /// One bounded durable candidate; no identity, authorization or HTTP cursor.
 pub struct SqliteInstanceInventoryCandidates<'a> {
@@ -56,13 +56,14 @@ impl SqliteControlStore {
     }
 }
 impl SqliteInstanceInventoryCandidates<'_> {
-    /// Least binary ID strictly after the optional canonical key, whether present or not.
-    /// EOF is emitted only after the executor closes the read snapshot.
-    pub async fn read_next(
+    /// Up to `limit` binary IDs strictly after the optional canonical key, whether
+    /// present or not. An empty page is the end of the listing.
+    pub async fn read_page(
         &self,
         after: Option<&str>,
+        limit: NonZeroUsize,
         original: Instant,
-    ) -> Result<Option<StoredInstanceInventory>, Error> {
+    ) -> Result<Vec<StoredInstanceInventory>, Error> {
         if after.is_some_and(|id| !canonical_instance_id(id)) {
             return Err(Error::InvalidInstanceId);
         }
@@ -73,46 +74,50 @@ impl SqliteInstanceInventoryCandidates<'_> {
             .map_err(ControlError::from)?;
         let after = after.map(str::to_owned);
         let cap = self.json_bytes;
+        let limit = i64::try_from(limit.get()).unwrap_or(i64::MAX);
         self.owner
             .executor
             .execute(end, move |owner, work| {
                 Ok((|| -> Result<_, Error> {
                     let tx = owner.begin_read(work).map_err(ControlError::from)?;
-                    let row = tx
-                        .query_row(SELECT_CANDIDATE, params![after, cap], |row| {
-                            Ok((
-                                row.get::<_, i64>(0),
-                                row.get::<_, Option<String>>(1),
-                                row.get::<_, Option<String>>(2),
-                            ))
-                        })
-                        .optional()
-                        .map_err(|e| ControlError::from(work.sql(e)))?;
-                    let result = if let Some((bytes, payload, id)) = row {
-                        let bytes = bytes.map_err(|_| Error::MalformedStored)?;
-                        if bytes < 0 {
-                            return Err(Error::MalformedStored);
-                        }
-                        if bytes > cap {
-                            return Err(Error::ReadLimitExceeded);
-                        }
-                        let id = id
-                            .map_err(|_| Error::MalformedStored)?
-                            .ok_or(Error::MalformedStored)?;
-                        if !canonical_instance_id(&id)
-                            || after.as_deref().is_some_and(|after| id.as_str() <= after)
+                    let mut page = Vec::new();
+                    {
+                        let mut statement = tx
+                            .prepare(SELECT_CANDIDATE)
+                            .map_err(|e| ControlError::from(work.sql(e)))?;
+                        let mut rows = statement
+                            .query(params![after, cap, limit])
+                            .map_err(|e| ControlError::from(work.sql(e)))?;
+                        let mut previous = after.clone();
+                        while let Some(row) =
+                            rows.next().map_err(|e| ControlError::from(work.sql(e)))?
                         {
-                            return Err(Error::MalformedStored);
+                            let bytes: i64 = row.get(0).map_err(|_| Error::MalformedStored)?;
+                            if bytes < 0 {
+                                return Err(Error::MalformedStored);
+                            }
+                            if bytes > cap {
+                                return Err(Error::ReadLimitExceeded);
+                            }
+                            let payload: Option<String> =
+                                row.get(1).map_err(|_| Error::MalformedStored)?;
+                            let id: Option<String> =
+                                row.get(2).map_err(|_| Error::MalformedStored)?;
+                            let id = id.ok_or(Error::MalformedStored)?;
+                            if !canonical_instance_id(&id)
+                                || previous
+                                    .as_deref()
+                                    .is_some_and(|before| id.as_str() <= before)
+                            {
+                                return Err(Error::MalformedStored);
+                            }
+                            let payload = payload.ok_or(Error::MalformedStored)?;
+                            page.push(decode_inventory(&id, &payload)?);
+                            previous = Some(id);
                         }
-                        let payload = payload
-                            .map_err(|_| Error::MalformedStored)?
-                            .ok_or(Error::MalformedStored)?;
-                        Some(decode_inventory(&id, &payload)?)
-                    } else {
-                        None
-                    };
+                    }
                     work.finish_read(tx).map_err(ControlError::from)?;
-                    Ok(result)
+                    Ok(page)
                 })())
             })
             .await

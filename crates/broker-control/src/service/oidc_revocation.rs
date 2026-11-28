@@ -15,13 +15,18 @@ use std::{
     time::{Instant, UNIX_EPOCH},
 };
 
-const REFRESH: &str = r#"SELECT token_id,oidc_subject,client_id,audience,family_id,
+macro_rules! refresh_select {
+    () => {
+        r#"SELECT token_id,oidc_subject,client_id,audience,family_id,
  local_user_revision,expires_at,created_at,revoked_at,
  OCTET_LENGTH(subject)::bigint AS subject_bytes,
  CASE WHEN OCTET_LENGTH(subject)<=$2 THEN subject END AS subject,
  OCTET_LENGTH(principal_json)::bigint AS principal_bytes,
  CASE WHEN OCTET_LENGTH(principal_json)<=$2 THEN principal_json END AS principal_json
- FROM public.local_tokens WHERE token_hash=$1 AND token_kind='refresh'"#;
+ FROM public.local_tokens WHERE token_hash=$1 AND token_kind='refresh'"#
+    };
+}
+const REFRESH: &str = refresh_select!();
 
 /// Explicit credential disposal, not a JWT authentication gate or identity grant.
 pub struct PostgresOidcRevocation<'a> {
@@ -137,7 +142,7 @@ impl PostgresOidcRevocation<'_> {
                 .client(&mut tx, client, end).await?;
             guard_original(end)?;
             if let Some((initial, _)) = initial.filter(|(s, _)| s.client_id == client) {
-                let row = sqlx_core::query::query(sqlx_core::sql_str::AssertSqlSafe(format!("{REFRESH} FOR UPDATE")))
+                let row = sqlx_core::query::query(concat!(refresh_select!(), " FOR UPDATE"))
                     .bind(refresh_hash.as_ref().ok_or(Error::MalformedStored)?).bind(cap)
                     .fetch_optional(&mut *tx).await.map_err(storage_error)?;
                 if let Some(row) = row {

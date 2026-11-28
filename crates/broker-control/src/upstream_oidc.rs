@@ -13,7 +13,7 @@ pub use browser::{
 };
 use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, decode,
-    jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse},
+    jwk::{JwkSet, KeyOperations, PublicKeyUse},
 };
 use openidconnect::{IssuerUrl, core::CoreProviderMetadata, http};
 use serde::{Deserialize, Serialize};
@@ -169,13 +169,59 @@ struct Claims {
     roles: Option<Selector>,
     scope: Selector,
 }
+/// One trusted signature key, decoded once when the JWKS is fetched.
+struct VerifyKey {
+    kid: Option<String>,
+    /// The key's declared `alg`, if any.
+    algorithm: Option<Algorithm>,
+    key: DecodingKey,
+}
+impl VerifyKey {
+    fn accepts(&self, kid: Option<&str>, algorithm: Algorithm) -> bool {
+        kid.is_none_or(|kid| self.kid.as_deref() == Some(kid))
+            && self.algorithm.is_none_or(|declared| declared == algorithm)
+    }
+}
 struct Cache {
     updated: Option<Instant>,
     attempted: Option<Instant>,
-    keys: JwkSet,
+    /// Shared so verification can run after the cache lock is released.
+    keys: Arc<[VerifyKey]>,
     metadata: Option<CoreProviderMetadata>,
 }
+impl Cache {
+    fn has(&self, kid: &str) -> bool {
+        self.keys.iter().any(|key| key.kid.as_deref() == Some(kid))
+    }
+}
+/// Bearer and login token validation rules, built once per allowed algorithm.
+fn validations(
+    config: &UpstreamProviderConfig,
+    login: bool,
+) -> std::collections::HashMap<Algorithm, Validation> {
+    config
+        .allowed_algorithms
+        .iter()
+        .map(|algorithm| {
+            let mut validation = Validation::new(*algorithm);
+            validation.leeway = 0;
+            validation.validate_nbf = true;
+            validation.set_issuer(&[config.issuer.as_str()]);
+            if login {
+                // The ID token audience and azp are checked by the code-exchange flow.
+                validation.validate_aud = false;
+                validation.set_required_spec_claims(&["iss", "sub", "exp"]);
+            } else {
+                validation.set_required_spec_claims(&["iss", "aud", "exp"]);
+                validation.set_audience(&config.audiences);
+            }
+            (*algorithm, validation)
+        })
+        .collect()
+}
 struct Provider {
+    bearer_validation: std::collections::HashMap<Algorithm, Validation>,
+    login_validation: std::collections::HashMap<Algorithm, Validation>,
     config: UpstreamProviderConfig,
     claims: Claims,
     predicates: Vec<(Selector, String)>,
@@ -369,6 +415,8 @@ impl UpstreamBearerVerifier {
             }
             let client = client.build().map_err(|_| ControlError::Configuration)?;
             let provider = Provider {
+                bearer_validation: validations(&config, false),
+                login_validation: validations(&config, true),
                 config,
                 claims,
                 predicates,
@@ -377,7 +425,7 @@ impl UpstreamBearerVerifier {
                 cache: Mutex::new(Cache {
                     updated: None,
                     attempted: None,
-                    keys: JwkSet { keys: Vec::new() },
+                    keys: Arc::new([]),
                     metadata: None,
                 }),
             };
@@ -460,11 +508,23 @@ impl UpstreamBearerVerifier {
         let fresh = cache
             .updated
             .is_some_and(|at| Instant::now().duration_since(at) < provider.config.cache_max_age);
-        if !fresh || cache.keys.find(kid).is_none() {
+        if !fresh || !cache.has(kid) {
             self.refresh(provider, &mut cache, end, !fresh).await?;
         }
-        let key = cache.keys.find(kid).ok_or_else(invalid)?;
-        let claims = verify_signature(raw, key, algorithm, provider)
+        let keys = Arc::clone(&cache.keys);
+        drop(cache);
+        let key = keys
+            .iter()
+            .find(|key| key.kid.as_deref() == Some(kid))
+            .ok_or_else(invalid)?;
+        if !key.accepts(Some(kid), algorithm) {
+            return Err(invalid());
+        }
+        let validation = provider
+            .bearer_validation
+            .get(&algorithm)
+            .ok_or_else(invalid)?;
+        let claims = decode::<UniqueRoot<Value>>(raw, &key.key, validation)
             .map_err(|e| {
                 if matches!(e.kind(), jsonwebtoken::errors::ErrorKind::ExpiredSignature) {
                     Error::Authentication(BrokerAccessError::Expired)
@@ -474,7 +534,6 @@ impl UpstreamBearerVerifier {
             })?
             .claims
             .0;
-        drop(cache);
         deadline(original)?;
         provider.profile(claims, header, anchor, original)
     }
@@ -517,6 +576,7 @@ impl UpstreamBearerVerifier {
             .map_err(|_| ControlError::Unavailable)?
             .ok_or(ControlError::Unavailable)?;
         let mut keys = JwkSet { keys: Vec::new() };
+        let mut verify_keys = Vec::new();
         let mut identified = BTreeSet::new();
         for key in jwks.keys {
             if key
@@ -539,12 +599,26 @@ impl UpstreamBearerVerifier {
             ) {
                 continue;
             }
-            DecodingKey::from_jwk(&key).map_err(|_| ControlError::Unavailable)?;
-            if let Some(kid) = key.common.key_id.as_ref().filter(|s| !s.is_empty())
+            let decoding = DecodingKey::from_jwk(&key).map_err(|_| ControlError::Unavailable)?;
+            let kid = key.common.key_id.clone().filter(|s| !s.is_empty());
+            if let Some(kid) = &kid
                 && !identified.insert(kid.clone())
             {
                 return Err(ControlError::Unavailable.into());
             }
+            // A declared `alg` that is not a JWS algorithm can never verify a token.
+            let algorithm = match &key.common.key_algorithm {
+                None => None,
+                Some(declared) => match declared.to_string().parse::<Algorithm>() {
+                    Ok(algorithm) => Some(algorithm),
+                    Err(_) => continue,
+                },
+            };
+            verify_keys.push(VerifyKey {
+                kid,
+                algorithm,
+                key: decoding,
+            });
             keys.keys.push(key);
         }
         if keys.keys.is_empty() {
@@ -554,33 +628,11 @@ impl UpstreamBearerVerifier {
             serde_json::to_value(&keys).map_err(|_| ControlError::Unavailable)?,
         )
         .map_err(|_| ControlError::Unavailable)?;
-        cache.keys = keys;
+        cache.keys = verify_keys.into();
         cache.metadata = Some(metadata.set_jwks(sdk_keys));
         cache.updated = Some(Instant::now());
         Ok(())
     }
-}
-fn verify_signature(
-    raw: &str,
-    key: &Jwk,
-    algorithm: Algorithm,
-    p: &Provider,
-) -> jsonwebtoken::errors::Result<jsonwebtoken::TokenData<UniqueRoot<Value>>> {
-    if key
-        .common
-        .key_algorithm
-        .as_ref()
-        .is_some_and(|alg| alg.to_string() != format!("{algorithm:?}"))
-    {
-        return Err(jsonwebtoken::errors::ErrorKind::InvalidAlgorithm.into());
-    }
-    let mut validation = Validation::new(algorithm);
-    validation.leeway = 0;
-    validation.validate_nbf = true;
-    validation.set_required_spec_claims(&["iss", "aud", "exp"]);
-    validation.set_issuer(&[p.config.issuer.as_str()]);
-    validation.set_audience(&p.config.audiences);
-    decode(raw, &DecodingKey::from_jwk(key)?, &validation)
 }
 fn parts(raw: &str) -> Result<(Value, Value), Error> {
     let p: Vec<_> = raw.split('.').collect();

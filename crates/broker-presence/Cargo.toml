@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+moka = { version = "=0.12.16", default-features = false, features = ["sync"] }
 graphit-auth = { workspace = true }
 broker-control = { path = "../broker-control" }
 broker-security = { path = "../broker-security" }

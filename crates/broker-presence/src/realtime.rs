@@ -85,12 +85,14 @@ impl From<RealtimeHubError> for RealtimeServerError {
         Self::Hub(e)
     }
 }
+/// Upgraded sockets waiting for the supervisor to start their connection task.
+const PENDING_CONNECTIONS: usize = 1024;
 struct RuntimeState {
     hub: Arc<RealtimeHub>,
     heartbeat: Duration,
     closed: AtomicBool,
     stop: Notify,
-    input: mpsc::UnboundedSender<Connection>,
+    input: mpsc::Sender<Connection>,
 }
 impl RuntimeState {
     fn close(&self) {
@@ -121,7 +123,7 @@ impl RealtimeServerRuntime {
             .map_err(|_| RealtimeServerError::InvalidConfiguration)?;
         let hub = RealtimeHub::new(heartbeat_timeout, broadcast_capacity)?;
         let maintenance = hub.run_maintenance()?;
-        let (input, receiver) = mpsc::unbounded_channel();
+        let (input, receiver) = mpsc::channel(PENDING_CONNECTIONS);
         let state = Arc::new(RuntimeState {
             hub,
             heartbeat: heartbeat_timeout,
@@ -167,7 +169,7 @@ impl Drop for SupervisorExit {
         self.0.close();
     }
 }
-async fn supervise(state: Arc<RuntimeState>, mut receiver: mpsc::UnboundedReceiver<Connection>) {
+async fn supervise(state: Arc<RuntimeState>, mut receiver: mpsc::Receiver<Connection>) {
     let _exit = SupervisorExit(state.clone());
     let mut tasks = JoinSet::new();
     loop {
@@ -481,8 +483,9 @@ async fn upgrade(
                 && !state.closed.load(Ordering::Acquire)
                 && window.check(end).is_ok()
             {
-                // No connection task is detached from the explicit runtime owner.
-                let _ = state.input.send(Connection {
+                // No connection task is detached from the explicit runtime owner. When
+                // too many upgrades are waiting for the supervisor, the socket is closed.
+                let _ = state.input.try_send(Connection {
                     socket,
                     route,
                     raw,

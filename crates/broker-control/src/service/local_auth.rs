@@ -432,13 +432,14 @@ impl PostgresLocalAuthService<'_> {
                     let changed = sqlx_core::query::query("INSERT INTO public.local_mfa(subject,secret_ciphertext,last_totp_step,confirmed_at) VALUES($1,$2,$3,$4)")
                         .bind(&current.subject).bind(cipher.as_str()).bind(step).bind(now).execute(&mut *tx).await.map_err(storage_error)?.rows_affected();
                     if changed != 1 { return Err(ControlError::Storage.into()); }
+                    let mut digests = Vec::with_capacity(codes.iter().count());
                     for code in codes.iter() {
                         let normalized = normalize_local_recovery_code(code).ok_or(ControlError::Storage)?;
-                        let digest = self.digester.recovery(current.subject.as_bytes(), normalized.as_bytes())?.to_sql_hex();
-                        let changed = sqlx_core::query::query("INSERT INTO public.local_mfa_recovery_codes(subject,code_hash,created_at) VALUES($1,$2,$3)")
-                            .bind(&current.subject).bind(digest).bind(now).execute(&mut *tx).await.map_err(storage_error)?.rows_affected();
-                        if changed != 1 { return Err(ControlError::Storage.into()); }
+                        digests.push(self.digester.recovery(current.subject.as_bytes(), normalized.as_bytes())?.to_sql_hex());
                     }
+                    let changed = sqlx_core::query::query("INSERT INTO public.local_mfa_recovery_codes(subject,code_hash,created_at) SELECT $1,code,$3 FROM UNNEST($2::text[]) AS codes(code)")
+                        .bind(&current.subject).bind(&digests).bind(now).execute(&mut *tx).await.map_err(storage_error)?.rows_affected();
+                    if changed != digests.len() as u64 { return Err(ControlError::Storage.into()); }
                     invalidate_local_user(&mut tx, &current.subject, matches!(context.purpose(), LocalAuthPurpose::DeviceApprove), now, end).await?;
                     current.revision = revision;
                     recovery_codes = Some(codes);

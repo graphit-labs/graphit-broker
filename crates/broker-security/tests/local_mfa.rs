@@ -39,12 +39,16 @@ fn encrypted_enrollment_roundtrip_and_real_sdk_presentation() {
         "SDK secret representation must match"
     );
     assert_eq!(parsed.account_name(), "alice");
-    assert!(presentation.qr_png().starts_with(b"\x89PNG\r\n\x1a\n"));
     let encoded = presentation
         .qr_data_url()
         .strip_prefix("data:image/png;base64,")
         .unwrap();
-    assert_eq!(STANDARD.decode(encoded).unwrap(), presentation.qr_png());
+    assert!(
+        STANDARD
+            .decode(encoded)
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
     let loaded = protector
         .load("subject", prepared.ciphertext(), "Graphit Broker", "alice")
         .unwrap();
@@ -57,7 +61,7 @@ fn encrypted_enrollment_roundtrip_and_real_sdk_presentation() {
         "decrypted URI must match"
     );
     assert!(
-        loaded.qr_png() == presentation.qr_png(),
+        loaded.qr_data_url() == presentation.qr_data_url(),
         "decrypted QR must match"
     );
     let other = protector

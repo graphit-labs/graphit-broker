@@ -492,7 +492,7 @@ impl PostgresAdminCookieSessions<'_, '_> {
             "SELECT CASE WHEN octet_length(u.subject)::bigint<=$2 THEN u.subject END FROM public.local_users u JOIN public.admin_sessions s ON s.subject=u.subject JOIN public.admin_session_principals p ON p.token_hash=s.token_hash WHERE s.token_hash=$1 AND p.issuer='local' FOR SHARE OF u")
             .bind(hash).bind(self.limits.authorization.identity.subject_bytes.get() as i64)
             .fetch_optional(&mut *connection).await.map_err(storage_error)?.flatten();
-        let session = load_admin_session(connection, hash, &self.limits.metadata)
+        let session = load_admin_session(connection, hash, &self.limits.metadata, true)
             .await?
             .ok_or(Error::Unauthorized)?;
         cookie_metadata(&session)?;
@@ -716,7 +716,7 @@ impl PostgresAdminCookieSessions<'_, '_> {
                 .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
                 .await
                 .map_err(storage_error)?;
-            let session = load_admin_session(&mut tx, &hash, &self.limits.metadata).await?;
+            let session = load_admin_session(&mut tx, &hash, &self.limits.metadata, true).await?;
             let disposition = match session {
                 None => AdminCookieLogoutDisposition::Absent,
                 Some(session) => {

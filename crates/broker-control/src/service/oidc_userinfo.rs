@@ -1,4 +1,6 @@
-use super::oidc_access_snapshot::{AccessGrantError, COLUMNS, bearer_error, decode, token_hash};
+use super::oidc_access_snapshot::{
+    AccessGrantError, access_columns, bearer_error, decode, token_hash,
+};
 use super::oidc_authorization::completion::current_principal;
 use super::{ConnectionGuard, PostgresControlStore, bounded_deadline, storage_error};
 use crate::{
@@ -55,7 +57,7 @@ impl<'a> PostgresOidcUserInfo<'a> {
             let mut guard = ConnectionGuard(Some(self.store.pool.acquire().await.map_err(storage_error)?));
             let mut tx = sqlx_core::connection::Connection::begin_with(guard.connection()?, "BEGIN ISOLATION LEVEL READ COMMITTED")
                 .await.map_err(storage_error)?;
-            let row = sqlx_core::query::query(sqlx_core::sql_str::AssertSqlSafe(format!("SELECT {COLUMNS} FROM public.local_tokens WHERE token_hash=$1 AND token_kind='oidc_access'"))).bind(&hash).bind(cap)
+            let row = sqlx_core::query::query(concat!("SELECT ", access_columns!(), " FROM public.local_tokens WHERE token_hash=$1 AND token_kind='oidc_access'")).bind(&hash).bind(cap)
                 .fetch_optional(&mut *tx).await.map_err(storage_error)?.ok_or(Error::InvalidToken)?;
             let (initial, revoked) = decode(&row, cap)?;
             initial.matches(&proof, revoked, self.authorization)?;
@@ -68,7 +70,7 @@ impl<'a> PostgresOidcUserInfo<'a> {
                 if !observed.current_trust(self.upstream) { return Err(Error::InvalidToken); }
                 observed
             };
-            let row = sqlx_core::query::query(sqlx_core::sql_str::AssertSqlSafe(format!("SELECT {COLUMNS} FROM public.local_tokens WHERE token_hash=$1 AND token_kind='oidc_access' FOR UPDATE")))
+            let row = sqlx_core::query::query(concat!("SELECT ", access_columns!(), " FROM public.local_tokens WHERE token_hash=$1 AND token_kind='oidc_access' FOR UPDATE"))
                 .bind(&hash).bind(cap).fetch_optional(&mut *tx).await.map_err(storage_error)?
                 .ok_or(Error::InvalidToken)?;
             let (stored, revoked) = decode(&row, cap)?;

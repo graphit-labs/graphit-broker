@@ -369,7 +369,14 @@ async fn sqlite_local_stages_mfa_and_admission() {
         assert_eq!(p.stage(), Stage::Enrollment);
         assert_eq!(p.challenge().len(), 43);
         let enrollment = p.enrollment().unwrap();
-        let png = enrollment.qr_png();
+        let png = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            enrollment
+                .qr_data_url()
+                .strip_prefix("data:image/png;base64,")
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         assert!(u32::from_be_bytes(png[16..20].try_into().unwrap()) > 0);
         let sdk = totp_rs::Totp::from_url(enrollment.otpauth_uri()).unwrap();

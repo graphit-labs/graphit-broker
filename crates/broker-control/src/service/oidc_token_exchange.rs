@@ -36,12 +36,17 @@ pub(crate) mod codec;
 use super::oidc_authorization::completion::current_principal;
 use super::oidc_tokens::{TokenData, insert};
 
-const REQUEST: &str = r#"SELECT request_hash,code_hash,created_at,expires_at,
+macro_rules! request_select {
+    () => {
+        r#"SELECT request_hash,code_hash,created_at,expires_at,
  OCTET_LENGTH(identity_subject)::bigint AS identity_bytes,
  CASE WHEN OCTET_LENGTH(identity_subject)<=$2 THEN identity_subject END AS identity_subject,
  OCTET_LENGTH(request_json)::bigint AS request_bytes,
  CASE WHEN OCTET_LENGTH(request_json)<=$2 THEN request_json END AS request_json
- FROM public.oidc_auth_requests WHERE code_hash=$1"#;
+ FROM public.oidc_auth_requests WHERE code_hash=$1"#
+    };
+}
+const REQUEST: &str = request_select!();
 /// Borrowed native SQL producer. No externally constructible grant or callback authority.
 pub struct PostgresOidcTokenExchange<'a> {
     store: &'a PostgresControlStore,
@@ -180,7 +185,7 @@ impl<'a> PostgresOidcTokenExchange<'a> {
             };
             let authorization = self.store.oidc_authorization_service(self.digester, self.authorization);
             let client = authorization.client(&mut tx, &client_id, deadline).await?;
-            let locked = sqlx_core::query::query(sqlx_core::sql_str::AssertSqlSafe(format!("{REQUEST} FOR UPDATE")))
+            let locked = sqlx_core::query::query(concat!(request_select!(), " FOR UPDATE"))
                 .bind(&hash).bind(cap).fetch_optional(&mut *tx).await.map_err(storage_error)?.ok_or(Error::InvalidGrant)?;
             let current = decode(&locked, cap)?;
             if current != initial { return Err(Error::InvalidGrant); }

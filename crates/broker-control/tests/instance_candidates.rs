@@ -68,7 +68,10 @@ async fn checked_read(
     after: Option<&str>,
 ) -> Result<Option<StoredInstanceInventory>, InstanceReadError> {
     let before = snapshot(c).await;
-    let result = view.read_next(after, deadline()).await;
+    let result = view
+        .read_page(after, std::num::NonZeroUsize::MIN, deadline())
+        .await
+        .map(|page| page.into_iter().next());
     assert_eq!(snapshot(c).await, before);
     result
 }
@@ -388,9 +391,14 @@ async fn postgres_instance_inventory_candidates_contract() {
         .unwrap();
     let start = Instant::now();
     assert_eq!(
-        view.read_next(Some("empty"), start + Duration::from_millis(300))
-            .await
-            .unwrap_err(),
+        view.read_page(
+            Some("empty"),
+            std::num::NonZeroUsize::MIN,
+            start + Duration::from_millis(300)
+        )
+        .await
+        .map(|page| page.into_iter().next())
+        .unwrap_err(),
         InstanceReadError::Control(ControlError::Deadline)
     );
     assert!(start.elapsed() < Duration::from_secs(3));
@@ -409,8 +417,9 @@ async fn postgres_instance_inventory_candidates_contract() {
         running
             .instance_inventory_candidates(n(100_000))
             .unwrap()
-            .read_next(Some("empty"), deadline())
+            .read_page(Some("empty"), std::num::NonZeroUsize::MIN, deadline())
             .await
+            .map(|page| page.into_iter().next())
     });
     let limit = deadline();
     loop {
@@ -434,17 +443,26 @@ async fn postgres_instance_inventory_candidates_contract() {
     );
     assert_eq!(snapshot(&mut c).await, before_failures);
     assert_eq!(
-        view.read_next(None, Instant::now()).await.unwrap_err(),
+        view.read_page(None, std::num::NonZeroUsize::MIN, Instant::now())
+            .await
+            .map(|page| page.into_iter().next())
+            .unwrap_err(),
         InstanceReadError::Control(ControlError::Deadline)
     );
     store.shutdown(deadline()).await.unwrap();
     assert_eq!(
-        view.read_next(None, deadline()).await.unwrap_err(),
+        view.read_page(None, std::num::NonZeroUsize::MIN, deadline())
+            .await
+            .map(|page| page.into_iter().next())
+            .unwrap_err(),
         InstanceReadError::Control(ControlError::Closed)
     );
     // Canonical cursor validation still precedes pool access.
     assert_eq!(
-        view.read_next(Some("x/1"), deadline()).await.unwrap_err(),
+        view.read_page(Some("x/1"), std::num::NonZeroUsize::MIN, deadline())
+            .await
+            .map(|page| page.into_iter().next())
+            .unwrap_err(),
         InstanceReadError::InvalidInstanceId
     );
     let reopened = PostgresControlStore::open(config(&f), support::digester(), deadline())

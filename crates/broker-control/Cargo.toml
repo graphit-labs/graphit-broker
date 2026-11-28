@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+moka = { version = "=0.12.16", default-features = false, features = ["sync"] }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
 graphit-fs = { workspace = true }
 broker-now-wire = { path = "../broker-now-wire", version = "=0.1.0" }

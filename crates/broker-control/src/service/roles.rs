@@ -94,13 +94,13 @@ pub(super) async fn replace_role(
         .execute(&mut *connection)
         .await
         .map_err(|_| ControlError::Storage)?;
-    for &action in permissions {
-        sqlx_core::query::query("INSERT INTO public.role_permissions(role,action) VALUES($1,$2)")
-            .bind(name)
-            .bind(action)
-            .execute(&mut *connection)
-            .await
-            .map_err(|_| ControlError::Storage)?;
-    }
+    sqlx_core::query::query(
+        "INSERT INTO public.role_permissions(role,action) SELECT $1,action FROM UNNEST($2::text[]) AS actions(action)",
+    )
+    .bind(name)
+    .bind(permissions)
+    .execute(&mut *connection)
+    .await
+    .map_err(|_| ControlError::Storage)?;
     Ok(())
 }

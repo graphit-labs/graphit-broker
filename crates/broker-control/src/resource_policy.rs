@@ -327,11 +327,20 @@ pub(crate) fn check_deadline(end: Instant) -> Result<(), ResourcePolicyError> {
         Ok(())
     }
 }
+/// Compiled grant globs. A pattern compiles to the same regex in every grants
+/// revision, so the cache never changes what a request is allowed; grants
+/// themselves are still read on every request.
+static PATTERNS: std::sync::LazyLock<moka::sync::Cache<String, Regex>> =
+    std::sync::LazyLock::new(|| moka::sync::Cache::new(4096));
+
 pub(crate) fn pattern(value: &str, end: Instant) -> Result<Regex, ResourcePolicyError> {
     check_deadline(end)?;
     let value = value.trim();
     if value.is_empty() {
         return Err(ResourcePolicyError::InvalidPolicy);
+    }
+    if let Some(compiled) = PATTERNS.get(value) {
+        return Ok(compiled);
     }
     let glob = GlobBuilder::new(value)
         .case_insensitive(false)
@@ -344,6 +353,7 @@ pub(crate) fn pattern(value: &str, end: Instant) -> Result<Regex, ResourcePolicy
     // The SDK's anchored byte regex preserves identifier bytes on every OS.
     // Candidate is a path API and would normalize Windows backslashes.
     let compiled = Regex::new(glob.regex()).map_err(|_| ResourcePolicyError::InvalidPolicy)?;
+    PATTERNS.insert(value.to_owned(), compiled.clone());
     check_deadline(end)?;
     Ok(compiled)
 }

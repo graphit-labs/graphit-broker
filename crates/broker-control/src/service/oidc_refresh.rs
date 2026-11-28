@@ -30,7 +30,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const SELECT: &str = r#"SELECT token_id,oidc_subject,client_id,audience,resource,
+macro_rules! refresh_token_select {
+    () => {
+        r#"SELECT token_id,oidc_subject,client_id,audience,resource,
  OCTET_LENGTH(subject)::bigint AS subject_bytes,
  CASE WHEN OCTET_LENGTH(subject)<=$2 THEN subject END AS subject,
  local_user_revision,family_id,auth_time,expires_at,created_at,consumed_at,revoked_at,last_used_at,
@@ -38,7 +40,10 @@ const SELECT: &str = r#"SELECT token_id,oidc_subject,client_id,audience,resource
  CASE WHEN OCTET_LENGTH(principal_json)<=$2 THEN principal_json END AS principal_json,
  OCTET_LENGTH(scopes_json)::bigint AS scope_bytes,
  CASE WHEN OCTET_LENGTH(scopes_json)<=$2 THEN scopes_json END AS scopes_json
- FROM public.local_tokens WHERE token_hash=$1 AND token_kind='refresh'"#;
+ FROM public.local_tokens WHERE token_hash=$1 AND token_kind='refresh'"#
+    };
+}
+const SELECT: &str = refresh_token_select!();
 pub struct PostgresOidcRefresh<'a> {
     store: &'a PostgresControlStore,
     authorization: &'a OidcAuthorizationPolicy,
@@ -160,7 +165,7 @@ impl<'a> PostgresOidcRefresh<'a> {
             };
             let service = self.store.oidc_authorization_service(&self.store.digester, self.authorization);
             let client = service.client(&mut tx, client_id, end).await?;
-            let row = sqlx_core::query::query(sqlx_core::sql_str::AssertSqlSafe(format!("{SELECT} FOR UPDATE")))
+            let row = sqlx_core::query::query(concat!(refresh_token_select!(), " FOR UPDATE"))
                 .bind(&hash).bind(cap).fetch_optional(&mut *tx).await.map_err(storage_error)?.ok_or(Error::InvalidGrant)?;
             let (stored, state) = decode(&row, cap)?;
             if stored != initial { return Err(Error::InvalidGrant); }

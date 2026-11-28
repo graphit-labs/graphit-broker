@@ -53,7 +53,7 @@ impl fmt::Debug for LocalMfaProtector {
 pub struct LocalMfaEnrollment {
     secret: Zeroizing<String>,
     uri: Zeroizing<String>,
-    png: Zeroizing<Vec<u8>>,
+    /// The QR code as a `data:image/png;base64,` URL.
     data_url: Zeroizing<String>,
 }
 impl fmt::Debug for LocalMfaEnrollment {
@@ -67,9 +67,6 @@ impl LocalMfaEnrollment {
     }
     pub fn otpauth_uri(&self) -> &str {
         &self.uri
-    }
-    pub fn qr_png(&self) -> &[u8] {
-        &self.png
     }
     pub fn qr_data_url(&self) -> &str {
         &self.data_url
@@ -344,7 +341,6 @@ fn presentation(
     Ok(LocalMfaEnrollment {
         secret,
         uri,
-        png,
         data_url,
     })
 }

@@ -18,7 +18,6 @@ database:
   pool:
     max_connections: 2
     min_connections: 0
-    statement_cache_capacity: 0
     connect_timeout: 8s
     acquire_timeout: 5s
     operation_timeout: 8s

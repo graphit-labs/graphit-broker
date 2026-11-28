@@ -23,7 +23,9 @@ impl From<ControlError> for AccessGrantError {
     }
 }
 
-pub(super) const COLUMNS: &str = r#"token_hash,
+macro_rules! access_columns {
+    () => {
+        r#"token_hash,
  local_user_revision,
  expires_at,
  created_at,
@@ -44,7 +46,10 @@ pub(super) const COLUMNS: &str = r#"token_hash,
  OCTET_LENGTH(principal_json)::bigint AS principal_bytes,
  CASE WHEN OCTET_LENGTH(principal_json)<=$2 THEN principal_json END AS principal_json,
  OCTET_LENGTH(scopes_json)::bigint AS scope_bytes,
- CASE WHEN OCTET_LENGTH(scopes_json)<=$2 THEN scopes_json END AS scopes_json"#;
+ CASE WHEN OCTET_LENGTH(scopes_json)<=$2 THEN scopes_json END AS scopes_json"#
+    };
+}
+pub(super) use access_columns;
 pub(crate) fn bearer_error(error: BrokerAccessError) -> AccessGrantError {
     match error {
         BrokerAccessError::Deadline => ControlError::Deadline.into(),

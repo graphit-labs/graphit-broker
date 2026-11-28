@@ -31,12 +31,18 @@ const CLIENT: &str = r#"SELECT client_id,application_type,created_at,
  OCTET_LENGTH(scopes_json)::bigint AS scope_bytes,
  CASE WHEN OCTET_LENGTH(scopes_json)<=$2 THEN scopes_json END AS scope_json
  FROM public.oauth_dynamic_clients WHERE client_id=$1 FOR SHARE"#;
-const REQUEST: &str = r#"SELECT request_hash,code_hash,created_at,expires_at,
+macro_rules! request_select {
+    () => {
+        r#"SELECT request_hash,code_hash,created_at,expires_at,
  OCTET_LENGTH(identity_subject)::bigint AS identity_bytes,
  CASE WHEN OCTET_LENGTH(identity_subject)<=$2 THEN identity_subject END AS identity_subject,
  OCTET_LENGTH(request_json)::bigint AS request_bytes,
  CASE WHEN OCTET_LENGTH(request_json)<=$2 THEN request_json END AS request_json
- FROM public.oidc_auth_requests WHERE request_hash=$1"#;
+ FROM public.oidc_auth_requests WHERE request_hash=$1"#
+    };
+}
+pub(super) use request_select;
+const REQUEST: &str = request_select!();
 
 /// Pending request persistence. Borrowed data owners; no login or grant producer.
 pub struct PostgresOidcAuthorizationService<'a> {

@@ -17,7 +17,7 @@ const SELECT_CANDIDATE: &str = r#"WITH candidate AS MATERIALIZED (
  SELECT instance_id,owner_issuer,owner_subject,created_at,updated_at
  FROM public.broker_instances
  WHERE ($1::text IS NULL OR instance_id COLLATE "C">$1 COLLATE "C")
- ORDER BY instance_id COLLATE "C" ASC LIMIT 1
+ ORDER BY instance_id COLLATE "C" ASC LIMIT $3
 ), inventory AS MATERIALIZED (
  SELECT i.instance_id,json_build_object(
    'instance_id',i.instance_id,'owner_issuer',i.owner_issuer,'owner_subject',i.owner_subject,
@@ -29,7 +29,8 @@ const SELECT_CANDIDATE: &str = r#"WITH candidate AS MATERIALIZED (
  )::text AS payload FROM candidate i
 ) SELECT pg_catalog.octet_length(payload)::bigint AS payload_bytes,
  CASE WHEN pg_catalog.octet_length(payload)::bigint<=$2 THEN instance_id END AS instance_id,
- CASE WHEN pg_catalog.octet_length(payload)::bigint<=$2 THEN payload END AS inventory_json FROM inventory"#;
+ CASE WHEN pg_catalog.octet_length(payload)::bigint<=$2 THEN payload END AS inventory_json FROM inventory
+ ORDER BY instance_id COLLATE "C" ASC"#;
 
 /// One candidate's SQL data, without authentication or authorization.
 /// Calls have independent statement snapshots and convey no HTTP cursor.
@@ -58,13 +59,14 @@ impl PostgresControlStore {
     }
 }
 impl PostgresInstanceInventoryCandidates<'_> {
-    /// Read the least stored ID strictly after the optional canonical ID in byte order.
-    /// The ID need not exist. None is observed SQL EOF after confirmed read-only COMMIT.
-    pub async fn read_next(
+    /// Read up to `limit` stored IDs strictly after the optional canonical ID in byte
+    /// order. The ID need not exist. An empty page is the end of the listing.
+    pub async fn read_page(
         &self,
         after: Option<&str>,
+        limit: NonZeroUsize,
         caller: Instant,
-    ) -> Result<Option<StoredInstanceInventory>, InstanceReadError> {
+    ) -> Result<Vec<StoredInstanceInventory>, InstanceReadError> {
         if after.is_some_and(|id| !canonical_instance_id(id)) {
             return Err(InstanceReadError::InvalidInstanceId);
         }
@@ -79,13 +81,16 @@ impl PostgresInstanceInventoryCandidates<'_> {
                 .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY")
                 .await
                 .map_err(storage_error)?;
-            let row = sqlx_core::query::query(SELECT_CANDIDATE)
+            let rows = sqlx_core::query::query(SELECT_CANDIDATE)
                 .bind(after)
                 .bind(self.json_bytes)
-                .fetch_optional(&mut *tx)
+                .bind(i64::try_from(limit.get()).unwrap_or(i64::MAX))
+                .fetch_all(&mut *tx)
                 .await
                 .map_err(storage_error)?;
-            let snapshot = if let Some(row) = row {
+            let mut page = Vec::with_capacity(rows.len());
+            let mut previous = after;
+            for row in &rows {
                 let bytes: i64 = row
                     .try_get("payload_bytes")
                     .map_err(|_| InstanceReadError::MalformedStored)?;
@@ -98,22 +103,21 @@ impl PostgresInstanceInventoryCandidates<'_> {
                 let id: &str = row
                     .try_get("instance_id")
                     .map_err(|_| InstanceReadError::MalformedStored)?;
-                if !canonical_instance_id(id) || after.is_some_and(|after| id <= after) {
+                if !canonical_instance_id(id) || previous.is_some_and(|before| id <= before) {
                     return Err(InstanceReadError::MalformedStored);
                 }
                 let json: &str = row
                     .try_get("inventory_json")
                     .map_err(|_| InstanceReadError::MalformedStored)?;
-                Some(decode_inventory(id, json)?)
-            } else {
-                None
-            };
+                page.push(decode_inventory(id, json)?);
+                previous = Some(id);
+            }
             commit_started.store(true, Ordering::Relaxed);
             tx.commit()
                 .await
                 .map_err(|_| InstanceReadError::Control(crate::ControlError::OutcomeUncertain))?;
             guard.confirmed();
-            Ok(snapshot)
+            Ok(page)
         })
         .await
         .map_err(|_| InstanceReadError::Control(timeout_error(&commit_started)))?

@@ -82,7 +82,7 @@ impl PostgresOidcAuthorizationService<'_> {
             }
             let principal = current_principal(&mut tx, &login.subject, &login.username, login.revision, self.policy.limits.json_bytes, deadline).await?;
             let client = self.client(&mut tx, &fields.client_id, deadline).await?;
-            let row = sqlx_core::query::query(sqlx_core::sql_str::AssertSqlSafe(format!("{REQUEST} FOR UPDATE")))
+            let row = sqlx_core::query::query(concat!(super::request_select!(), " FOR UPDATE"))
                 .bind(&hash).bind(self.policy.limits.json_bytes).fetch_optional(&mut *tx)
                 .await.map_err(storage_error)?.ok_or(Error::InvalidRequest)?;
             let current = decode_request(&row, self.policy.limits.json_bytes)?;

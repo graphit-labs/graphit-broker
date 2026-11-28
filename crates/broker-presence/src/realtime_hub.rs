@@ -271,8 +271,10 @@ impl RealtimeHub {
         });
         let mut d = self.state.lock()?;
         State::running(&d)?;
-        State::prune(&mut d, SystemTime::now(), Instant::now());
+        // The maintenance task prunes expired slots; reads skip any not yet pruned.
+        let now = (SystemTime::now(), Instant::now());
         if let Some(old) = d.slots.get(&channel)
+            && old.window.active(now.0, now.1)
             && (old.issuer != proof.registered_owner().issuer()
                 || old.subject != proof.registered_owner().subject())
         {
@@ -311,7 +313,6 @@ impl RealtimeHub {
         proof.check()?;
         let mut d = self.state.lock()?;
         State::running(&d)?;
-        State::prune(&mut d, SystemTime::now(), Instant::now());
         let sender = d
             .groups
             .entry(proof.project_id().into())
@@ -328,13 +329,17 @@ impl RealtimeHub {
         proof: &AuthorizedNowProjectSubscriber<'_>,
     ) -> Result<Vec<RealtimeHubCandidate>, RealtimeHubError> {
         proof.check()?;
-        let mut d = self.state.lock()?;
+        let d = self.state.lock()?;
         State::running(&d)?;
-        State::prune(&mut d, SystemTime::now(), Instant::now());
+        // The maintenance task prunes expired slots; reads skip any not yet pruned.
+        let now = (SystemTime::now(), Instant::now());
         let channels = d
             .slots
-            .keys()
-            .filter(|channel| channel.project_id() == proof.project_id())
+            .iter()
+            .filter(|(channel, slot)| {
+                channel.project_id() == proof.project_id() && slot.window.active(now.0, now.1)
+            })
+            .map(|(channel, _)| channel)
             .cloned()
             .map(|channel| RealtimeHubCandidate { channel })
             .collect();
@@ -353,12 +358,17 @@ impl RealtimeHub {
                 return Err(RealtimeHubError::InvalidContext);
             }
         }
-        let mut d = self.state.lock()?;
+        let d = self.state.lock()?;
         State::running(&d)?;
-        State::prune(&mut d, SystemTime::now(), Instant::now());
+        // The maintenance task prunes expired slots; reads skip any not yet pruned.
+        let now = (SystemTime::now(), Instant::now());
         let mut instances = Vec::new();
         for (index, proof) in channels.iter().enumerate() {
-            if let Some(slot) = d.slots.get(proof.channel()) {
+            if let Some(slot) = d
+                .slots
+                .get(proof.channel())
+                .filter(|slot| slot.window.active(now.0, now.1))
+            {
                 if slot.issuer != proof.registered_owner().issuer()
                     || slot.subject != proof.registered_owner().subject()
                 {

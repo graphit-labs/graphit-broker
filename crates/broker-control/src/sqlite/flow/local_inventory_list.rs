@@ -97,30 +97,41 @@ impl SqliteLocalInstanceInventoryLister<'_> {
                 }
             }
         } else {
+            // Read pages one larger than the response so a full page also tells
+            // whether another item follows.
+            let page_size = query.limit.saturating_add(1);
             let mut cursor = query.after.clone();
-            loop {
+            'pages: loop {
                 check_deadline(end)?;
-                let snapshot = self.candidates.read_next(cursor.as_deref(), end).await?;
+                let page = self
+                    .candidates
+                    .read_page(cursor.as_deref(), page_size, end)
+                    .await?;
                 principal
                     .finish(now_micros().map_err(PresenceAuthorizationError::from)?)
                     .map_err(PresenceAuthorizationError::from)?;
                 check_deadline(end)?;
-                let Some(snapshot) = snapshot else {
+                let Some(last) = page.last() else {
                     break;
                 };
-                cursor = Some(snapshot.inventory().instance_id().to_owned());
-                if let Some(item) = project(
-                    &snapshot,
-                    principal.current_local_user(),
-                    &policy,
-                    query,
-                    end,
-                )? {
-                    if items.len() == query.limit.get() {
-                        more = true;
-                        break;
+                cursor = Some(last.inventory().instance_id().to_owned());
+                for snapshot in &page {
+                    if let Some(item) = project(
+                        snapshot,
+                        principal.current_local_user(),
+                        &policy,
+                        query,
+                        end,
+                    )? {
+                        if items.len() == query.limit.get() {
+                            more = true;
+                            break 'pages;
+                        }
+                        items.push(item);
                     }
-                    items.push(item);
+                }
+                if page.len() < page_size.get() {
+                    break;
                 }
             }
         }

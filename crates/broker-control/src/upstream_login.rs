@@ -388,7 +388,7 @@ impl UpstreamBearerVerifier {
         let mut cache = tokio::time::timeout_at(end.into(), p.cache.lock())
             .await
             .map_err(|_| ControlError::Deadline)?;
-        if kid.is_some_and(|kid| cache.keys.find(kid).is_none()) {
+        if kid.is_some_and(|kid| !cache.has(kid)) {
             self.refresh(p, &mut cache, end, false).await?;
         }
         let metadata = cache.metadata.clone().ok_or(ControlError::Unavailable)?;
@@ -696,33 +696,23 @@ impl UpstreamBearerVerifier {
         let mut cache = tokio::time::timeout_at(end.into(), p.cache.lock())
             .await
             .map_err(|_| ControlError::Deadline)?;
-        if kid.is_some_and(|kid| cache.keys.find(kid).is_none()) {
+        if kid.is_some_and(|kid| !cache.has(kid)) {
             self.refresh(p, &mut cache, end, false).await?;
         }
+        let keys = Arc::clone(&cache.keys);
+        drop(cache);
         // This JWT is accepted only inside this producer's real token exchange, never as a resource credential.
-        let mut validation = Validation::new(algorithm);
-        validation.leeway = 0;
-        validation.validate_nbf = true;
-        validation.validate_aud = false;
-        validation.set_required_spec_claims(&["iss", "sub", "exp"]);
-        validation.set_issuer(&[p.config.issuer.as_str()]);
+        let validation = p
+            .login_validation
+            .get(&algorithm)
+            .ok_or(UpstreamLoginFailure::InvalidIdentity)?;
         // A missing kid does not discard a valid signature: try the bounded, filtered
         // configured key set. This is private to the genuine code-exchange producer.
-        let value = cache
-            .keys
-            .keys
+        let value = keys
             .iter()
-            .filter(|key| {
-                kid.is_none_or(|kid| key.common.key_id.as_deref() == Some(kid))
-                    && key
-                        .common
-                        .key_algorithm
-                        .as_ref()
-                        .is_none_or(|a| a.to_string() == format!("{algorithm:?}"))
-            })
+            .filter(|key| key.accepts(kid, algorithm))
             .find_map(|key| {
-                let decoding_key = DecodingKey::from_jwk(key).ok()?;
-                decode::<UniqueRoot<Value>>(raw, &decoding_key, &validation)
+                decode::<UniqueRoot<Value>>(raw, &key.key, validation)
                     .ok()
                     .map(|token| token.claims.0)
             })

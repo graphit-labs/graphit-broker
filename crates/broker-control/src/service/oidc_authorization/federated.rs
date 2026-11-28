@@ -52,7 +52,7 @@ impl PostgresOidcAuthorizationService<'_> {
             let mut fields = parse_pending(initial.json.as_deref().ok_or(Error::MalformedStored)?)?;
             // No fabricated LOCAL row: the authenticated issuer is the federated authority.
             let client = self.client(&mut tx, &fields.client_id, deadline).await?;
-            let row = sqlx_core::query::query(sqlx_core::sql_str::AssertSqlSafe(format!("{REQUEST} FOR UPDATE")))
+            let row = sqlx_core::query::query(concat!(super::request_select!(), " FOR UPDATE"))
                 .bind(&hash).bind(self.policy.limits.json_bytes).fetch_optional(&mut *tx)
                 .await.map_err(storage_error)?.ok_or(Error::InvalidRequest)?;
             let current = decode_request(&row, self.policy.limits.json_bytes)?;

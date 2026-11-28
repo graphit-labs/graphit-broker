@@ -394,6 +394,8 @@ async fn f3_corruption_expiry(f: &Fixture) {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
+    // Reads take no row lock; only the delete of an expired session waits for one.
+    tokio::time::sleep(Duration::from_millis(350)).await;
     let s = store.clone();
     let waiting = tokio::spawn(async move {
         s.admin_sessions(limits())
@@ -404,10 +406,9 @@ async fn f3_corruption_expiry(f: &Fixture) {
     let mut monitor = f.connection().await;
     wait_query(
         &mut monitor,
-        "SELECT CASE WHEN pg_catalog.octet_length(s.subject)",
+        "DELETE FROM public.admin_sessions WHERE token_hash",
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(350)).await;
     tx.commit().await.unwrap();
     assert!(matches!(
         waiting.await.unwrap(),
@@ -459,21 +460,11 @@ async fn f4_races_atomic_visibility(f: &Fixture) {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let s = store.clone();
-    let read = tokio::spawn(async move {
-        s.admin_sessions(limits())
-            .unwrap()
-            .session("race", deadline())
-            .await
-    });
-    wait_query(
-        &mut monitor,
-        "SELECT CASE WHEN pg_catalog.octet_length(s.subject)",
-    )
-    .await;
+    // A read takes no row lock: it sees the last committed session state.
+    assert!(view.session("race", deadline()).await.is_ok());
     tx.commit().await.unwrap();
     assert!(matches!(
-        read.await.unwrap(),
+        view.session("race", deadline()).await,
         Err(ControlError::SessionUnavailable)
     ));
     assert_eq!(counts(&mut c).await, (0, 0, 0));

@@ -1,5 +1,5 @@
 use super::oidc_access_snapshot::{
-    AccessGrant, AccessGrantError, COLUMNS, bearer_error, decode, token_hash,
+    AccessGrant, AccessGrantError, access_columns, bearer_error, decode, token_hash,
 };
 use super::{ConnectionGuard, PostgresControlStore, bounded_deadline, storage_error};
 use crate::{
@@ -78,9 +78,9 @@ impl PostgresOidcIntrospection<'_> {
             let mut tx = sqlx_core::connection::Connection::begin_with(guard.connection()?,
                 "BEGIN ISOLATION LEVEL READ COMMITTED").await.map_err(storage_error)?;
             // One statement snapshot authorizes the pair; it takes no row locks.
-            let rows = sqlx_core::query::query(sqlx_core::sql_str::AssertSqlSafe(format!(
-                "SELECT {COLUMNS} FROM public.local_tokens WHERE token_kind='oidc_access' AND token_hash IN ($1,$3)"
-            ))).bind(&authority_hash).bind(cap).bind(target_hash)
+            let rows = sqlx_core::query::query(concat!(
+                "SELECT ", access_columns!(), " FROM public.local_tokens WHERE token_kind='oidc_access' AND token_hash IN ($1,$3)"
+            )).bind(&authority_hash).bind(cap).bind(target_hash)
                 .fetch_all(&mut *tx).await.map_err(storage_error)?;
             let authority_row = rows.iter().find(|row| row.try_get::<&str, _>("token_hash")
                 .is_ok_and(|hash| hash == authority_hash)).ok_or(Error::InvalidAuthority)?;
@@ -96,9 +96,9 @@ impl PostgresOidcIntrospection<'_> {
             if let (Some((proof, hash)), Some((initial, revoked))) = (target.as_ref(), candidate)
                 && self.target_admitted(&initial, revoked, proof)? {
                     // At most one row lock: never authority/user/family after this.
-                    let row = sqlx_core::query::query(sqlx_core::sql_str::AssertSqlSafe(format!(
-                        "SELECT {COLUMNS} FROM public.local_tokens WHERE token_kind='oidc_access' AND token_hash=$1 FOR UPDATE"
-                    ))).bind(hash).bind(cap).fetch_optional(&mut *tx).await.map_err(storage_error)?;
+                    let row = sqlx_core::query::query(concat!(
+                        "SELECT ", access_columns!(), " FROM public.local_tokens WHERE token_kind='oidc_access' AND token_hash=$1 FOR UPDATE"
+                    )).bind(hash).bind(cap).fetch_optional(&mut *tx).await.map_err(storage_error)?;
                     authority.check().map_err(bearer_error)?;
                     let current = row.as_ref().map(|row| decode(row, cap)).transpose()?;
                     if let Some((stored, revoked)) = current

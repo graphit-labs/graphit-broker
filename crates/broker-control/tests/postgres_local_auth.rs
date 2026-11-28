@@ -246,7 +246,7 @@ async fn current_stages_and_private_authority(
         "enrollment secret should survive native encryption"
     );
     assert!(
-        stored.enrollment().unwrap().qr_png() == presentation.qr_png(),
+        stored.enrollment().unwrap().qr_data_url() == presentation.qr_data_url(),
         "SDK QR should match reconstituted enrollment"
     );
     assert_eq!(format!("{stored:?}"), "PendingLocalAuth([REDACTED])");
@@ -1064,8 +1064,8 @@ async fn password_change_stages_and_invalidation(f: &mut PasswordChangeFixture) 
                     assert!(
                         next.enrollment()
                             .unwrap()
-                            .qr_png()
-                            .starts_with(b"\x89PNG\r\n\x1a\n")
+                            .qr_data_url()
+                            .starts_with("data:image/png;base64,iVBORw0KGgo")
                     );
                 }
                 assert_eq!(

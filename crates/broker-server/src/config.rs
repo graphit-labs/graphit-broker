@@ -789,6 +789,7 @@ enum Database {
 struct Pool {
     max_connections: NonZeroU32,
     min_connections: u32,
+    #[serde(default = "statement_cache_capacity")]
     statement_cache_capacity: usize,
     connect_timeout: Budget,
     acquire_timeout: Budget,
@@ -823,6 +824,10 @@ struct Auth {
     digest: Digests,
     oidc: Option<Vec<UpstreamOidc>>,
     local: Option<LocalAuthentication>,
+}
+/// Prepared statements kept per Postgres connection.
+fn statement_cache_capacity() -> usize {
+    100
 }
 fn service_credential_max_ttl() -> Budget {
     Budget(Duration::from_secs(365 * 24 * 3600))

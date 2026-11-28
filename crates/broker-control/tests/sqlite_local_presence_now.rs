@@ -274,8 +274,9 @@ async fn sqlite_local_inventory_candidates_are_bounded_and_eof_is_observed() {
     let candidates = f.store.instance_inventory_candidates(n(65536)).unwrap();
     assert_eq!(
         candidates
-            .read_next(None, end())
+            .read_page(None, std::num::NonZeroUsize::MIN, end())
             .await
+            .map(|page| page.into_iter().next())
             .unwrap()
             .unwrap()
             .inventory()
@@ -284,8 +285,9 @@ async fn sqlite_local_inventory_candidates_are_bounded_and_eof_is_observed() {
     );
     assert_eq!(
         candidates
-            .read_next(Some("b"), end())
+            .read_page(Some("b"), std::num::NonZeroUsize::MIN, end())
             .await
+            .map(|page| page.into_iter().next())
             .unwrap()
             .unwrap()
             .inventory()
@@ -294,35 +296,49 @@ async fn sqlite_local_inventory_candidates_are_bounded_and_eof_is_observed() {
     );
     assert!(
         candidates
-            .read_next(Some("z"), end())
+            .read_page(Some("z"), std::num::NonZeroUsize::MIN, end())
             .await
+            .map(|page| page.into_iter().next())
             .unwrap()
             .is_none()
     );
     assert!(matches!(
-        candidates.read_next(Some(" invalid "), end()).await,
+        candidates
+            .read_page(Some(" invalid "), std::num::NonZeroUsize::MIN, end())
+            .await
+            .map(|page| page.into_iter().next()),
         Err(InstanceReadError::InvalidInstanceId)
     ));
     assert!(matches!(
         f.store
             .instance_inventory_candidates(n(1))
             .unwrap()
-            .read_next(None, end())
-            .await,
+            .read_page(None, std::num::NonZeroUsize::MIN, end())
+            .await
+            .map(|page| page.into_iter().next()),
         Err(InstanceReadError::ReadLimitExceeded)
     ));
     assert_eq!(db.execute("UPDATE broker_instance_project_versions SET position=8 WHERE instance_id='a' AND position=1",[]).unwrap(), 1);
     assert!(matches!(
-        candidates.read_next(None, end()).await,
+        candidates
+            .read_page(None, std::num::NonZeroUsize::MIN, end())
+            .await
+            .map(|page| page.into_iter().next()),
         Err(InstanceReadError::MalformedStored)
     ));
     assert!(matches!(
-        candidates.read_next(None, Instant::now()).await,
+        candidates
+            .read_page(None, std::num::NonZeroUsize::MIN, Instant::now())
+            .await
+            .map(|page| page.into_iter().next()),
         Err(InstanceReadError::Control(ControlError::Deadline))
     ));
     f.store.shutdown(end()).await.unwrap();
     assert!(matches!(
-        candidates.read_next(Some("z"), end()).await,
+        candidates
+            .read_page(Some("z"), std::num::NonZeroUsize::MIN, end())
+            .await
+            .map(|page| page.into_iter().next()),
         Err(InstanceReadError::Control(ControlError::Closed))
     ));
 }
@@ -425,8 +441,9 @@ async fn sqlite_local_candidates_read_without_a_write_lock() {
         f.store
             .instance_inventory_candidates(n(65536))
             .unwrap()
-            .read_next(None, end())
+            .read_page(None, std::num::NonZeroUsize::MIN, end())
             .await
+            .map(|page| page.into_iter().next())
             .unwrap()
             .is_none()
     );

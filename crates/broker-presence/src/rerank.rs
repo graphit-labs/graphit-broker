@@ -1,5 +1,4 @@
 //! Rerank HTTP over current SQL capability admission and the existing inference owner.
-mod cache;
 mod request;
 
 use crate::{RerankBackend, RerankBackendError, RerankResult};
@@ -23,7 +22,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{self, Write},
     num::NonZeroUsize,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -65,7 +64,8 @@ struct RerankState {
     config: RerankHttpConfig,
     backend: Arc<RerankBackend>,
     revision_header: HeaderValue,
-    cache: Mutex<cache::Cache>,
+    /// Ranked results per request key, bounded by TTL and entry count.
+    cache: moka::sync::Cache<[u8; 32], Arc<Vec<RerankResult>>>,
 }
 pub fn postgres_rerank_router(
     store: Arc<PostgresControlStore>,
@@ -144,6 +144,11 @@ fn router(
                 .map_err(|_| RerankConfigurationError)?;
         }
     }
+    let cache = moka::sync::Cache::builder()
+        .max_capacity(config.cache_entries as u64)
+        // Moka rejects TTLs over 1,000 years; a year is already effectively unbounded.
+        .time_to_live(config.cache_ttl.min(Duration::from_secs(365 * 24 * 3600)))
+        .build();
     let state = RerankState {
         store,
         verifier,
@@ -151,7 +156,7 @@ fn router(
         config,
         backend,
         revision_header,
-        cache: Mutex::new(cache::Cache::new()),
+        cache,
     };
     Ok(Router::new()
         .route("/v1/rerank", post(handle))
@@ -289,11 +294,7 @@ async fn serve(
         .map_err(|_| WireError::TooLarge)?;
     let input = request::decode(&bytes, &state.config, &mut proof, cancel)?;
     let key = cache_key(state, &input, &mut proof, cancel)?;
-    let hit = state
-        .cache
-        .lock()
-        .map_err(|_| WireError::Upstream)?
-        .get(&key, Instant::now());
+    let hit = state.cache.get(&key);
     check_owner(&state.backend, &mut proof, cancel)?;
     let (results, was_hit) = match hit {
         Some(results) => (results, true),
@@ -343,16 +344,7 @@ async fn serve(
     }
     let bytes = encode(state, &results, &mut proof, &mut fresh, cancel)?;
     if !was_hit && !state.config.cache_ttl.is_zero() && state.config.cache_entries > 0 {
-        let mut cache = state.cache.lock().map_err(|_| WireError::Upstream)?;
-        check_current(state, &mut proof, &mut fresh, cancel)?;
-        cache.put(
-            key,
-            results,
-            Instant::now(),
-            state.config.cache_ttl,
-            state.config.cache_entries,
-            &mut || check_current(state, &mut proof, &mut fresh, cancel),
-        )?;
+        state.cache.insert(key, results);
     }
     check_current(state, &mut proof, &mut fresh, cancel)?;
     let mut response = Response::new(Body::from(bytes));
