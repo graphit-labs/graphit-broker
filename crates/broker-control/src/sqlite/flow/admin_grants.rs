@@ -3,7 +3,7 @@ use super::admin_cookie_session::{CookieObserver, ObservedAdminCookie, cookie_ha
 use super::{
     SqliteControlStore,
     admin_local_observer::{self, LocalActor},
-    admin_upstream_session, resource_grants,
+    admin_upstream_session,
 };
 use crate::{
     AdminBrokerSessionError as AuthError, AdminGrantError as Error, AdminGrantInput,
@@ -118,7 +118,6 @@ fn mutate(
     work: &Work,
     request: AdminGrantRequest<'_>,
     expected: Option<u64>,
-    limits: AdminReadLimits,
     routes: &AdminGrantRoutes,
     end: Instant,
 ) -> Result<(), Error> {
@@ -229,9 +228,7 @@ fn mutate(
     {
         return Err(Error::RevisionConflict);
     }
-    let cap =
-        i64::try_from(limits.grants_json_bytes.get()).map_err(|_| ControlError::Configuration)?;
-    let snapshot = resource_grants::observe_snapshot(tx, work, cap)?;
+    let snapshot = crate::resource_grants::read_sqlite(tx)?;
     validate_snapshot(&snapshot, routes, end)?;
     work.check().map_err(ControlError::from)?;
     Ok(())
@@ -255,11 +252,20 @@ impl SqliteAdminGrants<'_> {
         factor_expiry: Instant,
         end: Instant,
     ) -> Result<AdminGrantResult, Error> {
-        let snapshot = self
-            .store
-            .resource_grants(self.limits.grants_json_bytes)?
-            .read(end.min(factor_expiry))
-            .await;
+        let snapshot =
+            crate::resource_grants::read_db(self.store.db(), end.min(factor_expiry)).await;
+        // A read cut short by the admin factor's expiry reports that expiry.
+        if matches!(
+            &snapshot,
+            Err(crate::ResourceGrantReadError::Control(
+                ControlError::Deadline
+            ))
+        ) && Instant::now() >= factor_expiry
+        {
+            return Err(
+                crate::AdminBrokerSessionError::from(crate::BrokerAccessError::Expired).into(),
+            );
+        }
         if matches!(
             &snapshot,
             Err(crate::ResourceGrantReadError::Control(
@@ -333,7 +339,6 @@ impl SqliteAdminGrants<'_> {
                         work,
                         request.borrow(),
                         expected,
-                        limits,
                         &routes,
                         end.min(expiry.1),
                     );
@@ -400,7 +405,6 @@ impl SqliteAdminGrants<'_> {
                         work,
                         request.borrow(),
                         expected,
-                        limits,
                         &routes,
                         end.min(expiry.1),
                     );
@@ -482,7 +486,6 @@ impl SqliteAdminGrants<'_> {
                         work,
                         request.borrow(),
                         expected,
-                        limits,
                         &routes,
                         end.min(expiry),
                     );
@@ -600,7 +603,6 @@ impl SqliteAdminGrants<'_> {
                 let supplied = csrf
                     .filter(|value| value.len() == 43)
                     .map(|value| Zeroizing::new(value.to_owned()));
-                let read_limits = self.limits;
                 let routes = self.routes.clone();
                 let observed = self
                     .store
@@ -652,7 +654,6 @@ impl SqliteAdminGrants<'_> {
                                 work,
                                 request.borrow(),
                                 expected_revision,
-                                read_limits,
                                 &routes,
                                 wait,
                             );

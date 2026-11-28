@@ -1,59 +1,30 @@
-//! Actual PROJECT and USER storage admission and configured storage issuance over an explicit HTTP ingress.
-use super::{
-    HttpFailure, authentication_failure, bearer, control_failure, finalize_inventory_routes,
-};
+//! `POST /v1/s3/credentials`: short-lived storage credentials for a granted scope.
+use crate::http::{Authenticated, Ingress, finish as routes, json_body, within};
 use axum::{
-    Json, Router,
+    Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, FromRequest, Request, State},
+    extract::{Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{any, post},
 };
-use broker_control::{
-    AuthenticatedStorageCaller, AuthorizedStorageGrant, BrokerAccessError, BrokerAccessVerifier,
-    PostgresBrokerStorageAuthorizer, PostgresControlStore, PostgresLocalStorageAuthorizer,
-    ResourceGrantReadError, SqliteBrokerStorageAuthorizer, SqliteControlStore,
-    SqliteLocalStorageAuthorizer, StorageAdmissionError, StorageModule, StorageScope,
-};
+use broker_control::{Accept, Control, Error, Module, StorageGrant, StorageScope};
+use broker_now_wire::MapOnly;
 use broker_storage::{IssuedStorageCredentials, StorageCredentialsService, StorageIssueError};
 use serde::{Deserialize, Serialize};
-use std::{
-    fmt,
-    num::NonZeroUsize,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{fmt, num::NonZeroUsize, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
-pub struct BrokerStorageCredentialsHttpConfig {
-    pub required_scopes: Vec<String>,
-    pub grants_json_bytes: NonZeroUsize,
-    pub default_route: String,
-    pub body_bytes: NonZeroUsize,
-    pub request_timeout: Duration,
-    pub enabled: bool,
-}
-pub struct LocalStorageCredentialsHttpConfig {
+/// Broker JWTs and local bearers of `audience`, each carrying `required_scopes`.
+pub struct StorageCredentialsHttpConfig {
     pub required_scopes: Vec<String>,
     pub audience: String,
-    pub identity_json_bytes: NonZeroUsize,
-    pub grants_json_bytes: NonZeroUsize,
     pub default_route: String,
     pub body_bytes: NonZeroUsize,
     pub request_timeout: Duration,
     pub enabled: bool,
 }
-impl fmt::Debug for BrokerStorageCredentialsHttpConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("BrokerStorageCredentialsHttpConfig([REDACTED])")
-    }
-}
-impl fmt::Debug for LocalStorageCredentialsHttpConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("LocalStorageCredentialsHttpConfig([REDACTED])")
-    }
-}
+broker_security::redacted!(StorageCredentialsHttpConfig);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StorageCredentialsHttpConfigError;
 impl fmt::Display for StorageCredentialsHttpConfigError {
@@ -63,226 +34,81 @@ impl fmt::Display for StorageCredentialsHttpConfigError {
 }
 impl std::error::Error for StorageCredentialsHttpConfigError {}
 
-#[derive(Clone)]
-enum StorageBackend {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
-enum BrokerFactory<'a> {
-    Postgres(PostgresBrokerStorageAuthorizer<'a>),
-    Sqlite(SqliteBrokerStorageAuthorizer<'a>),
-}
-enum LocalFactory<'a> {
-    Postgres(PostgresLocalStorageAuthorizer<'a>),
-    Sqlite(SqliteLocalStorageAuthorizer<'a>),
-}
-impl StorageBackend {
-    fn broker_storage_authorizer<'a>(
-        &'a self,
-        verifier: &'a BrokerAccessVerifier,
-        cap: NonZeroUsize,
-        route: &str,
-    ) -> Result<BrokerFactory<'a>, StorageAdmissionError> {
-        match self {
-            Self::Postgres(store) => store
-                .broker_storage_authorizer(verifier, cap, route)
-                .map(BrokerFactory::Postgres),
-            Self::Sqlite(store) => store
-                .broker_storage_authorizer(verifier, cap, route)
-                .map(BrokerFactory::Sqlite),
-        }
-    }
-    fn local_storage_authorizer<'a>(
-        &'a self,
-        audience: &'a str,
-        identity_cap: NonZeroUsize,
-        grants_cap: NonZeroUsize,
-        route: &str,
-    ) -> Result<LocalFactory<'a>, StorageAdmissionError> {
-        match self {
-            Self::Postgres(store) => store
-                .local_storage_authorizer(audience, identity_cap, grants_cap, route)
-                .map(LocalFactory::Postgres),
-            Self::Sqlite(store) => store
-                .local_storage_authorizer(audience, identity_cap, grants_cap, route)
-                .map(LocalFactory::Sqlite),
-        }
-    }
-}
-impl BrokerFactory<'_> {
-    fn authenticate<'s>(
-        &'s self,
-        raw: &str,
-        scopes: &[String],
-        original: Instant,
-    ) -> Result<AuthenticatedStorageCaller<'s>, StorageAdmissionError> {
-        match self {
-            Self::Postgres(factory) => factory.authenticate(raw, scopes, original),
-            Self::Sqlite(factory) => factory.authenticate(raw, scopes, original),
-        }
-    }
-    async fn authorize_authenticated<'s>(
-        &'s self,
-        caller: AuthenticatedStorageCaller<'s>,
-        scope: &StorageScope,
-    ) -> Result<AuthorizedStorageGrant<'s>, StorageAdmissionError> {
-        match self {
-            Self::Postgres(factory) => factory.authorize_authenticated(caller, scope).await,
-            Self::Sqlite(factory) => factory.authorize_authenticated(caller, scope).await,
-        }
-    }
-}
-impl LocalFactory<'_> {
-    async fn authenticate<'s>(
-        &'s self,
-        raw: &str,
-        scopes: &[String],
-        original: Instant,
-    ) -> Result<AuthenticatedStorageCaller<'s>, StorageAdmissionError> {
-        match self {
-            Self::Postgres(factory) => factory.authenticate(raw, scopes, original).await,
-            Self::Sqlite(factory) => factory.authenticate(raw, scopes, original).await,
-        }
-    }
-    async fn authorize_authenticated<'s>(
-        &'s self,
-        caller: AuthenticatedStorageCaller<'s>,
-        scope: &StorageScope,
-    ) -> Result<AuthorizedStorageGrant<'s>, StorageAdmissionError> {
-        match self {
-            Self::Postgres(factory) => factory.authorize_authenticated(caller, scope).await,
-            Self::Sqlite(factory) => factory.authorize_authenticated(caller, scope).await,
-        }
-    }
-}
-
-struct BrokerState {
-    store: StorageBackend,
-    verifier: Arc<BrokerAccessVerifier>,
+struct CredentialsState {
+    control: Arc<Control>,
+    accept: Accept,
     issuer: Arc<StorageCredentialsService>,
-    config: BrokerStorageCredentialsHttpConfig,
+    config: StorageCredentialsHttpConfig,
 }
-struct LocalState {
-    store: StorageBackend,
-    issuer: Arc<StorageCredentialsService>,
-    config: LocalStorageCredentialsHttpConfig,
-}
-fn valid_config(scopes: &[String], timeout: Duration) -> bool {
-    crate::http::valid_timeout(timeout) && !scopes.iter().any(|s| s.trim().is_empty())
+impl Ingress for CredentialsState {
+    fn control(&self) -> &Control {
+        &self.control
+    }
+    fn accept(&self) -> &Accept {
+        &self.accept
+    }
 }
 fn finish(router: Router) -> Router {
-    finalize_inventory_routes(router).layer(crate::http::no_store_layer())
+    routes(router).layer(crate::http::no_store_layer())
 }
-fn disabled_router() -> Router {
-    finish(Router::new().route(
-        "/v1/s3/credentials",
-        any(|| async { HttpFailure::new(StatusCode::NOT_FOUND, "capability_disabled") }),
-    ))
-}
-struct ComposedState {
-    broker: BrokerState,
-    local: LocalState,
-}
-
-/// Select the credential envelope once, without retrying another authority.
-/// Both factories use the same request Original and configured storage service.
 pub fn storage_credentials_router(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
+    control: Arc<Control>,
     issuer: Option<Arc<StorageCredentialsService>>,
-    broker: BrokerStorageCredentialsHttpConfig,
-    local: LocalStorageCredentialsHttpConfig,
+    config: StorageCredentialsHttpConfig,
 ) -> Result<Router, StorageCredentialsHttpConfigError> {
-    composed_router(
-        StorageBackend::Postgres(store),
-        verifier,
-        issuer,
-        broker,
-        local,
-    )
-}
-/// SQLite ingress over the actual configured store, factory and mature issuer.
-pub fn sqlite_storage_credentials_router(
-    store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    issuer: Option<Arc<StorageCredentialsService>>,
-    broker: BrokerStorageCredentialsHttpConfig,
-    local: LocalStorageCredentialsHttpConfig,
-) -> Result<Router, StorageCredentialsHttpConfigError> {
-    composed_router(
-        StorageBackend::Sqlite(store),
-        verifier,
-        issuer,
-        broker,
-        local,
-    )
-}
-fn composed_router(
-    store: StorageBackend,
-    verifier: Arc<BrokerAccessVerifier>,
-    issuer: Option<Arc<StorageCredentialsService>>,
-    broker: BrokerStorageCredentialsHttpConfig,
-    local: LocalStorageCredentialsHttpConfig,
-) -> Result<Router, StorageCredentialsHttpConfigError> {
-    if !valid_config(&broker.required_scopes, broker.request_timeout)
-        || !valid_config(&local.required_scopes, local.request_timeout)
-        || broker.enabled != local.enabled
-        || broker.required_scopes != local.required_scopes
-        || broker.grants_json_bytes != local.grants_json_bytes
-        || broker.default_route != local.default_route
-        || broker.body_bytes != local.body_bytes
-        || broker.request_timeout != local.request_timeout
+    if !crate::http::valid_timeout(config.request_timeout)
+        || config.required_scopes.iter().any(|s| s.trim().is_empty())
     {
         return Err(StorageCredentialsHttpConfigError);
     }
-    if !broker.enabled {
-        return Ok(disabled_router());
+    if !config.enabled {
+        return Ok(finish(Router::new().route(
+            "/v1/s3/credentials",
+            any(|| async { Error::not_found("capability_disabled", "storage is disabled") }),
+        )));
     }
-    let issuer = issuer.ok_or(StorageCredentialsHttpConfigError)?;
-    store
-        .broker_storage_authorizer(&verifier, broker.grants_json_bytes, &broker.default_route)
-        .map_err(|_| StorageCredentialsHttpConfigError)?;
-    store
-        .local_storage_authorizer(
-            &local.audience,
-            local.identity_json_bytes,
-            local.grants_json_bytes,
-            &local.default_route,
-        )
-        .map_err(|_| StorageCredentialsHttpConfigError)?;
-    let state = Arc::new(ComposedState {
-        broker: BrokerState {
-            store: store.clone(),
-            verifier,
-            issuer: issuer.clone(),
-            config: broker,
+    if config.default_route.trim().is_empty() || config.audience.trim().is_empty() {
+        return Err(StorageCredentialsHttpConfigError);
+    }
+    let state = CredentialsState {
+        control,
+        accept: Accept {
+            native: true,
+            local: Some(config.audience.clone()),
+            scopes: config.required_scopes.clone(),
         },
-        local: LocalState {
-            store,
-            issuer,
-            config: local,
-        },
-    });
+        issuer: issuer.ok_or(StorageCredentialsHttpConfigError)?,
+        config,
+    };
     Ok(finish(Router::new().route(
         "/v1/s3/credentials",
-        post(composed_issue).with_state(state),
+        post(issue).with_state(Arc::new(state)),
     )))
 }
 
-async fn composed_issue(
-    State(state): State<Arc<ComposedState>>,
-    mut request: Request,
-) -> Result<Response, HttpFailure> {
-    let end = original(state.broker.config.request_timeout)?;
-    let raw = raw_bearer(&mut request)?;
-    if raw.starts_with("gb_at_") || raw.starts_with("gb_sc_") {
-        local_issue_with(&state.local, request, raw, end).await
-    } else {
-        broker_issue_with(&state.broker, request, raw, end).await
-    }
+async fn issue(
+    State(state): State<Arc<CredentialsState>>,
+    Authenticated(principal): Authenticated,
+    request: Request,
+) -> Result<Response, Error> {
+    within(state.config.request_timeout, async {
+        let body =
+            json_body::<MapOnly<CredentialsRequest>>(request, state.config.body_bytes.get()).await;
+        // A bearer that expired while the body arrived no longer authenticates.
+        if std::time::SystemTime::now() >= principal.expires_at() {
+            return Err(Error::unauthorized());
+        }
+        let MapOnly(body) = body?;
+        let scope = body.into_scope()?;
+        let grant = state
+            .control
+            .storage_grant(&principal, &scope, state.config.default_route.trim())
+            .await?;
+        response(&state.issuer, &grant).await
+    })
+    .await
 }
 
-use broker_now_wire::MapOnly;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CredentialsRequest {
@@ -300,23 +126,21 @@ fn present_string<'de, D: serde::Deserializer<'de>>(
     String::deserialize(deserializer).map(Some)
 }
 impl CredentialsRequest {
-    fn into_scope(self) -> Result<StorageScope, HttpFailure> {
-        let invalid = || HttpFailure::new(StatusCode::BAD_REQUEST, "invalid_scope");
+    fn into_scope(self) -> Result<StorageScope, Error> {
+        let invalid = || Error::invalid("invalid_scope", "invalid storage scope");
+        let invalid_json = || Error::invalid("invalid_json", "the request body is not valid");
         match self.scope.as_str() {
             "project" => {
                 if self.installation_id.is_some() {
-                    return Err(HttpFailure::new(StatusCode::BAD_REQUEST, "invalid_json"));
+                    return Err(invalid_json());
                 }
-                let project = self
-                    .project_id
-                    .as_deref()
-                    .ok_or_else(|| HttpFailure::new(StatusCode::BAD_REQUEST, "invalid_json"))?;
+                let project = self.project_id.as_deref().ok_or_else(invalid_json)?;
                 let module = match self.module.as_str() {
-                    "hub" => StorageModule::Hub,
-                    "task" => StorageModule::Task,
-                    "memory" => StorageModule::Memory,
-                    "knowledge" => StorageModule::Knowledge,
-                    "ast" => StorageModule::Ast,
+                    "hub" => Module::Hub,
+                    "task" => Module::Task,
+                    "memory" => Module::Memory,
+                    "knowledge" => Module::Knowledge,
+                    "ast" => Module::Ast,
                     _ => return Err(invalid()),
                 };
                 StorageScope::project(project, module).map_err(|_| invalid())
@@ -330,103 +154,11 @@ impl CredentialsRequest {
                     && self.project_id.is_none()
                     && self.installation_id.is_none() =>
             {
-                Ok(StorageScope::global_hub())
+                Ok(StorageScope::GlobalHub)
             }
             _ => Err(invalid()),
         }
     }
-}
-fn raw_bearer(request: &mut Request) -> Result<Zeroizing<String>, HttpFailure> {
-    for (name, value) in request.headers_mut().iter_mut() {
-        if name == header::AUTHORIZATION {
-            value.set_sensitive(true);
-        }
-    }
-    bearer(request.headers()).map(|value| Zeroizing::new(value.token().to_owned()))
-}
-fn original(timeout: Duration) -> Result<Instant, HttpFailure> {
-    Instant::now().checked_add(timeout).ok_or_else(|| {
-        HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "configuration_unavailable")
-    })
-}
-async fn input(
-    mut request: Request,
-    caller: &AuthenticatedStorageCaller<'_>,
-    body_bytes: NonZeroUsize,
-    end: Instant,
-) -> Result<StorageScope, HttpFailure> {
-    caller.check().map_err(admission_failure)?;
-    DefaultBodyLimit::max(body_bytes.get()).apply(&mut request);
-    let result = tokio::time::timeout_at(
-        end.into(),
-        Json::<MapOnly<CredentialsRequest>>::from_request(request, &()),
-    )
-    .await;
-    caller.check().map_err(admission_failure)?;
-    let Json(MapOnly(body)) = result
-        .map_err(|_| HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"))?
-        .map_err(|e| {
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                HttpFailure::new(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large")
-            } else {
-                HttpFailure::new(StatusCode::BAD_REQUEST, "invalid_json")
-            }
-        })?;
-    let scope = body.into_scope();
-    caller.check().map_err(admission_failure)?;
-    scope
-}
-async fn broker_issue_with(
-    state: &BrokerState,
-    request: Request,
-    raw: Zeroizing<String>,
-    end: Instant,
-) -> Result<Response, HttpFailure> {
-    let factory = state
-        .store
-        .broker_storage_authorizer(
-            &state.verifier,
-            state.config.grants_json_bytes,
-            &state.config.default_route,
-        )
-        .map_err(admission_failure)?;
-    let caller = factory
-        .authenticate(&raw, &state.config.required_scopes, end)
-        .map_err(admission_failure)?;
-    drop(raw);
-    let scope = input(request, &caller, state.config.body_bytes, end).await?;
-    let grant = factory
-        .authorize_authenticated(caller, &scope)
-        .await
-        .map_err(admission_failure)?;
-    response(&state.issuer, &grant).await
-}
-async fn local_issue_with(
-    state: &LocalState,
-    request: Request,
-    raw: Zeroizing<String>,
-    end: Instant,
-) -> Result<Response, HttpFailure> {
-    let factory = state
-        .store
-        .local_storage_authorizer(
-            &state.config.audience,
-            state.config.identity_json_bytes,
-            state.config.grants_json_bytes,
-            &state.config.default_route,
-        )
-        .map_err(admission_failure)?;
-    let caller = factory
-        .authenticate(&raw, &state.config.required_scopes, end)
-        .await
-        .map_err(admission_failure)?;
-    drop(raw);
-    let scope = input(request, &caller, state.config.body_bytes, end).await?;
-    let grant = factory
-        .authorize_authenticated(caller, &scope)
-        .await
-        .map_err(admission_failure)?;
-    response(&state.issuer, &grant).await
 }
 #[derive(Serialize)]
 struct CredentialsResponse<'a> {
@@ -453,14 +185,11 @@ impl AsRef<[u8]> for SecretBody {
         self.0.as_slice()
     }
 }
-fn encode(
-    keys: &IssuedStorageCredentials,
-    scope: &StorageScope,
-) -> Result<SecretBody, HttpFailure> {
+fn encode(keys: &IssuedStorageCredentials, scope: &StorageScope) -> Result<SecretBody, Error> {
     let revision = u64::try_from(keys.authorization_revision())
         .ok()
         .filter(|v| *v > 0)
-        .ok_or_else(|| HttpFailure::new(StatusCode::BAD_GATEWAY, "invalid_credentials"))?;
+        .ok_or_else(|| bad_gateway("invalid_credentials"))?;
     let wire = CredentialsResponse {
         access_key_id: keys.access_key_id(),
         secret_access_key: keys.secret_access_key(),
@@ -485,97 +214,40 @@ fn encode(
         installation_id: scope.installation_id(),
     };
     let mut buffer = Zeroizing::new(Vec::new());
-    serde_json::to_writer(&mut *buffer, &wire)
-        .map_err(|_| HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "response_unavailable"))?;
+    serde_json::to_writer(&mut *buffer, &wire).map_err(|_| {
+        Error::unavailable("response_unavailable", "the response could not be encoded")
+    })?;
     Ok(SecretBody(buffer))
 }
 async fn response(
     issuer: &StorageCredentialsService,
-    grant: &AuthorizedStorageGrant<'_>,
-) -> Result<Response, HttpFailure> {
-    grant.check().map_err(admission_failure)?;
-    let issued = issuer.issue(grant).await;
-    grant.check().map_err(admission_failure)?;
-    let keys = issued.map_err(issue_failure)?;
-    let encoded = encode(&keys, grant.scope());
-    grant.check().map_err(admission_failure)?;
-    let bytes = Bytes::from_owner(encoded?);
+    grant: &StorageGrant,
+) -> Result<Response, Error> {
+    let keys = issuer.issue(grant).await.map_err(issue_failure)?;
+    grant.check()?;
+    let bytes = Bytes::from_owner(encode(&keys, &grant.scope)?);
     let mut result = Body::from(bytes).into_response();
     result.headers_mut().insert(
         header::CONTENT_TYPE,
         headers::HeaderValue::from_static("application/json"),
     );
-    grant.check().map_err(admission_failure)?;
     Ok(result)
 }
-fn admission_failure(error: StorageAdmissionError) -> HttpFailure {
-    match error {
-        StorageAdmissionError::Native(error) => match error {
-            BrokerAccessError::InvalidToken | BrokerAccessError::Expired => {
-                HttpFailure::unauthenticated()
-            }
-            BrokerAccessError::InsufficientScope => {
-                HttpFailure::new(StatusCode::FORBIDDEN, "insufficient_scope")
-            }
-            BrokerAccessError::Deadline => {
-                HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline")
-            }
-            BrokerAccessError::InvalidConfiguration => HttpFailure::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "authentication_unavailable",
-            ),
-        },
-        StorageAdmissionError::Local(error) => authentication_failure(error),
-        StorageAdmissionError::Control(error)
-        | StorageAdmissionError::Grants(ResourceGrantReadError::Control(error)) => {
-            control_failure(error, "authorization_unavailable")
-        }
-        StorageAdmissionError::Grants(_) => {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable")
-        }
-        StorageAdmissionError::InvalidScope => {
-            HttpFailure::new(StatusCode::BAD_REQUEST, "invalid_scope")
-        }
-        StorageAdmissionError::Forbidden => HttpFailure::new(StatusCode::FORBIDDEN, "forbidden"),
-        StorageAdmissionError::Deadline => {
-            HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline")
-        }
-        StorageAdmissionError::InvalidConfiguration => {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "configuration_unavailable")
-        }
-        StorageAdmissionError::InvalidPolicy => {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "invalid_policy")
-        }
-        StorageAdmissionError::ConflictingRoutes => {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "conflicting_routes")
-        }
-    }
+fn bad_gateway(code: &'static str) -> Error {
+    Error::unavailable(code, "the storage provider failed").with_status(StatusCode::BAD_GATEWAY)
 }
-fn issue_failure(error: StorageIssueError) -> HttpFailure {
+fn issue_failure(error: StorageIssueError) -> Error {
+    let unavailable = |code| Error::unavailable(code, "storage credentials are unavailable");
     match error {
-        StorageIssueError::Admission(error) => admission_failure(error),
-        StorageIssueError::InvalidConfiguration => {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "configuration_unavailable")
-        }
-        StorageIssueError::RouteUnavailable => {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable")
-        }
-        StorageIssueError::PolicyTooLarge => {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "policy_too_large")
-        }
-        StorageIssueError::Deadline => HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"),
-        StorageIssueError::Forbidden => {
-            HttpFailure::new(StatusCode::BAD_GATEWAY, "storage_credentials_refused")
-        }
-        StorageIssueError::Provider => {
-            HttpFailure::new(StatusCode::BAD_GATEWAY, "credential_provider_unavailable")
-        }
-        StorageIssueError::Sdk => {
-            HttpFailure::new(StatusCode::BAD_GATEWAY, "storage_credentials_unavailable")
-        }
-        StorageIssueError::InvalidResponse => {
-            HttpFailure::new(StatusCode::BAD_GATEWAY, "invalid_credentials")
-        }
+        StorageIssueError::Admission(error) => error,
+        StorageIssueError::InvalidConfiguration => unavailable("configuration_unavailable"),
+        StorageIssueError::RouteUnavailable => unavailable("route_unavailable"),
+        StorageIssueError::PolicyTooLarge => unavailable("policy_too_large"),
+        StorageIssueError::Deadline => Error::deadline(),
+        StorageIssueError::Forbidden => bad_gateway("storage_credentials_refused"),
+        StorageIssueError::Provider => bad_gateway("credential_provider_unavailable"),
+        StorageIssueError::Sdk => bad_gateway("storage_credentials_unavailable"),
+        StorageIssueError::InvalidResponse => bad_gateway("invalid_credentials"),
     }
 }
 #[cfg(test)]
@@ -626,7 +298,7 @@ mod tests {
         ] {
             let MapOnly(v) = serde_json::from_str::<MapOnly<CredentialsRequest>>(input).unwrap();
             let failure = v.into_scope().unwrap_err();
-            assert_eq!(failure.status, StatusCode::BAD_REQUEST);
+            assert_eq!(failure.status(), StatusCode::BAD_REQUEST);
             assert_eq!(failure.code, "invalid_json");
         }
     }
@@ -638,7 +310,7 @@ mod tests {
             let scope = v.into_scope().unwrap();
             assert_eq!(scope.project_id(), None);
             assert_eq!(scope.installation_id(), Some(installation));
-            assert_eq!(scope.module(), StorageModule::Memory);
+            assert_eq!(scope.module(), Module::Memory);
         }
         for bad in [
             r#"{"scope":"user","module":"memory","installation_id":null}"#,
@@ -674,7 +346,7 @@ mod tests {
         let scope = v.into_scope().unwrap();
         assert_eq!(scope.project_id(), None);
         assert_eq!(scope.installation_id(), None);
-        assert_eq!(scope.module(), StorageModule::Hub);
+        assert_eq!(scope.module(), Module::Hub);
         for field in ["project_id", "installation_id"] {
             let data = format!(r#"{{"scope":"hub","module":"hub","{field}":null}}"#);
             assert!(serde_json::from_str::<MapOnly<CredentialsRequest>>(&data).is_err());
@@ -684,40 +356,23 @@ mod tests {
         }
     }
     #[test]
-    fn errors_preserve_origin_status_and_challenge() {
-        for (error, (status, code)) in [
-            (
-                StorageAdmissionError::Native(BrokerAccessError::InsufficientScope),
-                (StatusCode::FORBIDDEN, "insufficient_scope"),
-            ),
-            (
-                StorageAdmissionError::Native(BrokerAccessError::Expired),
-                (StatusCode::UNAUTHORIZED, "unauthenticated"),
-            ),
-            (
-                StorageAdmissionError::Control(broker_control::ControlError::OutcomeUncertain),
-                (StatusCode::SERVICE_UNAVAILABLE, "outcome_uncertain"),
-            ),
-        ] {
-            let failure = admission_failure(error);
-            assert_eq!(failure.status, status);
-            assert_eq!(failure.code, code);
-        }
-        let response = admission_failure(StorageAdmissionError::Native(
-            BrokerAccessError::InsufficientScope,
-        ))
+    fn issue_failures_keep_their_status() {
+        assert_eq!(
+            issue_failure(StorageIssueError::Forbidden).status(),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            issue_failure(StorageIssueError::Deadline).status(),
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        let response = issue_failure(StorageIssueError::Admission(Error::forbidden(
+            "insufficient_scope",
+            "",
+        )))
         .into_response();
         assert_eq!(
             response.headers()[header::WWW_AUTHENTICATE],
             "Bearer error=\"insufficient_scope\""
-        );
-        assert_eq!(
-            issue_failure(StorageIssueError::Forbidden).status,
-            StatusCode::BAD_GATEWAY
-        );
-        assert_eq!(
-            issue_failure(StorageIssueError::Deadline).status,
-            StatusCode::GATEWAY_TIMEOUT
         );
     }
 }

@@ -12,14 +12,14 @@ mod discovery;
 
 use axum::{Json, routing::get};
 use broker_control::{
-    BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, PostgresConfig,
-    PostgresControlStore, StorageModule, StorageScope,
+    BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, Module, PostgresConfig,
+    PostgresControlStore, StorageScope,
 };
 use broker_presence::{
-    BrokerOwnReadHttpConfig, BrokerProjectAuthorizationHttpConfig, BrokerPublishHttpConfig,
-    BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig, RealtimeHttpConfig,
-    RealtimeServerRuntime, broker_instance_inventory_router, broker_project_authorization_router,
-    broker_realtime_router, storage_credentials_router,
+    BrokerProjectAuthorizationHttpConfig, InventoryPublishConfig, InventoryReadConfig,
+    RealtimeHttpConfig, RealtimeServerRuntime, StorageCredentialsHttpConfig,
+    broker_project_authorization_router, inventory_router, realtime_router,
+    storage_credentials_router,
 };
 use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
@@ -211,11 +211,9 @@ struct Setup {
 }
 impl Setup {
     fn new(project_id: String, second_project_id: Option<String>) -> Result<Self, Failure> {
-        StorageScope::project(&project_id, StorageModule::Hub)
-            .map_err(|_| Failure::InvalidCommand)?;
+        StorageScope::project(&project_id, Module::Hub).map_err(|_| Failure::InvalidCommand)?;
         if let Some(second) = &second_project_id {
-            StorageScope::project(second, StorageModule::Hub)
-                .map_err(|_| Failure::InvalidCommand)?;
+            StorageScope::project(second, Module::Hub).map_err(|_| Failure::InvalidCommand)?;
             if second == &project_id {
                 return Err(Failure::InvalidCommand);
             }
@@ -1244,34 +1242,30 @@ impl LiveFixture {
         } else {
             "fixture"
         };
-        let inventory = broker_instance_inventory_router(
-            store.clone(),
-            verifier.clone(),
-            BrokerPublishHttpConfig {
+        let access = Arc::new(store.control(Some(verifier.clone())));
+        let inventory = inventory_router(
+            access.clone(),
+            None,
+            InventoryPublishConfig {
                 required_scopes: vec![required_scope.into()],
-                grants_json_bytes: n(65536),
                 body_bytes: n(65536),
                 request_timeout: Duration::from_secs(10),
             },
-            BrokerOwnReadHttpConfig {
+            InventoryReadConfig {
                 required_scopes: vec![required_scope.into()],
-                grants_json_bytes: n(65536),
-                inventory_json_bytes: n(65536),
                 request_timeout: Duration::from_secs(10),
             },
+            None,
         )
         .map_err(|_| Failure::Setup)?;
         let catalog = broker_presence::hub_catalog_router(
-            store.clone(),
-            verifier.clone(),
+            access.clone(),
             Arc::new(broker_storage::HubCatalogReader::new(
                 storage.clone(),
                 n(65536),
             )),
             broker_presence::HubCatalogHttpConfig {
                 audience: API_AUDIENCE.into(),
-                identity_json_bytes: n(65536),
-                grants_json_bytes: n(65536),
                 default_route: ROUTE.into(),
                 query_bytes: n(8192),
                 request_timeout: Duration::from_secs(10),
@@ -1279,22 +1273,11 @@ impl LiveFixture {
         )
         .map_err(|_| Failure::Setup)?;
         let credentials = storage_credentials_router(
-            store.clone(),
-            verifier.clone(),
+            access.clone(),
             Some(storage),
-            BrokerStorageCredentialsHttpConfig {
-                required_scopes: vec![required_scope.into()],
-                grants_json_bytes: n(65536),
-                default_route: ROUTE.into(),
-                body_bytes: n(8192),
-                request_timeout: Duration::from_secs(10),
-                enabled: true,
-            },
-            LocalStorageCredentialsHttpConfig {
+            StorageCredentialsHttpConfig {
                 required_scopes: vec![required_scope.into()],
                 audience: API_AUDIENCE.into(),
-                identity_json_bytes: n(65536),
-                grants_json_bytes: n(65536),
                 default_route: ROUTE.into(),
                 body_bytes: n(8192),
                 request_timeout: Duration::from_secs(10),
@@ -1304,13 +1287,11 @@ impl LiveFixture {
         .map_err(|_| Failure::Setup)?;
         let realtime = RealtimeServerRuntime::new(Duration::from_secs(30), n(32))
             .map_err(|_| Failure::Setup)?;
-        let realtime_router = broker_realtime_router(
-            store.clone(),
-            verifier.clone(),
+        let realtime_router = realtime_router(
+            access.clone(),
+            None,
             RealtimeHttpConfig {
                 required_scopes: vec![required_scope.into()],
-                grants_json_bytes: n(65536),
-                inventory_json_bytes: n(65536),
                 command_bytes: n(65536),
                 outbound_bytes: n(65536),
                 operation_timeout: Duration::from_secs(10),
@@ -1319,11 +1300,9 @@ impl LiveFixture {
         )
         .map_err(|_| Failure::Setup)?;
         let project_access = broker_project_authorization_router(
-            store.clone(),
-            verifier.clone(),
+            access.clone(),
             BrokerProjectAuthorizationHttpConfig {
                 required_scopes: vec![required_scope.into()],
-                grants_json_bytes: n(65536),
                 body_bytes: n(8192),
                 request_timeout: Duration::from_secs(10),
             },

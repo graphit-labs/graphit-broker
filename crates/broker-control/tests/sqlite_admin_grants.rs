@@ -813,16 +813,7 @@ async fn sqlite_grants_post_ack_data_and_original_are_causal() {
     drop(pending);
     f.db.execute_batch("ROLLBACK").unwrap();
     // This real owner operation waits for the cancelled native job to finish.
-    assert_eq!(
-        f.store
-            .resource_grants(n(65536))
-            .unwrap()
-            .read(end())
-            .await
-            .unwrap()
-            .revision(),
-        4
-    );
+    assert_eq!(f.store.control(None).grants().await.unwrap().revision(), 4);
     assert_eq!(row_count(&f.db, "cancelled-must-not-apply"), 0);
 
     let mut bearer = ingress::upstream::UpstreamFixture::new().await;

@@ -59,12 +59,6 @@ pub(crate) fn verification_error(error: LocalBearerVerificationError) -> Error {
         | LocalBearerVerificationError::State(LocalBearerStateError::Control(error)) => {
             error.into()
         }
-        LocalBearerVerificationError::State(LocalBearerStateError::InvalidLimits) => {
-            ControlError::Configuration.into()
-        }
-        LocalBearerVerificationError::State(LocalBearerStateError::ReadLimitExceeded) => {
-            ControlError::IdentityLimitExceeded.into()
-        }
         LocalBearerVerificationError::State(LocalBearerStateError::MalformedStored) => {
             ControlError::CorruptIdentity.into()
         }

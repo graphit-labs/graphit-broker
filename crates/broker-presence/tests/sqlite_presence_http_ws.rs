@@ -3,15 +3,11 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use broker_control::{
-    BrokerAccessVerifier, BrokerInstanceRegistrationError, BrokerPresenceAuthorizationError,
-    ControlError, FlowLimits, InstanceInventory, InstanceProjectVersions, SqliteControlConfig,
-    SqliteControlStore,
-};
+use broker_control::{BrokerAccessVerifier, FlowLimits, SqliteControlConfig, SqliteControlStore};
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{
-    BrokerOwnReadHttpConfig, BrokerPublishHttpConfig, RealtimeHttpConfig, RealtimeServerRuntime,
-    sqlite_broker_instance_inventory_router, sqlite_broker_realtime_router,
+    InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig, RealtimeServerRuntime,
+    inventory_router, realtime_router,
 };
 use broker_security::{CredentialDigester, DigestLimits};
 use broker_test_support::server::Server;
@@ -147,6 +143,11 @@ fn grant(db: &Connection, id: &str, kind: &str, principal: &str, caps: &[&str], 
         )
         .unwrap();
     }
+    db.execute(
+        "UPDATE resource_acl_state SET revision=revision+1 WHERE id=1",
+        [],
+    )
+    .unwrap();
 }
 fn data(project: &str) -> NowSnapshotData {
     let actor = "01ARZ3NDEKTSV4RRFFQ69G5FAZ";
@@ -187,36 +188,30 @@ async fn serve(
     signer: &Signer,
     heartbeat: Duration,
     timeout: Duration,
-    grants: usize,
-    inventory: usize,
 ) -> (Server, RealtimeServerRuntime) {
-    let verifier = Arc::new(signer.verifier());
+    let control = Arc::new(f.store.control(Some(Arc::new(signer.verifier()))));
     let runtime = RealtimeServerRuntime::new(heartbeat, n(32)).unwrap();
-    let app = sqlite_broker_instance_inventory_router(
-        f.store.clone(),
-        verifier.clone(),
-        BrokerPublishHttpConfig {
+    let app = inventory_router(
+        control.clone(),
+        None,
+        InventoryPublishConfig {
             required_scopes: vec!["presence-sdk".into()],
-            grants_json_bytes: n(grants),
             body_bytes: n(65536),
             request_timeout: timeout,
         },
-        BrokerOwnReadHttpConfig {
+        InventoryReadConfig {
             required_scopes: vec!["presence-sdk".into()],
-            grants_json_bytes: n(grants),
-            inventory_json_bytes: n(inventory),
             request_timeout: timeout,
         },
+        None,
     )
     .unwrap()
     .merge(
-        sqlite_broker_realtime_router(
-            f.store.clone(),
-            verifier,
+        realtime_router(
+            control,
+            None,
             RealtimeHttpConfig {
                 required_scopes: vec!["presence-sdk".into()],
-                grants_json_bytes: n(grants),
-                inventory_json_bytes: n(inventory),
                 command_bytes: n(131072),
                 outbound_bytes: n(131072),
                 operation_timeout: timeout,
@@ -262,7 +257,11 @@ async fn http(
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let value = serde_json::from_slice(&bytes).unwrap();
+    let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+    // Compare error codes; the human message is not part of these contracts.
+    if let Some(error) = value.get_mut("error").and_then(Value::as_object_mut) {
+        error.remove("message");
+    }
     drop(sender);
     tokio::time::timeout(Duration::from_secs(5), driver)
         .await
@@ -270,6 +269,15 @@ async fn http(
         .unwrap()
         .unwrap();
     (status, value)
+}
+/// Rows of `table` for the `station` installation.
+fn rows(db: &Connection, table: &str) -> i64 {
+    db.query_row(
+        &format!("SELECT COUNT(*) FROM {table} WHERE instance_id='station'"),
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
 }
 fn input(projects: &[&str], versions: &[&str]) -> Value {
     json!({"projects":projects.iter().map(|p|json!({"project_id":p,"versions":versions})).collect::<Vec<_>>()})
@@ -394,15 +402,8 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
     let signer = Signer::new();
     let token = signer.sign(&signer.claims());
     clear(&db);
-    let (server, runtime) = serve(
-        &f,
-        &signer,
-        Duration::from_secs(30),
-        Duration::from_secs(3),
-        65536,
-        65536,
-    )
-    .await;
+    let (server, runtime) =
+        serve(&f, &signer, Duration::from_secs(30), Duration::from_secs(3)).await;
     let empty_before = oracle(&db);
     assert_eq!(
         http(
@@ -485,7 +486,7 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
     assert_eq!(read["projects"][0]["project_id"], A);
     assert!(read.get("owner").is_none());
     let full = oracle(&db);
-    db.execute("DELETE FROM resource_grants WHERE id='b'", [])
+    db.execute_batch("DELETE FROM resource_grants WHERE id='b'; UPDATE resource_acl_state SET revision=revision+1")
         .unwrap();
     assert_eq!(
         http(&server, "GET", "station", &token, None).await,
@@ -541,9 +542,8 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
     let (status, read) = http(&server, "GET", "station", &token, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(read["projects"], json!([]));
-    db.execute(
-        "DELETE FROM grant_capabilities WHERE grant_id='any' AND value='presence:read'",
-        [],
+    db.execute_batch(
+        "DELETE FROM grant_capabilities WHERE grant_id='any' AND value='presence:read'; UPDATE resource_acl_state SET revision=revision+1",
     )
     .unwrap();
     assert_eq!(
@@ -558,18 +558,8 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
     server.stop().await;
     f.store.shutdown(end()).await.unwrap();
     let reopened = open(&f.path).await;
-    assert!(
-        reopened
-            .instance_inventories(n(65536))
-            .unwrap()
-            .read("station", end())
-            .await
-            .unwrap()
-            .unwrap()
-            .inventory()
-            .projects()
-            .is_empty()
-    );
+    assert_eq!(rows(&f.db(), "broker_instances"), 1);
+    assert_eq!(rows(&f.db(), "broker_instance_project_versions"), 0);
     reopened.shutdown(end()).await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -579,15 +569,8 @@ async fn ws_uses_registered_channels_genuine_proofs_and_fresh_domain_masks() {
     let signer = Signer::new();
     let token = signer.sign(&signer.claims());
     policy(&db, 7);
-    let (server, runtime) = serve(
-        &f,
-        &signer,
-        Duration::from_secs(30),
-        Duration::from_secs(3),
-        65536,
-        65536,
-    )
-    .await;
+    let (server, runtime) =
+        serve(&f, &signer, Duration::from_secs(30), Duration::from_secs(3)).await;
     assert_eq!(
         http(
             &server,
@@ -660,15 +643,8 @@ async fn heartbeat_and_new_publications_revalidate_committed_acl_and_registratio
     let signer = Signer::new();
     let token = signer.sign(&signer.claims());
     policy(&db, 7);
-    let (server, runtime) = serve(
-        &f,
-        &signer,
-        Duration::from_secs(30),
-        Duration::from_secs(3),
-        65536,
-        65536,
-    )
-    .await;
+    let (server, runtime) =
+        serve(&f, &signer, Duration::from_secs(30), Duration::from_secs(3)).await;
     assert_eq!(
         http(
             &server,
@@ -711,15 +687,8 @@ async fn heartbeat_and_new_publications_revalidate_committed_acl_and_registratio
     let (mut reader, view) = subscriber(&server, &token).await;
     assert_eq!(view["instances"], json!([]));
     reader.close(None).await.unwrap();
-    let persisted = f
-        .store
-        .instance_inventories(n(65536))
-        .unwrap()
-        .read("station", end())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(persisted.inventory().projects().is_empty());
+    assert_eq!(rows(&f.db(), "broker_instances"), 1);
+    assert_eq!(rows(&f.db(), "broker_instance_project_versions"), 0);
     runtime.shutdown().await.unwrap();
     server.stop().await;
     f.store.shutdown(end()).await.unwrap();
@@ -732,8 +701,7 @@ async fn ping_pong_does_not_keep_data_alive_and_shutdown_joins_active_connection
     let token = signer.sign(&signer.claims());
     policy(&db, 7);
     let heartbeat = Duration::from_millis(900);
-    let (server, runtime) =
-        serve(&f, &signer, heartbeat, Duration::from_secs(3), 65536, 65536).await;
+    let (server, runtime) = serve(&f, &signer, heartbeat, Duration::from_secs(3)).await;
     assert_eq!(
         http(
             &server,
@@ -781,15 +749,7 @@ async fn ping_pong_does_not_keep_data_alive_and_shutdown_joins_active_connection
             .unwrap(),
         Some(Ok(Message::Text(_)))
     ));
-    assert!(
-        f.store
-            .instance_inventories(n(65536))
-            .unwrap()
-            .read("station", end())
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert_eq!(rows(&f.db(), "broker_instances"), 1);
     match connection(&server, &token).await {
         Err(WsError::Http(response)) => {
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE)
@@ -804,18 +764,10 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
     let f = Fixture::new().await;
     let mut db = f.db();
     let signer = Signer::new();
-    let verifier = signer.verifier();
     let token = signer.sign(&signer.claims());
     policy(&db, 7);
-    let (server, runtime) = serve(
-        &f,
-        &signer,
-        Duration::from_secs(30),
-        Duration::from_secs(3),
-        65536,
-        65536,
-    )
-    .await;
+    let (server, runtime) =
+        serve(&f, &signer, Duration::from_secs(30), Duration::from_secs(3)).await;
     assert_eq!(
         http(
             &server,
@@ -834,11 +786,9 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
         &signer,
         Duration::from_secs(30),
         Duration::from_millis(60),
-        65536,
-        65536,
     )
     .await;
-    let mut short_publisher = publisher(&short, &token).await;
+    let short_publisher = publisher(&short, &token).await;
     let writer = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
@@ -865,79 +815,11 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
         Err(WsError::Http(response)) => assert_eq!(response.status(), StatusCode::FORBIDDEN),
         _ => panic!("wrong scope upgraded"),
     }
-    // SELECT-only admission can read the committed WAL snapshot while an
-    // external writer is pending. Contend on the actual shared owner instead.
-    assert_eq!(
-        http(&short, "GET", "station", &token, None).await.0,
-        StatusCode::OK
-    );
-    let inventory = InstanceInventory::new(
-        "station".into(),
-        vec![InstanceProjectVersions::new(A.into(), vec!["main".into()]).unwrap()],
-    )
-    .unwrap();
-    let owner = broker_control::InstanceOwner::new(ISSUER, SUBJECT).unwrap();
-    let mut held = Box::pin(
-        f.store
-            .replace_instance_inventory(&owner, &inventory, end()),
-    );
-    assert!(futures_util::poll!(held.as_mut()).is_pending());
-    assert_eq!(
-        http(&short, "GET", "station", &token, None).await,
-        (
-            StatusCode::GATEWAY_TIMEOUT,
-            json!({"error":{"code":"deadline"}})
-        )
-    );
-    publish(&mut short_publisher, A, "main", "1000001").await;
-    closed(&mut short_publisher, "deadline", 1011).await;
     writer.rollback().unwrap();
-    held.await.unwrap();
     short_runtime.shutdown().await.unwrap();
+    drop(short_publisher);
     short.stop().await;
     assert_eq!(oracle(&db), before);
-    let expired = f
-        .store
-        .broker_instance_registrar(&verifier, n(65536))
-        .unwrap()
-        .register(
-            &token,
-            &["presence-sdk".into()],
-            &inventory,
-            Instant::now() - Duration::from_millis(1),
-        )
-        .await;
-    assert_eq!(
-        expired.err(),
-        Some(BrokerInstanceRegistrationError::Authorization(
-            BrokerPresenceAuthorizationError::Control(ControlError::Deadline)
-        ))
-    );
-    assert_eq!(
-        http(&server, "GET", "station", &token, None).await.0,
-        StatusCode::OK
-    );
-    let (small, small_runtime) = serve(
-        &f,
-        &signer,
-        Duration::from_secs(30),
-        Duration::from_secs(3),
-        65536,
-        1,
-    )
-    .await;
-    assert_eq!(
-        http(&small, "GET", "station", &token, None).await,
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"error":{"code":"inventory_unavailable"}})
-        )
-    );
-    let mut ws = connection(&small, &token).await.unwrap();
-    publish(&mut ws, A, "main", "1000001").await;
-    closed(&mut ws, "authorization_unavailable", 1011).await;
-    small_runtime.shutdown().await.unwrap();
-    small.stop().await;
     grant(
         &db,
         "invalid",
@@ -953,7 +835,7 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
             json!({"error":{"code":"invalid_policy"}})
         )
     );
-    db.execute("DELETE FROM resource_grants WHERE id='invalid'", [])
+    db.execute_batch("DELETE FROM resource_grants WHERE id='invalid'; UPDATE resource_acl_state SET revision=revision+1")
         .unwrap();
     f.store.shutdown(end()).await.unwrap();
     assert_eq!(

@@ -1,8 +1,5 @@
 //! Authorized ephemeral Now publications, project invalidations and replay.
-use broker_control::{
-    AuthorizedNowProjectSubscriber, AuthorizedNowPublisher, AuthorizedNowSubscriber,
-    NowChannelAuthorizationError, NowReadMask, PresenceChannel,
-};
+use broker_control::{Error, NowChannelAccess, NowProjectAccess, NowReadMask, PresenceChannel};
 use broker_now_wire::NowSnapshotData;
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 use std::{
@@ -17,9 +14,9 @@ use tokio::{
     task::JoinHandle,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RealtimeHubError {
-    Authorization(NowChannelAuthorizationError),
+    Authorization(Error),
     InvalidConfiguration,
     InvalidContext,
     OwnerConflict,
@@ -28,8 +25,8 @@ pub enum RealtimeHubError {
     Closed,
     Unavailable,
 }
-impl From<NowChannelAuthorizationError> for RealtimeHubError {
-    fn from(e: NowChannelAuthorizationError) -> Self {
+impl From<Error> for RealtimeHubError {
+    fn from(e: Error) -> Self {
         Self::Authorization(e)
     }
 }
@@ -77,7 +74,7 @@ impl PublicationIdentity {
         let _ = self.inactive.send_replace(Some(reason));
     }
     fn end_reason(&self) -> Option<RealtimeHubError> {
-        *self.inactive.borrow()
+        self.inactive.borrow().clone()
     }
 }
 #[derive(Clone, Copy)]
@@ -259,7 +256,7 @@ impl RealtimeHub {
     }
     pub fn open_publisher(
         self: &Arc<Self>,
-        proof: AuthorizedNowPublisher<'_>,
+        proof: NowChannelAccess,
         snapshot: NowSnapshotData,
     ) -> Result<RealtimePublisherHandle, RealtimeHubError> {
         proof.check()?;
@@ -308,7 +305,7 @@ impl RealtimeHub {
     }
     pub fn subscribe(
         &self,
-        proof: &AuthorizedNowProjectSubscriber<'_>,
+        proof: &NowProjectAccess,
     ) -> Result<RealtimeProjectSubscription, RealtimeHubError> {
         proof.check()?;
         let mut d = self.state.lock()?;
@@ -326,7 +323,7 @@ impl RealtimeHub {
     /// Channel metadata is crate-private and project-authorized, never raw DATA.
     pub(crate) fn candidates(
         &self,
-        proof: &AuthorizedNowProjectSubscriber<'_>,
+        proof: &NowProjectAccess,
     ) -> Result<Vec<RealtimeHubCandidate>, RealtimeHubError> {
         proof.check()?;
         let d = self.state.lock()?;
@@ -345,11 +342,11 @@ impl RealtimeHub {
             .collect();
         Ok(channels)
     }
-    pub fn replay<'v>(
+    pub fn replay(
         &self,
-        project: AuthorizedNowProjectSubscriber<'v>,
-        channels: Vec<AuthorizedNowSubscriber<'v>>,
-    ) -> Result<RealtimeHubReplay<'v>, RealtimeHubError> {
+        project: NowProjectAccess,
+        channels: Vec<NowChannelAccess>,
+    ) -> Result<RealtimeHubReplay, RealtimeHubError> {
         project.check()?;
         let mut unique = BTreeSet::new();
         for proof in &channels {
@@ -457,7 +454,7 @@ pub struct RealtimePublisherHandle {
 impl RealtimePublisherHandle {
     pub fn publish(
         &self,
-        proof: AuthorizedNowPublisher<'_>,
+        proof: NowChannelAccess,
         snapshot: NowSnapshotData,
     ) -> Result<(), RealtimeHubError> {
         proof.check()?;
@@ -598,12 +595,12 @@ impl RealtimeHubInstance {
     }
 }
 /// Retains both actual proof classes until the final serialization/send gate.
-pub struct RealtimeHubReplay<'v> {
-    project: AuthorizedNowProjectSubscriber<'v>,
-    channels: Vec<AuthorizedNowSubscriber<'v>>,
+pub struct RealtimeHubReplay {
+    project: NowProjectAccess,
+    channels: Vec<NowChannelAccess>,
     instances: Vec<RealtimeHubInstance>,
 }
-impl RealtimeHubReplay<'_> {
+impl RealtimeHubReplay {
     pub fn project_id(&self) -> &str {
         self.project.project_id()
     }
@@ -618,7 +615,7 @@ impl RealtimeHubReplay<'_> {
         Ok(())
     }
 }
-impl Serialize for RealtimeHubReplay<'_> {
+impl Serialize for RealtimeHubReplay {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::Error;
         self.check().map_err(S::Error::custom)?;
@@ -629,8 +626,8 @@ impl Serialize for RealtimeHubReplay<'_> {
         view.end()
     }
 }
-struct InstanceViews<'a, 'v>(&'a RealtimeHubReplay<'v>);
-impl Serialize for InstanceViews<'_, '_> {
+struct InstanceViews<'a>(&'a RealtimeHubReplay);
+impl Serialize for InstanceViews<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let mut seq = serializer.serialize_seq(Some(self.0.instances.len()))?;
@@ -657,9 +654,9 @@ impl Serialize for InstanceView<'_> {
         view.serialize_field(
             "now",
             &self.instance.snapshot.masked_view(
-                self.project.task_read() && self.channel.task_read(),
-                self.project.memory_read() && self.channel.memory_read(),
-                self.project.knowledge_read() && self.channel.knowledge_read(),
+                self.project.task && self.channel.task,
+                self.project.memory && self.channel.memory,
+                self.project.knowledge && self.channel.knowledge,
             ),
         )?;
         view.end()
@@ -671,7 +668,7 @@ broker_security::redacted!(
     RealtimePublisherHandle,
     RealtimeProjectSubscription,
     RealtimeHubInstance,
-    RealtimeHubReplay<'_>
+    RealtimeHubReplay
 );
 
 #[cfg(test)]

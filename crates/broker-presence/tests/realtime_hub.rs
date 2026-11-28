@@ -1,10 +1,8 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
-    BrokerAccessError, BrokerAccessVerifier, BrokerPresenceAuthorizationError as Native,
-    ConnectionLimits, ControlError, InstanceInventory, InstanceProjectVersions, InstanceReadError,
-    LocalBearerVerificationError, NowChannelAuthorizationError as Error, PostgresConfig,
-    PostgresControlStore, PostgresCredentials, PostgresEndpoint, PostgresNowChannelAuthorizer,
-    PresenceAuthorizationError as Local, PresenceChannel,
+    Accept, BrokerAccessVerifier, ConnectionLimits, Control, Error, InstanceInventory,
+    InstanceProjectVersions, NowChannelAccess, NowProjectAccess, PostgresConfig,
+    PostgresControlStore, PostgresCredentials, PostgresEndpoint, PresenceChannel, PresenceOp,
 };
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{RealtimeHub, RealtimeHubError as HubError, RealtimeHubSignalError};
@@ -117,6 +115,9 @@ async fn grant(
             .await
             .unwrap();
     }
+    c.execute("UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
+        .await
+        .unwrap();
 }
 async fn oracle(c: &mut PgConnection) -> String {
     sqlx_core::query_scalar::query_scalar("SELECT jsonb_build_object('instances',(SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT * FROM public.broker_instances ORDER BY instance_id COLLATE \"C\") t),'versions',(SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT * FROM public.broker_instance_project_versions ORDER BY instance_id COLLATE \"C\",project_id COLLATE \"C\",position) t))::text").fetch_one(c).await.unwrap()
@@ -188,17 +189,72 @@ async fn local_tokens(c: &mut PgConnection) {
             .bind(digest.to_sql_hex()).bind(id).bind(kind_name).bind(subject).bind(principal).bind(now()+600_000_000).execute(&mut *c).await.unwrap();
     }
 }
-fn authorizer<'a>(
-    store: &'a PostgresControlStore,
-    verifier: &'a BrokerAccessVerifier,
-    local: bool,
-) -> PostgresNowChannelAuthorizer<'a> {
-    if local {
-        store.local_now_channel_authorizer("explicit-audience", n(16384), n(65536), n(65536))
-    } else {
-        store.broker_now_channel_authorizer(verifier, n(65536), n(65536))
+/// The realtime route's sequence: authenticate the raw bearer, then authorize the channel.
+struct Auth {
+    control: Control,
+    accept: Accept,
+}
+impl Auth {
+    async fn authorize_subscriber_project(
+        &self,
+        raw: &str,
+        _: &[String],
+        project: &str,
+        _: Instant,
+    ) -> Result<NowProjectAccess, Error> {
+        let principal = self.control.authenticate(raw, &self.accept).await?;
+        self.control
+            .now_project(&principal, project, PresenceOp::Read)
+            .await
     }
-    .unwrap()
+    async fn channel(
+        &self,
+        raw: &str,
+        channel: &PresenceChannel,
+        op: PresenceOp,
+    ) -> Result<NowChannelAccess, Error> {
+        let principal = self.control.authenticate(raw, &self.accept).await?;
+        self.control.now_channel(&principal, channel, op).await
+    }
+    async fn authorize_read(
+        &self,
+        raw: &str,
+        _: &[String],
+        channel: &PresenceChannel,
+        _: Instant,
+    ) -> Result<NowChannelAccess, Error> {
+        self.channel(raw, channel, PresenceOp::Read).await
+    }
+    async fn authorize_publish(
+        &self,
+        raw: &str,
+        _: &[String],
+        channel: &PresenceChannel,
+        _: Instant,
+    ) -> Result<NowChannelAccess, Error> {
+        self.channel(raw, channel, PresenceOp::Publish).await
+    }
+    async fn register(&self, raw: &str, inventory: &InstanceInventory) {
+        let principal = self.control.authenticate(raw, &self.accept).await.unwrap();
+        self.control
+            .register_instance(&principal, inventory)
+            .await
+            .unwrap();
+    }
+}
+fn authorizer(
+    store: &PostgresControlStore,
+    verifier: &Arc<BrokerAccessVerifier>,
+    local: bool,
+) -> Auth {
+    Auth {
+        control: store.control(Some(verifier.clone())),
+        accept: Accept {
+            native: !local,
+            local: local.then(|| "explicit-audience".to_owned()),
+            scopes: scopes(),
+        },
+    }
 }
 async fn policy(c: &mut PgConnection, bits: u8) {
     clear(c).await;
@@ -252,24 +308,18 @@ async fn realtime_hub_postgres_contract() {
     );
     local_tokens(&mut c).await;
     let signer = Signer::new();
-    let verifier = signer.verifier();
+    let verifier = Arc::new(signer.verifier());
     let raw = signer.sign(&signer.claims());
     policy(&mut c, 7).await;
     for id in ["native", "native-2"] {
-        store
-            .broker_instance_registrar(&verifier, n(65536))
-            .unwrap()
-            .register(&raw, &scopes(), &super_inventory(id, &[A, B]), deadline())
-            .await
-            .unwrap();
+        authorizer(&store, &verifier, false)
+            .register(&raw, &super_inventory(id, &[A, B]))
+            .await;
     }
     for (token, id) in [(LOCAL_RAW, "local"), (SERVICE_RAW, "service")] {
-        store
-            .local_instance_registrar("explicit-audience", n(16384), n(65536))
-            .unwrap()
-            .register(token, &scopes(), &super_inventory(id, &[A]), deadline())
-            .await
-            .unwrap();
+        authorizer(&store, &verifier, true)
+            .register(token, &super_inventory(id, &[A]))
+            .await;
     }
     let native = channel("native", A, "main");
     let second = channel("native-2", A, "main");
@@ -664,24 +714,23 @@ async fn realtime_hub_postgres_contract() {
         native_auth
             .authorize_publish(&raw, &scopes(), &native, deadline())
             .await
-            .unwrap_err(),
-        Error::Native(Native::Forbidden)
+            .unwrap_err()
+            .code,
+        "forbidden"
     );
     assert_eq!(
         local_auth
             .authorize_read(LOCAL_RAW, &scopes(), &local, deadline())
             .await
-            .unwrap_err(),
-        Error::Local(Local::Forbidden)
+            .unwrap_err()
+            .code,
+        "forbidden"
     );
     replacement.check_active().unwrap(); // observation cannot claim proactive SQL revocation
     policy(&mut c, 7).await;
-    store
-        .broker_instance_registrar(&verifier, n(65536))
-        .unwrap()
+    authorizer(&store, &verifier, false)
         .register(
             &raw,
-            &scopes(),
             &InstanceInventory::new(
                 "native".into(),
                 vec![
@@ -694,28 +743,19 @@ async fn realtime_hub_postgres_contract() {
                 ],
             )
             .unwrap(),
-            deadline(),
         )
-        .await
-        .unwrap();
+        .await;
     assert_eq!(
         native_auth
             .authorize_read(&raw, &scopes(), &native, deadline())
             .await
-            .unwrap_err(),
-        Error::NotRegistered
+            .unwrap_err()
+            .code,
+        "not_registered"
     );
-    store
-        .broker_instance_registrar(&verifier, n(65536))
-        .unwrap()
-        .register(
-            &raw,
-            &scopes(),
-            &super_inventory("native", &[A, B]),
-            deadline(),
-        )
-        .await
-        .unwrap();
+    authorizer(&store, &verifier, false)
+        .register(&raw, &super_inventory("native", &[A, B]))
+        .await;
     // A real registry owner change cannot replace or expose the old owner's live DATA.
     c.execute("DELETE FROM public.broker_instances WHERE instance_id='native'")
         .await
@@ -723,17 +763,9 @@ async fn realtime_hub_postgres_contract() {
     let mut foreign_claims = signer.claims();
     foreign_claims["sub"] = json!("foreign-publisher");
     let foreign = signer.sign(&foreign_claims);
-    store
-        .broker_instance_registrar(&verifier, n(65536))
-        .unwrap()
-        .register(
-            &foreign,
-            &scopes(),
-            &super_inventory("native", &[A, B]),
-            deadline(),
-        )
-        .await
-        .unwrap();
+    authorizer(&store, &verifier, false)
+        .register(&foreign, &super_inventory("native", &[A, B]))
+        .await;
     let observed = oracle(&mut c).await;
     let project = native_auth
         .authorize_subscriber_project(&raw, &scopes(), A, deadline())
@@ -760,43 +792,26 @@ async fn realtime_hub_postgres_contract() {
     c.execute("DELETE FROM public.broker_instances WHERE instance_id='native'")
         .await
         .unwrap();
-    store
-        .broker_instance_registrar(&verifier, n(65536))
-        .unwrap()
-        .register(
-            &raw,
-            &scopes(),
-            &super_inventory("native", &[A, B]),
-            deadline(),
-        )
-        .await
-        .unwrap();
-    let end = Instant::now() + Duration::from_millis(250);
-    let stale = native_auth
-        .authorize_publish(&raw, &scopes(), &native, end)
-        .await
-        .unwrap();
-    tokio::time::sleep_until(end.into()).await;
-    assert_eq!(
-        replacement.publish(stale, data(A)).unwrap_err(),
-        HubError::Authorization(Error::Native(Native::Control(ControlError::Deadline)))
-    );
+    authorizer(&store, &verifier, false)
+        .register(&raw, &super_inventory("native", &[A, B]))
+        .await;
     replacement.check_active().unwrap();
     let mismatched = native_auth
         .authorize_publish(&raw, &scopes(), &native, deadline())
         .await
         .unwrap();
-    assert_eq!(
+    assert!(matches!(
         hub.open_publisher(mismatched, data(B)).unwrap_err(),
-        HubError::Authorization(Error::SnapshotProjectMismatch)
-    );
+        HubError::Authorization(e) if e.code == "snapshot_project_mismatch"
+    ));
     grant(&mut c, "invalid-unused", "team", "[", &["task:read"], &[B]).await;
     assert_eq!(
         native_auth
             .authorize_subscriber_project(&raw, &scopes(), A, deadline())
             .await
-            .unwrap_err(),
-        Error::Native(Native::InvalidPolicy)
+            .unwrap_err()
+            .code,
+        "invalid_policy"
     );
     policy(&mut c, 7).await;
     c.execute("REVOKE SELECT ON public.broker_instances FROM now_channel_owner")
@@ -806,29 +821,13 @@ async fn realtime_hub_postgres_contract() {
         native_auth
             .authorize_read(&raw, &scopes(), &native, deadline())
             .await
-            .unwrap_err(),
-        Error::Inventory(InstanceReadError::Control(ControlError::Storage))
+            .unwrap_err()
+            .code,
+        "authorization_unavailable"
     );
     c.execute("GRANT SELECT ON public.broker_instances TO now_channel_owner")
         .await
         .unwrap();
-    // Retained proofs keep the operation's Original deadline, not a renewed timeout.
-    let end = Instant::now() + Duration::from_millis(250);
-    let project = native_auth
-        .authorize_subscriber_project(&raw, &scopes(), A, end)
-        .await
-        .unwrap();
-    let proof = native_auth
-        .authorize_read(&raw, &scopes(), &native, end)
-        .await
-        .unwrap();
-    let view = hub.replay(project, vec![proof]).unwrap();
-    tokio::time::sleep_until(end.into()).await;
-    assert!(matches!(
-        view.check().unwrap_err(),
-        HubError::Authorization(Error::Native(Native::Control(ControlError::Deadline)))
-    ));
-    assert!(serde_json::to_value(view).is_err());
     // Timer-only expiry: await a broadcast without invoking lazy prune first.
     let project = native_auth
         .authorize_subscriber_project(&raw, &scopes(), A, deadline())
@@ -937,13 +936,7 @@ async fn realtime_hub_postgres_contract() {
             auth.authorize_publish(&token, &scopes(), ch, deadline())
                 .await
                 .unwrap_err(),
-            if opaque {
-                Error::Local(Local::Authentication(
-                    LocalBearerVerificationError::Unauthenticated,
-                ))
-            } else {
-                Error::Native(Native::Authentication(BrokerAccessError::Expired))
-            }
+            Error::unauthorized()
         );
         owner.shutdown().await.unwrap();
         assert_eq!(p.wait_inactive().await, HubError::AuthenticationExpired);

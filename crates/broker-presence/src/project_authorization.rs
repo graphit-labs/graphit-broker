@@ -1,23 +1,15 @@
-//! Broker-JWT PROJECT authorization with native SQL backends.
-use super::{HttpFailure, bearer, control_failure};
+//! `POST /v1/project/access/authorize`: may the caller use a project module?
+use crate::http::{Authenticated, Ingress, finish, within};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, FromRequest, Request, State},
+    extract::{FromRequest, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::post,
 };
-use broker_control::{
-    BrokerAccessError, BrokerAccessVerifier, BrokerProjectAuthorizationError, PostgresControlStore,
-    ProjectResourceAction, ProjectResourceModule, ResourceGrantReadError, SqliteControlStore,
-};
+use broker_control::{Accept, Action, Capability, Control, Error, Module};
 use serde::{Deserialize, Serialize};
-use std::{
-    fmt,
-    num::NonZeroUsize,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{fmt, num::NonZeroUsize, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProjectAuthorizationHttpConfigurationError;
@@ -27,37 +19,14 @@ impl fmt::Display for ProjectAuthorizationHttpConfigurationError {
     }
 }
 impl std::error::Error for ProjectAuthorizationHttpConfigurationError {}
-struct ProjectState {
-    backend: BrokerProjectBackend,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: BrokerProjectAuthorizationHttpConfig,
-}
-enum BrokerProjectBackend {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
-fn project_router(state: ProjectState) -> Router {
-    Router::new()
-        .route("/v1/project/access/authorize", post(authorize_project))
-        .with_state(Arc::new(state))
-        .fallback(|| async { HttpFailure::new(StatusCode::NOT_FOUND, "not_found") })
-        .method_not_allowed_fallback(|| async {
-            HttpFailure::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed")
-        })
-}
 
-/// Explicit JWT transport settings. Trust comes from the supplied verifier.
+/// Broker JWTs carrying `required_scopes` are accepted.
 pub struct BrokerProjectAuthorizationHttpConfig {
     pub required_scopes: Vec<String>,
-    pub grants_json_bytes: NonZeroUsize,
     pub body_bytes: NonZeroUsize,
     pub request_timeout: Duration,
 }
-impl fmt::Debug for BrokerProjectAuthorizationHttpConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("BrokerProjectAuthorizationHttpConfig([REDACTED])")
-    }
-}
+broker_security::redacted!(BrokerProjectAuthorizationHttpConfig);
 fn valid_broker_config(config: &BrokerProjectAuthorizationHttpConfig) -> bool {
     !config
         .required_scopes
@@ -65,90 +34,40 @@ fn valid_broker_config(config: &BrokerProjectAuthorizationHttpConfig) -> bool {
         .any(|s| s.trim().is_empty() || s.contains(' '))
         && crate::http::valid_timeout(config.request_timeout)
 }
-/// Serve the exact PROJECT POST route with local Broker JWT verification.
-/// The application explicitly selects this factory and owns listener/shutdown.
-/// ~~~no_run
-/// fn routes(
-///     store: std::sync::Arc<broker_control::PostgresControlStore>,
-///     verifier: std::sync::Arc<broker_control::BrokerAccessVerifier>,
-/// ) -> Result<axum::Router, broker_presence::ProjectAuthorizationHttpConfigurationError> {
-///     let cap = std::num::NonZeroUsize::new(16384).unwrap();
-///     broker_presence::broker_project_authorization_router(store, verifier,
-///         broker_presence::BrokerProjectAuthorizationHttpConfig {
-///             required_scopes: vec!["project-api".into()], grants_json_bytes: cap,
-///             body_bytes: cap, request_timeout: std::time::Duration::from_secs(2),
-///         })
-/// }
-/// ~~~
+struct ProjectState {
+    control: Arc<Control>,
+    accept: Accept,
+    config: BrokerProjectAuthorizationHttpConfig,
+}
+impl Ingress for ProjectState {
+    fn control(&self) -> &Control {
+        &self.control
+    }
+    fn accept(&self) -> &Accept {
+        &self.accept
+    }
+}
 pub fn broker_project_authorization_router(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
+    control: Arc<Control>,
     config: BrokerProjectAuthorizationHttpConfig,
 ) -> Result<Router, ProjectAuthorizationHttpConfigurationError> {
     if !valid_broker_config(&config) {
         return Err(ProjectAuthorizationHttpConfigurationError);
     }
-    store
-        .broker_project_authorizer(&verifier, config.grants_json_bytes)
-        .map_err(|_| ProjectAuthorizationHttpConfigurationError)?;
-    Ok(project_router(ProjectState {
-        backend: BrokerProjectBackend::Postgres(store),
-        verifier,
+    let state = ProjectState {
+        control,
+        accept: Accept {
+            native: true,
+            local: None,
+            scopes: config.required_scopes.clone(),
+        },
         config,
-    }))
-}
-/// Explicit SQLite Broker-JWT factory for the same PROJECT wire contract.
-/// The application owns trusted keys, listener and store shutdown.
-pub fn sqlite_broker_project_authorization_router(
-    store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: BrokerProjectAuthorizationHttpConfig,
-) -> Result<Router, ProjectAuthorizationHttpConfigurationError> {
-    if !valid_broker_config(&config) {
-        return Err(ProjectAuthorizationHttpConfigurationError);
-    }
-    store
-        .broker_project_authorizer(&verifier, config.grants_json_bytes)
-        .map_err(|_| ProjectAuthorizationHttpConfigurationError)?;
-    Ok(project_router(ProjectState {
-        backend: BrokerProjectBackend::Sqlite(store),
-        verifier,
-        config,
-    }))
-}
-impl From<BrokerProjectAuthorizationError> for HttpFailure {
-    fn from(error: BrokerProjectAuthorizationError) -> Self {
-        match error {
-            BrokerProjectAuthorizationError::InvalidProject
-            | BrokerProjectAuthorizationError::InvalidOperation => invalid_request(),
-            BrokerProjectAuthorizationError::Forbidden => {
-                Self::new(StatusCode::FORBIDDEN, "forbidden")
-            }
-            BrokerProjectAuthorizationError::InvalidPolicy => {
-                Self::new(StatusCode::SERVICE_UNAVAILABLE, "invalid_policy")
-            }
-            BrokerProjectAuthorizationError::Authentication(error) => match error {
-                BrokerAccessError::InvalidToken | BrokerAccessError::Expired => {
-                    Self::unauthenticated()
-                }
-                BrokerAccessError::InsufficientScope => {
-                    Self::new(StatusCode::FORBIDDEN, "insufficient_scope")
-                }
-                BrokerAccessError::Deadline => Self::new(StatusCode::GATEWAY_TIMEOUT, "deadline"),
-                BrokerAccessError::InvalidConfiguration => Self::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "authentication_unavailable",
-                ),
-            },
-            BrokerProjectAuthorizationError::Control(error)
-            | BrokerProjectAuthorizationError::Grants(ResourceGrantReadError::Control(error)) => {
-                control_failure(error, "authorization_unavailable")
-            }
-            BrokerProjectAuthorizationError::Grants(_) => {
-                Self::new(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable")
-            }
-        }
-    }
+    };
+    Ok(finish(
+        Router::new()
+            .route("/v1/project/access/authorize", post(authorize_project))
+            .with_state(Arc::new(state)),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -192,7 +111,7 @@ enum ModuleRequest {
     Ast,
     Hub,
 }
-impl From<ModuleRequest> for ProjectResourceModule {
+impl From<ModuleRequest> for Module {
     fn from(value: ModuleRequest) -> Self {
         match value {
             ModuleRequest::Task => Self::Task,
@@ -209,7 +128,7 @@ enum ActionRequest {
     Read,
     Write,
 }
-impl From<ActionRequest> for ProjectResourceAction {
+impl From<ActionRequest> for Action {
     fn from(value: ActionRequest) -> Self {
         match value {
             ActionRequest::Read => Self::Read,
@@ -229,85 +148,62 @@ struct ProjectResponse<'a> {
     module: &'static str,
     action: &'static str,
 }
-fn invalid_request() -> HttpFailure {
-    HttpFailure::new(StatusCode::BAD_REQUEST, "invalid_request")
+fn invalid_request() -> Error {
+    Error::invalid("invalid_request", "invalid project access request")
 }
 async fn authorize_project(
     State(state): State<Arc<ProjectState>>,
+    Authenticated(principal): Authenticated,
     mut request: Request,
-) -> Result<Response, HttpFailure> {
-    let config = &state.config;
-    let end = Instant::now()
-        .checked_add(config.request_timeout)
-        .ok_or_else(|| {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable")
-        })?;
-    let credential = bearer(request.headers())?;
+) -> Result<Response, Error> {
     if request.uri().query().is_some_and(|query| !query.is_empty()) {
         return Err(invalid_request());
     }
-    DefaultBodyLimit::max(config.body_bytes.get()).apply(&mut request);
-    let Json(input) = tokio::time::timeout_at(
-        end.into(),
-        Json::<ProjectRequest>::from_request(request, &state),
-    )
-    .await
-    .map_err(|_| HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"))?
-    .map_err(|error| match error.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => {
-            HttpFailure::new(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large")
-        }
-        StatusCode::UNSUPPORTED_MEDIA_TYPE => {
-            HttpFailure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type")
-        }
-        _ => invalid_request(),
-    })?;
-    // The real SQL producer owns COMMIT classification; no outer business timeout.
-    let verifier = &state.verifier;
-    let decision = match &state.backend {
-        BrokerProjectBackend::Postgres(store) => {
-            store
-                .broker_project_authorizer(verifier, config.grants_json_bytes)?
-                .authorize(
-                    credential.token(),
-                    &config.required_scopes,
-                    input.module.into(),
-                    input.action.into(),
-                    &input.project_id,
-                    end,
+    axum::extract::DefaultBodyLimit::max(state.config.body_bytes.get()).apply(&mut request);
+    within(state.config.request_timeout, async {
+        let Json(input) = Json::<ProjectRequest>::from_request(request, &())
+            .await
+            .map_err(|error| match error.status() {
+                StatusCode::PAYLOAD_TOO_LARGE => {
+                    Error::invalid("body_too_large", "the request body is too large")
+                        .with_status(StatusCode::PAYLOAD_TOO_LARGE)
+                }
+                StatusCode::UNSUPPORTED_MEDIA_TYPE => Error::invalid(
+                    "unsupported_media_type",
+                    "the request body must be application/json",
                 )
-                .await?
-        }
-        BrokerProjectBackend::Sqlite(store) => {
-            store
-                .broker_project_authorizer(verifier, config.grants_json_bytes)?
-                .authorize(
-                    credential.token(),
-                    &config.required_scopes,
-                    input.module.into(),
-                    input.action.into(),
-                    &input.project_id,
-                    end,
-                )
-                .await?
-        }
-    };
-    let principal = decision.principal();
-    Ok(Json(ProjectResponse {
-        subject: SubjectResponse {
-            issuer: principal.issuer(),
-            subject: principal.subject(),
-        },
-        project_id: decision.project_id(),
-        module: decision.module().as_str(),
-        action: decision.action().as_str(),
+                .with_status(StatusCode::UNSUPPORTED_MEDIA_TYPE),
+                _ => invalid_request(),
+            })?;
+        let (module, action): (Module, Action) = (input.module.into(), input.action.into());
+        state
+            .control
+            .authorize(
+                &principal,
+                Some(&input.project_id),
+                Capability::Project(module, action),
+            )
+            .await
+            .map_err(|e| match e.code {
+                "invalid_project" | "invalid_operation" => invalid_request(),
+                _ => e,
+            })?;
+        Ok(Json(ProjectResponse {
+            subject: SubjectResponse {
+                issuer: principal.issuer(),
+                subject: principal.subject(),
+            },
+            project_id: &input.project_id,
+            module: module.as_str(),
+            action: action.as_str(),
+        })
+        .into_response())
     })
-    .into_response())
+    .await
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use broker_control::ControlError;
     #[test]
     fn project_request_rejects_unknown_duplicate_and_case_aliases() {
         for raw in [
@@ -330,10 +226,9 @@ mod tests {
         }
     }
     #[test]
-    fn broker_configuration_and_failures_are_finite() {
+    fn broker_configuration_is_validated() {
         let mut config = BrokerProjectAuthorizationHttpConfig {
             required_scopes: vec![],
-            grants_json_bytes: NonZeroUsize::new(4096).unwrap(),
             body_bytes: NonZeroUsize::new(1024).unwrap(),
             request_timeout: Duration::from_secs(2),
         };
@@ -348,60 +243,6 @@ mod tests {
         assert!(!valid_broker_config(&config));
         config.request_timeout = Duration::MAX;
         assert!(!valid_broker_config(&config));
-        for (error, status, code) in [
-            (
-                BrokerAccessError::InvalidToken,
-                StatusCode::UNAUTHORIZED,
-                "unauthenticated",
-            ),
-            (
-                BrokerAccessError::Expired,
-                StatusCode::UNAUTHORIZED,
-                "unauthenticated",
-            ),
-            (
-                BrokerAccessError::InsufficientScope,
-                StatusCode::FORBIDDEN,
-                "insufficient_scope",
-            ),
-            (
-                BrokerAccessError::InvalidConfiguration,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "authentication_unavailable",
-            ),
-            (
-                BrokerAccessError::Deadline,
-                StatusCode::GATEWAY_TIMEOUT,
-                "deadline",
-            ),
-        ] {
-            let failure = HttpFailure::from(BrokerProjectAuthorizationError::Authentication(error));
-            assert_eq!(failure, HttpFailure::new(status, code));
-        }
-        for (control, status, code) in [
-            (
-                ControlError::Deadline,
-                StatusCode::GATEWAY_TIMEOUT,
-                "deadline",
-            ),
-            (
-                ControlError::Closed,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "closed",
-            ),
-            (
-                ControlError::OutcomeUncertain,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "outcome_uncertain",
-            ),
-        ] {
-            for error in [
-                BrokerProjectAuthorizationError::Control(control),
-                BrokerProjectAuthorizationError::Grants(ResourceGrantReadError::Control(control)),
-            ] {
-                assert_eq!(HttpFailure::from(error), HttpFailure::new(status, code));
-            }
-        }
         assert_eq!(
             format!("{config:?}"),
             "BrokerProjectAuthorizationHttpConfig([REDACTED])"

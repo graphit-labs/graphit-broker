@@ -1091,12 +1091,7 @@ async fn sqlite_rbac_native_ack_original_cancel_and_factor_expiry() {
     assert!(matches!(pending.as_mut().poll(&mut context), Poll::Pending));
     drop(pending);
     f.db.execute_batch("ROLLBACK").unwrap();
-    f.store
-        .resource_grants(n(65536))
-        .unwrap()
-        .read(end())
-        .await
-        .unwrap();
+    f.store.control(None).grants().await.unwrap();
     assert_eq!(roles(&f.db, "cancelled"), 0);
 
     let mut issuer = ingress::upstream::UpstreamFixture::new().await;

@@ -1,32 +1,17 @@
-//! Installation inventory data. Construction grants no authentication or authorization.
-use crate::ControlError;
+//! Installation inventories: what each installation serves, owned by the principal that
+//! registered it.
+use crate::error::Error;
 use std::fmt;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InstanceRegistryError {
-    InvalidOwner,
-    InvalidInventory,
-    OwnerConflict,
-    MalformedStored,
-    Control(ControlError),
+pub(crate) fn invalid_inventory() -> Error {
+    Error::invalid("invalid_inventory", "invalid installation inventory")
 }
-impl From<ControlError> for InstanceRegistryError {
-    fn from(value: ControlError) -> Self {
-        Self::Control(value)
-    }
+pub(crate) fn owner_conflict() -> Error {
+    Error::conflict(
+        "owner_conflict",
+        "the installation belongs to another owner",
+    )
 }
-impl fmt::Display for InstanceRegistryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidOwner => f.write_str("invalid installation owner data"),
-            Self::InvalidInventory => f.write_str("invalid installation inventory"),
-            Self::OwnerConflict => f.write_str("installation belongs to another owner"),
-            Self::MalformedStored => f.write_str("stored installation inventory is invalid"),
-            Self::Control(value) => value.fmt(f),
-        }
-    }
-}
-impl std::error::Error for InstanceRegistryError {}
 
 /// Literal principal identity data; the server must obtain it from verified authentication.
 pub struct InstanceOwner {
@@ -34,9 +19,12 @@ pub struct InstanceOwner {
     subject: String,
 }
 impl InstanceOwner {
-    pub fn new(issuer: &str, subject: &str) -> Result<Self, InstanceRegistryError> {
+    pub fn new(issuer: &str, subject: &str) -> Result<Self, Error> {
         if !valid_owner_value(issuer, 1024) || !valid_owner_value(subject, 512) {
-            return Err(InstanceRegistryError::InvalidOwner);
+            return Err(Error::invalid(
+                "invalid_owner",
+                "invalid installation owner",
+            ));
         }
         Ok(Self {
             issuer: issuer.to_owned(),
@@ -87,20 +75,17 @@ pub struct InstanceProjectVersions {
     versions: Vec<String>,
 }
 impl InstanceProjectVersions {
-    pub fn new(
-        project_id: String,
-        mut versions: Vec<String>,
-    ) -> Result<Self, InstanceRegistryError> {
+    pub fn new(project_id: String, mut versions: Vec<String>) -> Result<Self, Error> {
         if !canonical_project_id(&project_id)
             || versions.is_empty()
             || i64::try_from(versions.len()).is_err()
             || versions.iter().any(|value| !canonical_version(value))
         {
-            return Err(InstanceRegistryError::InvalidInventory);
+            return Err(invalid_inventory());
         }
         versions.sort();
         if versions.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(InstanceRegistryError::InvalidInventory);
+            return Err(invalid_inventory());
         }
         Ok(Self {
             project_id,
@@ -125,16 +110,16 @@ impl InstanceInventory {
     pub fn new(
         instance_id: String,
         mut projects: Vec<InstanceProjectVersions>,
-    ) -> Result<Self, InstanceRegistryError> {
+    ) -> Result<Self, Error> {
         if !canonical_instance_id(&instance_id) {
-            return Err(InstanceRegistryError::InvalidInventory);
+            return Err(invalid_inventory());
         }
         projects.sort_by(|a, b| a.project_id.cmp(&b.project_id));
         if projects
             .windows(2)
             .any(|pair| pair[0].project_id == pair[1].project_id)
         {
-            return Err(InstanceRegistryError::InvalidInventory);
+            return Err(invalid_inventory());
         }
         Ok(Self {
             instance_id,
@@ -155,27 +140,13 @@ pub enum RegistrationChange {
     Updated,
     Unchanged,
 }
-/// Returned only after confirmed COMMIT. This result contains no owner or authority.
+/// A committed registration.
 #[derive(Debug, Eq, PartialEq)]
 pub struct RegistrationResult {
-    pub(crate) change: RegistrationChange,
-    pub(crate) instance_id: String,
-    pub(crate) created_at: i64,
-    pub(crate) updated_at: i64,
-}
-impl RegistrationResult {
-    pub fn change(&self) -> RegistrationChange {
-        self.change
-    }
-    pub fn instance_id(&self) -> &str {
-        &self.instance_id
-    }
-    pub fn created_at_micros(&self) -> i64 {
-        self.created_at
-    }
-    pub fn updated_at_micros(&self) -> i64 {
-        self.updated_at
-    }
+    pub change: RegistrationChange,
+    pub instance_id: String,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 #[cfg(test)]
@@ -196,8 +167,8 @@ mod tests {
             ("i\0".into(), "s".into()),
         ] {
             assert_eq!(
-                InstanceOwner::new(&issuer, &subject).unwrap_err(),
-                InstanceRegistryError::InvalidOwner
+                InstanceOwner::new(&issuer, &subject).unwrap_err().code,
+                "invalid_owner"
             );
         }
     }
@@ -207,8 +178,8 @@ mod tests {
         assert!(InstanceInventory::new("A".repeat(128), vec![]).is_ok());
         for id in ["", " x", "x ", "_x", "x-", "x/y", "é", &"A".repeat(129)] {
             assert_eq!(
-                InstanceInventory::new(id.into(), vec![]).unwrap_err(),
-                InstanceRegistryError::InvalidInventory
+                InstanceInventory::new(id.into(), vec![]).unwrap_err().code,
+                "invalid_inventory"
             );
         }
     }
@@ -221,8 +192,10 @@ mod tests {
             " 01D39ZY06FGSCTVN4T2V9PKHFZ",
         ] {
             assert_eq!(
-                InstanceProjectVersions::new(id.into(), vec!["main".into()]).unwrap_err(),
-                InstanceRegistryError::InvalidInventory
+                InstanceProjectVersions::new(id.into(), vec!["main".into()])
+                    .unwrap_err()
+                    .code,
+                "invalid_inventory"
             );
         }
         for versions in [
@@ -234,8 +207,10 @@ mod tests {
             vec!["main".into(), "main".into()],
         ] {
             assert_eq!(
-                InstanceProjectVersions::new(PROJECT.into(), versions).unwrap_err(),
-                InstanceRegistryError::InvalidInventory
+                InstanceProjectVersions::new(PROJECT.into(), versions)
+                    .unwrap_err()
+                    .code,
+                "invalid_inventory"
             );
         }
         let values = InstanceProjectVersions::new(
@@ -250,8 +225,10 @@ mod tests {
     fn duplicate_projects_are_not_merged_silently() {
         let project = || InstanceProjectVersions::new(PROJECT.into(), vec!["main".into()]).unwrap();
         assert_eq!(
-            InstanceInventory::new("station".into(), vec![project(), project()]).unwrap_err(),
-            InstanceRegistryError::InvalidInventory
+            InstanceInventory::new("station".into(), vec![project(), project()])
+                .unwrap_err()
+                .code,
+            "invalid_inventory"
         );
     }
 }

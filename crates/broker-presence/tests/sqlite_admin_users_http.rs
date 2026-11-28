@@ -613,12 +613,7 @@ async fn sqlite_users_http_failure_categories_do_not_release_credentials() {
     assert!(!String::from_utf8_lossy(&r.body).contains("gb_sc_"));
     assert!(r.json().get("token").is_none());
     gate.release();
-    f.store
-        .resource_grants(n(65536))
-        .unwrap()
-        .read(end())
-        .await
-        .unwrap();
+    f.store.control(None).grants().await.unwrap();
     stop.send(()).unwrap();
     task.await.unwrap().unwrap();
     f.db.execute(

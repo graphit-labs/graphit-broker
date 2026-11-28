@@ -1,5 +1,5 @@
 use broker_test_support::server::Server;
-#[path = "../../broker-control/tests/support/sqlite_storage_admission_fixture.rs"]
+#[path = "support/sqlite_storage_fixture.rs"]
 #[allow(
     dead_code,
     reason = "shared physical fixtures serve independent SQL and HTTP targets"
@@ -9,11 +9,8 @@ use axum::{
     body::{Body, Bytes},
     http::{Request, StatusCode, header},
 };
-use broker_control::{StorageModule, StorageScope};
-use broker_presence::{
-    BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig,
-    sqlite_storage_credentials_router,
-};
+use broker_control::{Module, StorageScope};
+use broker_presence::StorageCredentialsHttpConfig;
 use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
     AwsStorageRouteConfig, PrivateStaticCredentials, StorageCredentialsService,
@@ -45,6 +42,7 @@ struct Reply {
     challenge: Option<String>,
 }
 impl Reply {
+    #[track_caller]
     fn error(self, status: u16, code: &str) {
         assert_eq!(
             self.status.as_u16(),
@@ -52,10 +50,7 @@ impl Reply {
             "actual finite code {}",
             self.data["error"]["code"].as_str().unwrap_or("[non-error]")
         );
-        assert!(
-            self.data == json!({"error":{"code":code}}),
-            "finite error shape"
-        );
+        assert_eq!(self.data["error"]["code"], code, "finite error shape");
         let challenge = if status == 401 {
             Some("Bearer")
         } else if code == "insufficient_scope" {
@@ -211,10 +206,10 @@ fn body(scope: &StorageScope) -> Body {
         .to_string(),
     )
 }
-fn native_config(enabled: bool) -> BrokerStorageCredentialsHttpConfig {
-    BrokerStorageCredentialsHttpConfig {
+fn native_config(enabled: bool) -> StorageCredentialsHttpConfig {
+    StorageCredentialsHttpConfig {
+        audience: "storage-api".into(),
         required_scopes: vec!["storage".into()],
-        grants_json_bytes: n(65536),
         default_route: if enabled {
             "configured".into()
         } else {
@@ -225,16 +220,14 @@ fn native_config(enabled: bool) -> BrokerStorageCredentialsHttpConfig {
         enabled,
     }
 }
-fn local_config(enabled: bool) -> LocalStorageCredentialsHttpConfig {
-    LocalStorageCredentialsHttpConfig {
+fn local_config(enabled: bool) -> StorageCredentialsHttpConfig {
+    StorageCredentialsHttpConfig {
         required_scopes: vec!["storage".into()],
         audience: if enabled {
             AUDIENCE.into()
         } else {
             String::new()
         },
-        identity_json_bytes: n(8192),
-        grants_json_bytes: n(65536),
         default_route: if enabled {
             "configured".into()
         } else {
@@ -316,11 +309,10 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
         &minio.bucket,
     ));
     let verifier = Arc::new(f.signer.verifier());
-    let router = sqlite_storage_credentials_router(
+    let router = storage_routers::sqlite(
         f.store.clone(),
         verifier.clone(),
         Some(issuer.clone()),
-        native_config(true),
         local_config(true),
     )
     .unwrap();
@@ -337,11 +329,22 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
     {
         let (authorization, opaque_raw) = raw;
         for (index, scope) in all_scopes.iter().enumerate() {
-            let roots = if let Some(opaque_raw) = opaque_raw {
-                opaque(&f, opaque_raw, scope).await.unwrap().access[0].clone()
-            } else {
-                native(&f, raw_token(&bearer), scope).await.unwrap().access[0].clone()
+            let accept = broker_control::Accept {
+                native: true,
+                local: Some(AUDIENCE.into()),
+                scopes: vec!["storage".into()],
             };
+            let control = f.store.control(Some(verifier.clone()));
+            let principal = control
+                .authenticate(opaque_raw.unwrap_or(raw_token(&bearer)), &accept)
+                .await
+                .unwrap();
+            let roots = control
+                .storage_grant(&principal, scope, "configured")
+                .await
+                .unwrap()
+                .prefixes(broker_control::StorageOperation::Read)
+                .to_vec();
             let keys = post(server.address, &[authorization.as_str()], body(scope))
                 .await
                 .credentials(scope, f.revision());
@@ -364,13 +367,13 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
                     .await
                     .is_err()
             );
-            if kind == 0 && scope.module() == StorageModule::Task {
+            if kind == 0 && scope.module() == Module::Task {
                 retained = Some((keys, object));
             }
         }
     }
     let (task_keys, object) = retained.unwrap();
-    let task_scope = StorageScope::project(A, StorageModule::Task).unwrap();
+    let task_scope = StorageScope::project(A, Module::Task).unwrap();
     f.clear();
     f.grant(
         "read-only",
@@ -486,38 +489,20 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
     let bearer = Zeroizing::new(format!("Bearer {}", raw.as_str()));
     let access = Zeroizing::new(format!("Bearer {}", f.access.as_str()));
     assert!(
-        storage_routers::sqlite_native(
-            f.store.clone(),
-            verifier.clone(),
-            None,
-            native_config(true)
-        )
-        .is_err()
-    );
-    assert!(
-        storage_routers::sqlite_local(f.store.clone(), verifier.clone(), None, local_config(true))
+        storage_routers::sqlite(f.store.clone(), verifier.clone(), None, native_config(true))
             .is_err()
     );
-    let mut mismatched = local_config(true);
-    mismatched.body_bytes = n(2);
     assert!(
-        sqlite_storage_credentials_router(
-            f.store.clone(),
-            verifier.clone(),
-            Some(issuer.clone()),
-            native_config(true),
-            mismatched
-        )
-        .is_err()
+        storage_routers::sqlite(f.store.clone(), verifier.clone(), None, local_config(true))
+            .is_err()
     );
     let mut zero = native_config(false);
     zero.request_timeout = Duration::ZERO;
-    assert!(storage_routers::sqlite_native(f.store.clone(), verifier.clone(), None, zero).is_err());
-    let router = sqlite_storage_credentials_router(
+    assert!(storage_routers::sqlite(f.store.clone(), verifier.clone(), None, zero).is_err());
+    let router = storage_routers::sqlite(
         f.store.clone(),
         verifier.clone(),
         Some(issuer.clone()),
-        native_config(true),
         local_config(true),
     )
     .unwrap();
@@ -631,7 +616,7 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
     let mut short_config = native_config(true);
     short_config.request_timeout = Duration::from_millis(120);
     let deadline = Server::start(
-        storage_routers::sqlite_native(
+        storage_routers::sqlite(
             f.store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -646,14 +631,7 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
     deadline.stop().await;
     f.store.shutdown(end()).await.unwrap();
     let disabled = Server::start(
-        sqlite_storage_credentials_router(
-            f.store.clone(),
-            verifier,
-            None,
-            native_config(false),
-            local_config(false),
-        )
-        .unwrap(),
+        storage_routers::sqlite(f.store.clone(), verifier, None, local_config(false)).unwrap(),
     )
     .await;
     post(disabled.address, &[], pending())

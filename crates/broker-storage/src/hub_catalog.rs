@@ -1,7 +1,7 @@
 //! Metadata-only discovery. No caller-selected storage route or issued S3 grant.
 use crate::StorageCredentialsService;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use broker_control::{HubAccessResolution, StorageAdmissionError};
+use broker_control::{Error, HubAccess};
 use futures_util::StreamExt;
 use object_store::{
     ObjectStoreExt,
@@ -10,7 +10,7 @@ use object_store::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fmt, num::NonZeroUsize, sync::Arc, time::Instant};
+use std::{collections::BTreeSet, fmt, num::NonZeroUsize, sync::Arc};
 
 #[derive(Debug)]
 pub enum HubCatalogError {
@@ -19,7 +19,7 @@ pub enum HubCatalogError {
     RestartRequired,
     InvalidMetadata,
     Authorization,
-    Access(broker_control::HubAccessError),
+    Access(Error),
     ConflictingRoutes,
     Storage,
     Deadline,
@@ -78,14 +78,11 @@ fn project_id(id: &str) -> bool {
 fn key(prefix: &str, id: &str) -> String {
     format!("{prefix}/v1/projects/{id}/hub/metadata/project.json")
 }
-fn checked(resolved: &mut HubAccessResolution<'_>, end: Instant) -> Result<(), HubCatalogError> {
-    if Instant::now() >= end {
-        return Err(HubCatalogError::Deadline);
-    }
+fn checked(resolved: &HubAccess) -> Result<(), HubCatalogError> {
     resolved.check().map_err(HubCatalogError::Access)
 }
-fn route_error(e: StorageAdmissionError) -> HubCatalogError {
-    if e == StorageAdmissionError::ConflictingRoutes {
+fn route_error(e: Error) -> HubCatalogError {
+    if e.code == "conflicting_routes" {
         HubCatalogError::ConflictingRoutes
     } else {
         HubCatalogError::Authorization
@@ -105,12 +102,11 @@ impl HubCatalogReader {
     }
     pub async fn page(
         &self,
-        resolved: &mut HubAccessResolution<'_>,
+        resolved: &HubAccess,
         default: &str,
         q: HubCatalogQuery,
-        end: Instant,
     ) -> Result<HubCatalogPage, HubCatalogError> {
-        checked(resolved, end)?;
+        checked(resolved)?;
         if !(1..=1000).contains(&q.limit)
             || q.id.as_deref().is_some_and(|id| !project_id(id))
             || q.id.is_some() && q.name_prefix.is_some()
@@ -127,7 +123,7 @@ impl HubCatalogReader {
                 q.name_prefix.as_deref(),
                 q.limit,
                 resolved.subject(),
-                resolved.authorization_revision(),
+                &resolved.authorization_revision(),
                 &routes,
             ))
             .map_err(|_| HubCatalogError::InvalidQuery)?,
@@ -175,7 +171,7 @@ impl HubCatalogReader {
                 .map_or_else(String::new, |(_, after)| after.clone());
             let all = resolved.catalog_route_all(route, default) && q.id.is_none();
             loop {
-                checked(resolved, end)?;
+                checked(resolved)?;
                 let (ids, more) = if all {
                     self.candidates(route, &after, q.limit.min(999) + 1).await?
                 } else {
@@ -201,7 +197,7 @@ impl HubCatalogReader {
                     break;
                 }
                 for id in &ids {
-                    checked(resolved, end)?;
+                    checked(resolved)?;
                     after = id.clone();
                     if resolved.catalog_route(id, default).map_err(route_error)?
                         != Some(route.as_str())
@@ -211,7 +207,7 @@ impl HubCatalogReader {
                     let Some(project) = self.project(route, id).await? else {
                         continue;
                     };
-                    checked(resolved, end)?;
+                    checked(resolved)?;
                     if q.name_prefix
                         .as_ref()
                         .is_some_and(|prefix| !project.name.starts_with(prefix))
@@ -242,7 +238,7 @@ impl HubCatalogReader {
                 }
             }
         }
-        checked(resolved, end)?;
+        checked(resolved)?;
         Ok(HubCatalogPage {
             v: 1,
             subject: resolved.subject().into(),

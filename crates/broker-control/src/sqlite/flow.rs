@@ -1,17 +1,5 @@
-mod instance_candidates;
-mod local_instance_registration;
-mod local_inventory_list;
-mod local_inventory_read;
-pub use instance_candidates::SqliteInstanceInventoryCandidates;
-pub use local_instance_registration::SqliteLocalInstanceRegistrar;
-pub use local_inventory_list::SqliteLocalInstanceInventoryLister;
-pub use local_inventory_read::SqliteLocalInstanceInventoryReader;
 mod admin_users;
 pub use admin_users::SqliteAdminUsers;
-mod hub_access;
-mod storage_admission;
-pub use hub_access::{SqliteBrokerHubAccessResolver, SqliteLocalHubAccessResolver};
-pub use storage_admission::{SqliteBrokerStorageAuthorizer, SqliteLocalStorageAuthorizer};
 mod admin_rbac;
 pub use admin_rbac::SqliteAdminRbac;
 mod admin_grants;
@@ -48,34 +36,16 @@ mod oidc_tokens;
 pub use oidc_authorization::SqliteOidcAuthorizationService;
 pub use oidc_refresh::SqliteOidcRefresh;
 pub use oidc_token_exchange::SqliteOidcTokenExchange;
-mod broker_instance_inventory_read;
-mod broker_instance_registration;
-mod broker_now_channel;
-pub use broker_instance_inventory_read::SqliteBrokerInstanceInventoryReader;
-pub use broker_instance_registration::SqliteBrokerInstanceRegistrar;
-pub use broker_now_channel::SqliteNowChannelAuthorizer;
-mod local_bearer;
-mod local_bearer_verifier;
-mod project_authorization;
-pub use local_bearer_verifier::SqliteLocalBearerVerifier;
-pub use project_authorization::SqliteLocalProjectAuthorizer;
 mod admin_cookie_session;
 mod admin_local_observer;
 pub use admin_cookie_session::{SqliteAdminCookieSessions, SqliteLocalAdminCookieSessions};
-mod broker_project_authorization;
-pub use broker_project_authorization::SqliteBrokerProjectAuthorizer;
-mod instance_read;
-pub use instance_read::SqliteInstanceInventories;
 mod oidc_registration;
 pub use oidc_registration::SqliteOidcRegistrationService;
 mod session;
 pub use session::SqliteAdminSessions;
 mod identity;
-mod instances;
-mod resource_grants;
 mod roles;
 pub use identity::SqliteLocalIdentities;
-pub use resource_grants::SqliteResourceGrants;
 mod local_administrator;
 mod local_auth;
 mod local_password;
@@ -122,6 +92,18 @@ impl SqliteControlStore {
     /// The database layer over the same SQLite owner.
     pub fn db(&self) -> &Db {
         &self.db
+    }
+    pub(crate) fn digester(&self) -> &CredentialDigester {
+        &self.digester
+    }
+    /// Authentication and authorization over this store, trusting `native` JWT keys.
+    pub fn control(&self, native: Option<Arc<crate::BrokerAccessVerifier>>) -> crate::Control {
+        crate::Control::new(
+            self.db.clone(),
+            self.digester.clone(),
+            native,
+            self.executor.operation(),
+        )
     }
     pub async fn save_flow(
         &self,

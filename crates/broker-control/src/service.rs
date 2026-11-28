@@ -24,12 +24,6 @@ mod admin_local_bearer_session;
 pub(crate) mod admin_upstream_session;
 pub use admin_local_bearer_session::PostgresAdminLocalBearerSessions;
 pub use admin_upstream_session::PostgresAdminUpstreamSessions;
-mod now_channel;
-pub use now_channel::PostgresNowChannelAuthorizer;
-mod broker_instance_inventory_read;
-pub use broker_instance_inventory_read::PostgresBrokerInstanceInventoryReader;
-mod broker_instance_registration;
-pub use broker_instance_registration::PostgresBrokerInstanceRegistrar;
 mod oidc_registration;
 pub use oidc_registration::PostgresOidcRegistrationService;
 pub(crate) mod oidc_access_snapshot;
@@ -56,38 +50,9 @@ mod local_administrator;
 mod local_password;
 pub use local_password::PostgresAdmittedLocalPasswords;
 pub use local_password::PostgresLocalPasswordVerifier;
-mod broker_project_authorization;
-pub use broker_project_authorization::PostgresBrokerProjectAuthorizer;
-mod broker_presence_authorization;
-pub use broker_presence_authorization::PostgresBrokerPresenceAuthorizer;
-mod hub_access;
-pub use hub_access::{PostgresBrokerHubAccessResolver, PostgresLocalHubAccessResolver};
-mod storage_admission;
-pub use storage_admission::{PostgresBrokerStorageAuthorizer, PostgresLocalStorageAuthorizer};
 mod identity;
-mod instance_candidates;
-pub use instance_candidates::PostgresInstanceInventoryCandidates;
-mod instance_inventory_read;
-pub use instance_inventory_read::PostgresLocalInstanceInventoryReader;
-mod instance_list;
-pub use instance_list::PostgresLocalInstanceInventoryLister;
-mod instance_read;
-pub use instance_read::PostgresInstanceInventories;
-mod instance_registration;
-mod instances;
-pub use instance_registration::PostgresLocalInstanceRegistrar;
-mod local_bearer;
 mod oidc_access_grant;
 pub use oidc_access_grant::PostgresOidcAccessGrants;
-mod local_bearer_verifier;
-mod presence_authorization;
-mod project_authorization;
-pub use presence_authorization::PostgresLocalPresenceAuthorizer;
-pub use project_authorization::PostgresLocalProjectAuthorizer;
-mod resource_grants;
-pub use local_bearer::PostgresLocalBearerStates;
-pub use local_bearer_verifier::PostgresLocalBearerVerifier;
-pub use resource_grants::PostgresResourceGrants;
 mod roles;
 pub use identity::PostgresLocalIdentities;
 
@@ -107,7 +72,10 @@ use sqlx_core::{pool::PoolConnection, row::Row};
 use sqlx_postgres::{PgConnection, PgPool, Postgres};
 use std::{
     fmt,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 use zeroize::Zeroizing;
@@ -133,7 +101,7 @@ pub struct PostgresControlStore {
     /// The pool behind `db`, for flows not yet ported to the database layer.
     pool: PgPool,
     db: Db,
-    digester: CredentialDigester,
+    digester: Arc<CredentialDigester>,
     budgets: PoolConfig,
     limits: FlowLimits,
 }
@@ -181,7 +149,7 @@ impl PostgresControlStore {
         Ok(Self {
             pool: pool.clone(),
             db,
-            digester,
+            digester: Arc::new(digester),
             budgets: config.pool,
             limits: config.flows,
         })
@@ -189,6 +157,18 @@ impl PostgresControlStore {
     /// The database layer over the same pool.
     pub fn db(&self) -> &Db {
         &self.db
+    }
+    pub(crate) fn digester(&self) -> &CredentialDigester {
+        &self.digester
+    }
+    /// Authentication and authorization over this store, trusting `native` JWT keys.
+    pub fn control(&self, native: Option<Arc<crate::BrokerAccessVerifier>>) -> crate::Control {
+        crate::Control::new(
+            self.db.clone(),
+            self.digester.clone(),
+            native,
+            self.budgets.operation_timeout,
+        )
     }
 
     pub async fn save_flow(

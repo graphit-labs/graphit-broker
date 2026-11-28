@@ -108,13 +108,10 @@ async fn hub_catalog_s3_short_truncated_page_continues_after_prefix_skip() {
     let jwt = format!("Bearer {}", signer.sign(&signer.claims()));
     let server = Server::start(
         broker_presence::hub_catalog_router(
-            store.clone(),
-            Arc::new(signer.verifier()),
+            Arc::new(store.control(Some(Arc::new(signer.verifier())))),
             reader,
             broker_presence::HubCatalogHttpConfig {
                 audience: "explicit-audience".into(),
-                identity_json_bytes: n(8192),
-                grants_json_bytes: n(65536),
                 default_route: "s3page".into(),
                 query_bytes: n(8192),
                 request_timeout: Duration::from_secs(4),

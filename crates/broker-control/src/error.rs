@@ -159,6 +159,24 @@ impl Error {
     pub fn duplicate() -> Self {
         Self::conflict("duplicate", "the record already exists")
     }
+    /// Names the step that failed when the cause is a generic persistence or stored-data
+    /// failure. Deadline, closed, uncertain and caller errors keep their own codes.
+    pub fn context(self, code: &'static str) -> Self {
+        match self.code {
+            "storage" | "corrupt_row" | "connection" => {
+                Self::unavailable(code, "the operation is temporarily unavailable")
+            }
+            _ => self,
+        }
+    }
+    /// No valid credential was presented.
+    pub fn unauthorized() -> Self {
+        Self::unauthenticated("unauthenticated", "authentication required")
+    }
+    /// The caller is authenticated but the current grants do not allow the operation.
+    pub fn denied() -> Self {
+        Self::forbidden("forbidden", "access denied")
+    }
     /// The RFC 6749 §5.2 body: `{"error": code, "error_description": message}`.
     pub fn oauth(&self) -> Response {
         #[derive(Serialize)]

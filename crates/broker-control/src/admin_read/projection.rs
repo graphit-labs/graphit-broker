@@ -2,7 +2,7 @@
 use crate::{
     AdminReadError as Error, AdminReadKind, ControlError, SessionPrincipal, SessionProfile,
     identity::{safe_identity_segment, valid_identity_subject},
-    resource_policy::HubResourcePolicy,
+    resource_policy::{Policy, Who},
 };
 use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -246,11 +246,19 @@ pub(crate) fn projects_payload(
     let kind = AdminReadKind::Projects;
     check(end)?;
     let value = {
-        let policy =
-            HubResourcePolicy::compile(snapshot, end).map_err(|_| Error::Projection(kind))?;
-        let indices = policy
-            .admin_catalog_rules(profile, principal, end)
-            .map_err(|_| Error::Projection(kind))?;
+        let policy = Policy::compile(snapshot);
+        let who = Who {
+            issuer: &principal.issuer,
+            subject: &profile.subject,
+            username: Some(&principal.username),
+            organization: Some(&principal.organization),
+            teams: &principal.teams,
+        };
+        let indices: Vec<usize> = policy
+            .hub_matches(Some(who))
+            .map_err(|_| Error::Projection(kind))?
+            .map(|(index, _)| index)
+            .collect();
         let mut all = false;
         for index in &indices {
             check(end)?;

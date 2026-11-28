@@ -290,7 +290,6 @@ impl CaptchaView {
 struct ProjectView {
     enabled: bool,
     required_scopes: Vec<String>,
-    grants_json_bytes: NonZeroUsize,
     body_bytes: NonZeroUsize,
     request_timeout: Time,
 }
@@ -308,39 +307,28 @@ struct PresenceView {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum PresenceAuthenticationView {
     BrokerJwt {},
-    LocalOpaque {
-        audience: String,
-        identity_json_bytes: NonZeroUsize,
-        list: ListView,
-    },
+    LocalOpaque { audience: String, list: ListView },
 }
 #[derive(Serialize)]
 struct PublishView {
     required_scopes: Vec<String>,
-    grants_json_bytes: NonZeroUsize,
     body_bytes: NonZeroUsize,
     request_timeout: Time,
 }
 #[derive(Serialize)]
 struct ReadView {
     required_scopes: Vec<String>,
-    grants_json_bytes: NonZeroUsize,
-    inventory_json_bytes: NonZeroUsize,
     request_timeout: Time,
 }
 #[derive(Serialize)]
 struct ListView {
     required_scopes: Vec<String>,
-    grants_json_bytes: NonZeroUsize,
-    inventory_json_bytes: NonZeroUsize,
     query_bytes: NonZeroUsize,
     request_timeout: Time,
 }
 #[derive(Serialize)]
 struct RealtimeView {
     required_scopes: Vec<String>,
-    grants_json_bytes: NonZeroUsize,
-    inventory_json_bytes: NonZeroUsize,
     command_bytes: NonZeroUsize,
     outbound_bytes: NonZeroUsize,
     operation_timeout: Time,
@@ -693,7 +681,6 @@ impl Deployment {
         self.project_access = project.map(|p| ProjectView {
             enabled: true,
             required_scopes: p.required_scopes.clone(),
-            grants_json_bytes: p.grants_json_bytes,
             body_bytes: p.body_bytes,
             request_timeout: Time(p.request_timeout),
         });
@@ -703,38 +690,28 @@ impl Deployment {
                 PreparedPresenceAuthentication::BrokerJwt => {
                     PresenceAuthenticationView::BrokerJwt {}
                 }
-                PreparedPresenceAuthentication::LocalOpaque {
-                    audience,
-                    identity_json_bytes,
-                    list,
-                } => PresenceAuthenticationView::LocalOpaque {
-                    audience: audience.clone(),
-                    identity_json_bytes: *identity_json_bytes,
-                    list: ListView {
-                        required_scopes: list.required_scopes.clone(),
-                        grants_json_bytes: list.grants_json_bytes,
-                        inventory_json_bytes: list.inventory_json_bytes,
-                        query_bytes: list.query_bytes,
-                        request_timeout: Time(list.request_timeout),
-                    },
-                },
+                PreparedPresenceAuthentication::LocalOpaque { audience, list } => {
+                    PresenceAuthenticationView::LocalOpaque {
+                        audience: audience.clone(),
+                        list: ListView {
+                            required_scopes: list.required_scopes.clone(),
+                            query_bytes: list.query_bytes,
+                            request_timeout: Time(list.request_timeout),
+                        },
+                    }
+                }
             },
             publish: PublishView {
                 required_scopes: p.publish.required_scopes.clone(),
-                grants_json_bytes: p.publish.grants_json_bytes,
                 body_bytes: p.publish.body_bytes,
                 request_timeout: Time(p.publish.request_timeout),
             },
             read: ReadView {
                 required_scopes: p.read.required_scopes.clone(),
-                grants_json_bytes: p.read.grants_json_bytes,
-                inventory_json_bytes: p.read.inventory_json_bytes,
                 request_timeout: Time(p.read.request_timeout),
             },
             realtime: RealtimeView {
                 required_scopes: p.realtime.required_scopes.clone(),
-                grants_json_bytes: p.realtime.grants_json_bytes,
-                inventory_json_bytes: p.realtime.inventory_json_bytes,
                 command_bytes: p.realtime.command_bytes,
                 outbound_bytes: p.realtime.outbound_bytes,
                 operation_timeout: Time(p.realtime.operation_timeout),

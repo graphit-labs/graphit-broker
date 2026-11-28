@@ -1,5 +1,5 @@
 //! Broker-wide instruction drafts and the authenticated sync projection.
-use crate::{HttpFailure, authentication_failure, bearer, hub_access};
+use crate::{HttpFailure, authentication_failure, bearer};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Request, State},
@@ -67,6 +67,11 @@ fn validate(document: &Document) -> Result<(), HttpFailure> {
     Ok(())
 }
 
+fn deadline(timeout: std::time::Duration) -> Result<std::time::Instant, HttpFailure> {
+    std::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(unavailable)
+}
 fn unavailable() -> HttpFailure {
     HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "instructions_unavailable")
 }
@@ -154,7 +159,7 @@ async fn sync(
 ) -> Result<Response, HttpFailure> {
     let bearer = bearer(&headers).map_err(|_| HttpFailure::unauthenticated())?;
     let raw = bearer.token();
-    let end = hub_access::deadline(state.config.timeout)?;
+    let end = deadline(state.config.timeout)?;
     let config = &state.config;
     if raw.starts_with("gb_at_") || raw.starts_with("gb_sc_") {
         let result = match &state.store {
@@ -208,7 +213,7 @@ async fn admin_session(
     let raw = crate::admin_session::cookie_credential(headers)
         .map_err(|_| HttpFailure::unauthenticated())?
         .ok_or_else(HttpFailure::unauthenticated)?;
-    let end = hub_access::deadline(state.config.timeout)?;
+    let end = deadline(state.config.timeout)?;
     let cookie = state.config.cookie;
     let session = match &state.store {
         InstructionStore::Postgres(store) => {

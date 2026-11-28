@@ -10,9 +10,9 @@ use broker_control::{
 };
 use broker_presence::{
     AdminCookieHttpConfig, AdminLocalBearerHttpConfig, AdminSessionHttpConfig,
-    BrokerOwnReadHttpConfig, BrokerProjectAuthorizationHttpConfig, BrokerPublishHttpConfig,
-    InstanceInventoryListHttpConfig, LocalLoginRuntime, OidcRegistrationHttpConfig,
-    OidcTokenHttpConfig, RealtimeHttpConfig, SqliteLocalLoginRuntime,
+    BrokerProjectAuthorizationHttpConfig, InventoryListConfig, InventoryPublishConfig,
+    InventoryReadConfig, LocalLoginRuntime, OidcRegistrationHttpConfig, OidcTokenHttpConfig,
+    RealtimeHttpConfig, SqliteLocalLoginRuntime,
 };
 use broker_security::{CredentialDigester, DigestLimits, LocalMfaProtector, LocalPasswordHasher};
 use broker_storage::{
@@ -214,14 +214,13 @@ pub(crate) enum PreparedPresenceAuthentication {
     BrokerJwt,
     LocalOpaque {
         audience: String,
-        identity_json_bytes: NonZeroUsize,
-        list: InstanceInventoryListHttpConfig,
+        list: InventoryListConfig,
     },
 }
 pub(crate) struct PreparedPresence {
     pub authentication: PreparedPresenceAuthentication,
-    pub publish: BrokerPublishHttpConfig,
-    pub read: BrokerOwnReadHttpConfig,
+    pub publish: InventoryPublishConfig,
+    pub read: InventoryReadConfig,
     pub realtime: RealtimeHttpConfig,
     pub heartbeat_timeout: Duration,
     pub broadcast_capacity: NonZeroUsize,
@@ -298,40 +297,27 @@ impl Presence {
                 presence_sql_cap(list.inventory_json_bytes)?;
                 presence_scopes(&list.required_scopes, false)?;
                 isize::try_from(list.query_bytes.get()).map_err(|_| ServerError::Configuration)?;
-                let list = InstanceInventoryListHttpConfig {
-                    audience: audience.clone(),
-                    identity_json_bytes,
+                let list = InventoryListConfig {
                     required_scopes: list.required_scopes,
-                    grants_json_bytes: list.grants_json_bytes,
-                    inventory_json_bytes: list.inventory_json_bytes,
                     query_bytes: list.query_bytes,
                     request_timeout: list.request_timeout.0,
                 };
-                PreparedPresenceAuthentication::LocalOpaque {
-                    audience,
-                    identity_json_bytes,
-                    list,
-                }
+                PreparedPresenceAuthentication::LocalOpaque { audience, list }
             }
         };
         Ok(PreparedPresence {
             authentication,
-            publish: BrokerPublishHttpConfig {
+            publish: InventoryPublishConfig {
                 required_scopes: publish.required_scopes,
-                grants_json_bytes: publish.grants_json_bytes,
                 body_bytes: publish.body_bytes,
                 request_timeout: publish.request_timeout.0,
             },
-            read: BrokerOwnReadHttpConfig {
+            read: InventoryReadConfig {
                 required_scopes: read.required_scopes,
-                grants_json_bytes: read.grants_json_bytes,
-                inventory_json_bytes: read.inventory_json_bytes,
                 request_timeout: read.request_timeout.0,
             },
             realtime: RealtimeHttpConfig {
                 required_scopes: realtime.required_scopes,
-                grants_json_bytes: realtime.grants_json_bytes,
-                inventory_json_bytes: realtime.inventory_json_bytes,
                 command_bytes: realtime.command_bytes,
                 outbound_bytes: realtime.outbound_bytes,
                 operation_timeout: realtime.operation_timeout.0,
@@ -354,9 +340,9 @@ struct ProjectAccess {
 impl ProjectAccess {
     fn prepare(self) -> Result<BrokerProjectAuthorizationHttpConfig, ServerError> {
         let required = || ServerError::Configuration;
+        let grants_json_bytes = self.grants_json_bytes.ok_or_else(required)?;
         let config = BrokerProjectAuthorizationHttpConfig {
             required_scopes: self.required_scopes.ok_or_else(required)?,
-            grants_json_bytes: self.grants_json_bytes.ok_or_else(required)?,
             body_bytes: self.body_bytes.ok_or_else(required)?,
             request_timeout: self.request_timeout.ok_or_else(required)?.0,
         };
@@ -367,8 +353,8 @@ impl ProjectAccess {
         {
             return Err(ServerError::Configuration);
         }
-        isize::try_from(config.grants_json_bytes.get()).map_err(|_| ServerError::Configuration)?;
-        i64::try_from(config.grants_json_bytes.get()).map_err(|_| ServerError::Configuration)?;
+        isize::try_from(grants_json_bytes.get()).map_err(|_| ServerError::Configuration)?;
+        i64::try_from(grants_json_bytes.get()).map_err(|_| ServerError::Configuration)?;
         isize::try_from(config.body_bytes.get()).map_err(|_| ServerError::Configuration)?;
         Ok(config)
     }

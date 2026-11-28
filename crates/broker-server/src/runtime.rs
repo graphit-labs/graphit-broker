@@ -3,15 +3,13 @@ use crate::{PreparedConfig, ServerError};
 use axum::{Json, Router, http::StatusCode, routing::get};
 use broker_control::{LocalPasswordEngine, PostgresControlStore, SqliteControlStore};
 use broker_presence::{
-    AdminLocalLoginHttpConfig, AdminUpstreamLoginHttpConfig, BrokerStorageCredentialsHttpConfig,
-    InstanceInventoryReadHttpConfig, InstanceRegistryHttpConfig, LocalRealtimeHttpConfig,
-    LocalStorageCredentialsHttpConfig, OidcBrowserHttpConfig, OidcRevocationHttpConfig,
-    OidcUpstreamLoginHttpConfig, OidcUserInfoHttpConfig, RealtimeServerRuntime,
-    UpstreamLoginHttpConfig, admin_local_login_router, admin_read_router,
-    admin_session_router_with_cookie, broker_instance_inventory_router,
-    broker_project_authorization_router, broker_realtime_router, instance_inventory_router,
-    local_realtime_router, oidc_browser_router, oidc_registration_router, oidc_revocation_router,
-    oidc_token_router, oidc_userinfo_router, storage_credentials_router, upstream_login_router,
+    AdminLocalLoginHttpConfig, AdminUpstreamLoginHttpConfig, OidcBrowserHttpConfig,
+    OidcRevocationHttpConfig, OidcUpstreamLoginHttpConfig, OidcUserInfoHttpConfig,
+    RealtimeServerRuntime, StorageCredentialsHttpConfig, UpstreamLoginHttpConfig,
+    admin_local_login_router, admin_read_router, admin_session_router_with_cookie,
+    broker_project_authorization_router, inventory_router, oidc_browser_router,
+    oidc_registration_router, oidc_revocation_router, oidc_token_router, oidc_userinfo_router,
+    realtime_router, storage_credentials_router, upstream_login_router,
 };
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -35,6 +33,15 @@ enum OwnedDatabase {
     Sqlite(Arc<SqliteControlStore>),
 }
 impl OwnedDatabase {
+    fn control(
+        &self,
+        native: Arc<broker_control::BrokerAccessVerifier>,
+    ) -> broker_control::Control {
+        match self {
+            Self::Postgres(store) => store.control(Some(native)),
+            Self::Sqlite(store) => store.control(Some(native)),
+        }
+    }
     async fn shutdown(&self, end: Instant) -> Result<(), ServerError> {
         match self {
             Self::Postgres(store) => store.shutdown(end).await.map_err(|_| ServerError::Shutdown),
@@ -395,96 +402,38 @@ async fn serve_inner(
         }
         None => None,
     };
+    let control = Arc::new(store.control(verifier.clone()));
     let prepared = (|| {
         let catalog_router = match &credentials {
-            Some(service) => match &store {
-                OwnedDatabase::Postgres(store) => broker_presence::hub_catalog_router(
-                    store.clone(),
-                    verifier.clone(),
-                    Arc::new(broker_storage::HubCatalogReader::new(
-                        service.clone(),
-                        server.body_bytes(),
-                    )),
-                    broker_presence::HubCatalogHttpConfig {
-                        audience: audience.clone(),
-                        identity_json_bytes: storage.identity_json_bytes,
-                        grants_json_bytes: storage.grants_json_bytes,
-                        default_route: default_route.clone(),
-                        query_bytes: storage.head_bytes,
-                        request_timeout: storage.request_timeout(),
-                    },
-                )
-                .map_err(|_| ServerError::Configuration),
-                OwnedDatabase::Sqlite(store) => broker_presence::sqlite_hub_catalog_router(
-                    store.clone(),
-                    verifier.clone(),
-                    Arc::new(broker_storage::HubCatalogReader::new(
-                        service.clone(),
-                        server.body_bytes(),
-                    )),
-                    broker_presence::HubCatalogHttpConfig {
-                        audience: audience.clone(),
-                        identity_json_bytes: storage.identity_json_bytes,
-                        grants_json_bytes: storage.grants_json_bytes,
-                        default_route: default_route.clone(),
-                        query_bytes: storage.head_bytes,
-                        request_timeout: storage.request_timeout(),
-                    },
-                )
-                .map_err(|_| ServerError::Configuration),
-            }?,
+            Some(service) => broker_presence::hub_catalog_router(
+                control.clone(),
+                Arc::new(broker_storage::HubCatalogReader::new(
+                    service.clone(),
+                    server.body_bytes(),
+                )),
+                broker_presence::HubCatalogHttpConfig {
+                    audience: audience.clone(),
+                    default_route: default_route.clone(),
+                    query_bytes: storage.head_bytes,
+                    request_timeout: storage.request_timeout(),
+                },
+            )
+            .map_err(|_| ServerError::Configuration)?,
             None => Router::new(),
         };
-        let credentials_router = match &store {
-            OwnedDatabase::Postgres(store) => storage_credentials_router(
-                store.clone(),
-                verifier.clone(),
-                credentials,
-                BrokerStorageCredentialsHttpConfig {
-                    required_scopes: storage.required_scopes(),
-                    grants_json_bytes: storage.grants_json_bytes,
-                    default_route: default_route.clone(),
-                    body_bytes: server.body_bytes(),
-                    request_timeout: storage.request_timeout(),
-                    enabled: storage.enabled,
-                },
-                LocalStorageCredentialsHttpConfig {
-                    required_scopes: storage.required_scopes(),
-                    audience: audience.clone(),
-                    identity_json_bytes: storage.identity_json_bytes,
-                    grants_json_bytes: storage.grants_json_bytes,
-                    default_route,
-                    body_bytes: server.body_bytes(),
-                    request_timeout: storage.request_timeout(),
-                    enabled: storage.enabled,
-                },
-            )
-            .map_err(|_| ServerError::Configuration),
-            OwnedDatabase::Sqlite(store) => broker_presence::sqlite_storage_credentials_router(
-                store.clone(),
-                verifier.clone(),
-                credentials,
-                BrokerStorageCredentialsHttpConfig {
-                    required_scopes: storage.required_scopes(),
-                    grants_json_bytes: storage.grants_json_bytes,
-                    default_route: default_route.clone(),
-                    body_bytes: server.body_bytes(),
-                    request_timeout: storage.request_timeout(),
-                    enabled: storage.enabled,
-                },
-                LocalStorageCredentialsHttpConfig {
-                    required_scopes: storage.required_scopes(),
-                    audience: audience.clone(),
-                    identity_json_bytes: storage.identity_json_bytes,
-                    grants_json_bytes: storage.grants_json_bytes,
-                    default_route,
-                    body_bytes: server.body_bytes(),
-                    request_timeout: storage.request_timeout(),
-                    enabled: storage.enabled,
-                },
-            )
-            .map_err(|_| ServerError::Configuration),
-        }?;
+        let credentials_router = storage_credentials_router(
+            control.clone(),
+            credentials,
+            StorageCredentialsHttpConfig {
+                required_scopes: storage.required_scopes(),
+                audience: audience.clone(),
+                default_route,
+                body_bytes: server.body_bytes(),
+                request_timeout: storage.request_timeout(),
+                enabled: storage.enabled,
+            },
+        )
+        .map_err(|_| ServerError::Configuration)?;
         let upstream_login = match &store {
             OwnedDatabase::Postgres(store) => upstream_login_router(
                 store.clone(),
@@ -1070,21 +1019,9 @@ async fn serve_inner(
             None => Router::new(),
         };
         let project_router = match project_access {
-            Some(config) => match &store {
-                OwnedDatabase::Postgres(store) => {
-                    broker_project_authorization_router(store.clone(), verifier.clone(), config)
-                        .map_err(|_| ServerError::Configuration)
-                }
-                OwnedDatabase::Sqlite(store) => {
-                    broker_presence::sqlite_broker_project_authorization_router(
-                        store.clone(),
-                        verifier.clone(),
-                        config,
-                    )
-                    .map_err(|_| ServerError::Configuration)
-                }
-            }?
-            .reset_fallback(),
+            Some(config) => broker_project_authorization_router(control.clone(), config)
+                .map_err(|_| ServerError::Configuration)?
+                .reset_fallback(),
             None => Router::new(),
         };
         let project_router = project_router.merge(embeddings_router).merge(rerank_router);
@@ -1093,122 +1030,22 @@ async fn serve_inner(
                 let runtime = realtime_runtime
                     .as_ref()
                     .ok_or(ServerError::Configuration)?;
-                let (inventory, realtime) = match config.authentication {
-                    PreparedPresenceAuthentication::BrokerJwt => (
-                        match &store {
-                            OwnedDatabase::Postgres(store) => broker_instance_inventory_router(
-                                store.clone(),
-                                verifier.clone(),
-                                config.publish,
-                                config.read,
-                            )
-                            .map_err(|_| ServerError::Configuration),
-                            OwnedDatabase::Sqlite(store) => {
-                                broker_presence::sqlite_broker_instance_inventory_router(
-                                    store.clone(),
-                                    verifier.clone(),
-                                    config.publish,
-                                    config.read,
-                                )
-                                .map_err(|_| ServerError::Configuration)
-                            }
-                        }?,
-                        match &store {
-                            OwnedDatabase::Postgres(store) => broker_realtime_router(
-                                store.clone(),
-                                verifier,
-                                config.realtime,
-                                runtime,
-                            )
-                            .map_err(|_| ServerError::Configuration),
-                            OwnedDatabase::Sqlite(store) => {
-                                broker_presence::sqlite_broker_realtime_router(
-                                    store.clone(),
-                                    verifier,
-                                    config.realtime,
-                                    runtime,
-                                )
-                                .map_err(|_| ServerError::Configuration)
-                            }
-                        }?,
-                    ),
-                    PreparedPresenceAuthentication::LocalOpaque {
-                        audience,
-                        identity_json_bytes,
-                        list,
-                    } => (
-                        match &store {
-                            OwnedDatabase::Postgres(store) => instance_inventory_router(
-                                store.clone(),
-                                InstanceRegistryHttpConfig {
-                                    audience: audience.clone(),
-                                    identity_json_bytes,
-                                    required_scopes: config.publish.required_scopes,
-                                    grants_json_bytes: config.publish.grants_json_bytes,
-                                    body_bytes: config.publish.body_bytes,
-                                    request_timeout: config.publish.request_timeout,
-                                },
-                                InstanceInventoryReadHttpConfig {
-                                    audience: audience.clone(),
-                                    identity_json_bytes,
-                                    required_scopes: config.read.required_scopes,
-                                    grants_json_bytes: config.read.grants_json_bytes,
-                                    inventory_json_bytes: config.read.inventory_json_bytes,
-                                    request_timeout: config.read.request_timeout,
-                                },
-                                list,
-                            )
-                            .map_err(|_| ServerError::Configuration),
-                            OwnedDatabase::Sqlite(store) => {
-                                broker_presence::sqlite_instance_inventory_router(
-                                    store.clone(),
-                                    InstanceRegistryHttpConfig {
-                                        audience: audience.clone(),
-                                        identity_json_bytes,
-                                        required_scopes: config.publish.required_scopes,
-                                        grants_json_bytes: config.publish.grants_json_bytes,
-                                        body_bytes: config.publish.body_bytes,
-                                        request_timeout: config.publish.request_timeout,
-                                    },
-                                    InstanceInventoryReadHttpConfig {
-                                        audience: audience.clone(),
-                                        identity_json_bytes,
-                                        required_scopes: config.read.required_scopes,
-                                        grants_json_bytes: config.read.grants_json_bytes,
-                                        inventory_json_bytes: config.read.inventory_json_bytes,
-                                        request_timeout: config.read.request_timeout,
-                                    },
-                                    list,
-                                )
-                                .map_err(|_| ServerError::Configuration)
-                            }
-                        }?,
-                        match &store {
-                            OwnedDatabase::Postgres(store) => local_realtime_router(
-                                store.clone(),
-                                LocalRealtimeHttpConfig {
-                                    audience,
-                                    identity_json_bytes,
-                                    realtime: config.realtime,
-                                },
-                                runtime,
-                            )
-                            .map_err(|_| ServerError::Configuration),
-                            OwnedDatabase::Sqlite(store) => {
-                                broker_presence::sqlite_local_realtime_router(
-                                    store.clone(),
-                                    LocalRealtimeHttpConfig {
-                                        audience,
-                                        identity_json_bytes,
-                                        realtime: config.realtime,
-                                    },
-                                    runtime,
-                                )
-                                .map_err(|_| ServerError::Configuration)
-                            }
-                        }?,
-                    ),
+                let (local, list) = match config.authentication {
+                    PreparedPresenceAuthentication::BrokerJwt => (None, None),
+                    PreparedPresenceAuthentication::LocalOpaque { audience, list } => {
+                        (Some(audience), Some(list))
+                    }
                 };
+                let inventory = inventory_router(
+                    control.clone(),
+                    local.clone(),
+                    config.publish,
+                    config.read,
+                    list,
+                )
+                .map_err(|_| ServerError::Configuration)?;
+                let realtime = realtime_router(control.clone(), local, config.realtime, runtime)
+                    .map_err(|_| ServerError::Configuration)?;
                 (inventory.reset_fallback(), realtime)
             }
             None => (Router::new(), Router::new()),

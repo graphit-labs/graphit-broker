@@ -233,22 +233,6 @@ async fn catalog_uses_complete_rules_raw_local_identity_and_current_snapshot() {
             .iter()
             .any(|p| p["id"] == denied)
     );
-    let mut snapshot_cap = read_limits();
-    snapshot_cap.grants_json_bytes = n(2);
-    for kind in [Kind::Projects, Kind::Grants] {
-        // Change only the ACL byte ceiling. Both complete projections otherwise
-        // succeed, so a mistaken response-cap substitution cannot pass this case.
-        assert!(read(&f, &f.access, kind).await.is_ok());
-        assert_eq!(
-            f.store
-                .local_admin_reads(snapshot_cap)
-                .unwrap()
-                .read_opaque(&f.access, "admin-api", n(8192), &[], request(kind), end())
-                .await
-                .unwrap_err(),
-            Error::Projection(kind)
-        );
-    }
     db.execute(
         "UPDATE resource_grants SET access_kind='unknown' WHERE id='one'",
         [],
@@ -635,12 +619,7 @@ async fn two_physical_owners_keep_action_and_acl_projection_in_one_snapshot() {
             Err(Error::Authorization(AuthError::Forbidden)) => {}
             Err(error) => panic!("unexpected snapshot result: {error:?}"),
         }
-        let snapshot = other
-            .resource_grants(n(65536))
-            .unwrap()
-            .read(end())
-            .await
-            .unwrap();
+        let snapshot = other.control(None).grants().await.unwrap();
         assert_eq!(snapshot.rules().len(), 1);
         assert_eq!(
             snapshot.rules()[0].id(),

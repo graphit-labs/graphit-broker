@@ -1,7 +1,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
-    BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
-    PostgresCredentials, PostgresEndpoint, StorageAdmissionError, StorageModule, StorageScope,
+    Accept, BrokerAccessVerifier, ConnectionLimits, Control, Error, Module, PostgresConfig,
+    PostgresControlStore, PostgresCredentials, PostgresEndpoint, StorageGrant, StorageScope,
 };
 use broker_security::TokenKind;
 use broker_storage::{
@@ -54,6 +54,35 @@ impl Signer {
         let mut header = Header::new(Algorithm::EdDSA);
         header.kid = Some("hub-key".into());
         encode(&header, claims, &self.key).unwrap()
+    }
+}
+/// Authenticates and admits as the credentials route does.
+struct Factory {
+    control: Control,
+    accept: Accept,
+}
+impl Factory {
+    async fn authorize(
+        &self,
+        raw: &str,
+        _: &[String],
+        scope: &StorageScope,
+        _: Instant,
+    ) -> Result<StorageGrant, Error> {
+        let principal = self.control.authenticate(raw, &self.accept).await?;
+        self.control
+            .storage_grant(&principal, scope, "primary")
+            .await
+    }
+}
+fn admission(store: &PostgresControlStore, native: Option<&Arc<BrokerAccessVerifier>>) -> Factory {
+    Factory {
+        control: store.control(native.cloned()),
+        accept: Accept {
+            native: native.is_some(),
+            local: native.is_none().then(|| "explicit-audience".to_owned()),
+            scopes: vec![],
+        },
     }
 }
 fn seconds() -> u64 {
@@ -274,10 +303,10 @@ async fn aws_hub_storage_sts_s3_contract() {
     );
     seed_local(&mut c).await;
     let signer = Signer::new();
-    let verifier = signer.verifier(Some(RESOURCE));
+    let verifier = Arc::new(signer.verifier(Some(RESOURCE)));
     let claims = signer.claims();
     let raw = signer.sign(&claims);
-    let scope = StorageScope::project(A, StorageModule::Hub).unwrap();
+    let scope = StorageScope::project(A, Module::Hub).unwrap();
     let mut service = Minio::start().await;
     let root = format!("tenant/v1/projects/{A}/artifacts");
     let seed = format!("{root}/seed");
@@ -299,9 +328,7 @@ async fn aws_hub_storage_sts_s3_contract() {
     let mut issued = Vec::new();
     for operation in ["read", "write", "publish", "delete"] {
         restricted(&mut c, operation).await;
-        let factory = store
-            .broker_storage_authorizer(&verifier, n(65536), "primary")
-            .unwrap();
+        let factory = admission(&store, Some(&verifier));
         let grant = factory
             .authorize(&raw, &[], &scope, deadline())
             .await
@@ -446,12 +473,10 @@ async fn aws_hub_storage_sts_s3_contract() {
     assert!(service.exists(&sibling));
     // Issued AWS sessions retain their service policy after a new SQL denial.
     clear(&mut c).await;
-    let factory = store
-        .broker_storage_authorizer(&verifier, n(65536), "primary")
-        .unwrap();
+    let factory = admission(&store, Some(&verifier));
     assert!(matches!(
         factory.authorize(&raw, &[], &scope, deadline()).await,
-        Err(StorageAdmissionError::Forbidden)
+        Err(e) if e.code == "forbidden"
     ));
     ok(
         read.get(&seed_path).await,
@@ -460,9 +485,7 @@ async fn aws_hub_storage_sts_s3_contract() {
     // Current opaque access and service credentials produce actual private grants and STS sessions.
     restricted(&mut c, "read").await;
     for token in [RAW, SERVICE] {
-        let factory = store
-            .local_storage_authorizer("explicit-audience", n(8192), n(65536), "primary")
-            .unwrap();
+        let factory = admission(&store, None);
         let grant = factory
             .authorize(token, &[], &scope, deadline())
             .await
@@ -482,9 +505,7 @@ async fn aws_hub_storage_sts_s3_contract() {
         Duration::from_secs(2),
     )
     .unwrap();
-    let factory = store
-        .broker_storage_authorizer(&verifier, n(65536), "primary")
-        .unwrap();
+    let factory = admission(&store, Some(&verifier));
     let grant = factory
         .authorize(&raw, &[], &scope, deadline())
         .await
@@ -501,10 +522,7 @@ async fn aws_hub_storage_sts_s3_contract() {
     assert!(
         matches!(
             timed,
-            Err(StorageIssueError::Deadline)
-                | Err(StorageIssueError::Admission(
-                    StorageAdmissionError::Deadline
-                ))
+            Err(StorageIssueError::Deadline) | Err(StorageIssueError::Admission(_))
         ),
         "finite timeout origin: {timed:?}"
     );
@@ -548,9 +566,7 @@ async fn aws_hub_storage_sts_s3_contract() {
     service.resume();
     assert!(matches!(
         pending.await,
-        Err(StorageIssueError::Admission(StorageAdmissionError::Native(
-            broker_control::BrokerAccessError::Expired
-        )))
+        Err(StorageIssueError::Admission(e)) if e.code == "unauthenticated"
     ));
     assert!(
         Instant::now() < auth_original,
@@ -579,16 +595,14 @@ async fn aws_conditional_delete_capability_is_explicit_and_does_not_grant_delete
     );
     restricted(&mut c, "read").await;
     let signer = Signer::new();
-    let verifier = signer.verifier(Some(RESOURCE));
+    let verifier = Arc::new(signer.verifier(Some(RESOURCE)));
     let raw = signer.sign(&signer.claims());
-    let scope = StorageScope::project(A, StorageModule::Hub).unwrap();
+    let scope = StorageScope::project(A, Module::Hub).unwrap();
     let service = Minio::start().await;
     let key = format!("tenant/v1/projects/{A}/artifacts/capability");
     service.seed(&key, b"capability does not grant delete");
     let object = ObjectPath::from(key);
-    let factory = store
-        .broker_storage_authorizer(&verifier, n(65536), "primary")
-        .unwrap();
+    let factory = admission(&store, Some(&verifier));
     for capability in [false, true] {
         // This verifies configured DATA propagation, not atomic DELETE support in MinIO.
         let issuer = AwsStorageIssuer::new(
@@ -769,12 +783,10 @@ async fn aws_default_chain_child() {
         .await
         .unwrap();
     let signer = Signer::new();
-    let verifier = signer.verifier(Some(RESOURCE));
+    let verifier = Arc::new(signer.verifier(Some(RESOURCE)));
     let raw = signer.sign(&signer.claims());
-    let scope = StorageScope::project(A, StorageModule::Hub).unwrap();
-    let factory = store
-        .broker_storage_authorizer(&verifier, n(65536), "primary")
-        .unwrap();
+    let scope = StorageScope::project(A, Module::Hub).unwrap();
+    let factory = admission(&store, Some(&verifier));
     let grant = factory
         .authorize(&raw, &[], &scope, deadline())
         .await

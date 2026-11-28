@@ -3,6 +3,7 @@ pub mod backend;
 pub mod browser;
 pub mod command;
 pub mod commit;
+pub mod control;
 pub mod minio;
 pub mod native;
 pub mod postgres;

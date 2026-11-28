@@ -66,10 +66,9 @@ pub(crate) fn validate_snapshot(
     routes: &AdminGrantRoutes,
     end: Instant,
 ) -> Result<(), Error> {
-    crate::resource_policy::ResourcePolicy::compile(snapshot, end)
-        .map_err(|_| Error::InvalidGrant)?;
-    crate::storage_policy::StoragePolicy::compile(snapshot, end)
-        .map_err(|_| Error::InvalidGrant)?;
+    if !crate::Policy::compile(snapshot).is_valid() {
+        return Err(Error::InvalidGrant);
+    }
     for rule in snapshot.rules() {
         check(end)?;
         if !crate::identity::safe_identity_segment(rule.id(), 128) || rule.capabilities().is_empty()
@@ -87,8 +86,8 @@ pub(crate) fn validate_snapshot(
             return Err(Error::InvalidGrant);
         }
         for capability in rule.capabilities() {
-            let pattern = crate::resource_policy::pattern(capability, end)
-                .map_err(|_| Error::InvalidGrant)?;
+            let pattern =
+                crate::resource_policy::pattern(capability).map_err(|_| Error::InvalidGrant)?;
             let s3 = pattern.is_match(b"s3")
                 || crate::StorageOperation::ALL
                     .iter()

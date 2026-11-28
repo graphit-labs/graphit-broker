@@ -82,6 +82,7 @@ impl Work {
         self.check()
     }
     /// Release a SELECT-only snapshot without entering the write-COMMIT phase.
+    #[cfg(test)]
     pub fn finish_read(&self, tx: Transaction<'_>) -> Result<()> {
         self.check()?;
         tx.rollback().map_err(|error| self.sql(error))?;
@@ -144,6 +145,7 @@ impl State {
     pub fn begin(&mut self, work: &Work) -> Result<Transaction<'_>> {
         self.begin_with_behavior(work, TransactionBehavior::Immediate)
     }
+    #[cfg(test)]
     pub fn begin_read(&mut self, work: &Work) -> Result<Transaction<'_>> {
         self.begin_with_behavior(work, TransactionBehavior::Deferred)
     }
@@ -173,6 +175,9 @@ pub(crate) struct Executor {
 impl Executor {
     pub(super) fn deadline(&self, caller: Instant) -> Result<Instant> {
         config::deadline(caller, self.operation)
+    }
+    pub(super) fn operation(&self) -> std::time::Duration {
+        self.operation
     }
     /// Opens the file through the database layer and runs its migrations.
     pub(super) async fn open(config: SqliteControlConfig, caller: Instant) -> Result<Self> {

@@ -737,12 +737,7 @@ async fn postgres_admin_grant_write_contract() {
                 .await
                 .unwrap();
             // Recover with a fresh DATA read, without replaying the committed mutation.
-            let fresh = owner
-                .resource_grants(n(65536))
-                .unwrap()
-                .read(deadline())
-                .await
-                .unwrap();
+            let fresh = owner.control(None).grants().await.unwrap();
             assert_eq!(u64::try_from(fresh.revision()).unwrap(), current + 1);
         }
         locker.close().await.unwrap();
@@ -825,12 +820,15 @@ async fn postgres_admin_grant_write_contract() {
             let outcome = tokio::time::timeout(Duration::from_secs(4), &mut pending)
                 .await
                 .expect("factor expiry must stop the DATA read before the longer Original");
-            assert!(matches!(
-                outcome,
-                Err(AdminGrantError::Authorization(
-                    AdminBrokerSessionError::Authentication(_)
-                ))
-            ));
+            assert!(
+                matches!(
+                    outcome,
+                    Err(AdminGrantError::Authorization(
+                        AdminBrokerSessionError::Authentication(_)
+                    ))
+                ),
+                "{outcome:?}"
+            );
             drop(held_read);
         }
         assert!(exists(&mut f, "committed-read-expired").await);

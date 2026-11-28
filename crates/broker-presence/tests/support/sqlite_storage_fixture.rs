@@ -1,8 +1,8 @@
 //! Private test inputs. Persisted opaque possession is not a bearer emitter.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
-    AuthorizedStorageGrant, BrokerAccessVerifier, FlowLimits, LocalBearerKind, SqliteControlConfig,
-    SqliteControlStore, StorageAdmissionError, StorageModule, StorageOperation, StorageScope,
+    BrokerAccessVerifier, FlowLimits, LocalBearerKind, Module, SqliteControlConfig,
+    SqliteControlStore, StorageScope,
 };
 use broker_security::{CredentialDigester, DigestLimits};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -200,6 +200,12 @@ impl Fixture {
                 self.db.execute(query, params![id, value]).unwrap();
             }
         }
+        self.db
+            .execute(
+                "UPDATE resource_acl_state SET revision=revision+1 WHERE id=1",
+                [],
+            )
+            .unwrap();
     }
 }
 pub struct Rule<'a> {
@@ -226,73 +232,17 @@ impl Rule<'static> {
 }
 pub fn scopes() -> Vec<StorageScope> {
     [
-        StorageModule::Hub,
-        StorageModule::Task,
-        StorageModule::Memory,
-        StorageModule::Knowledge,
-        StorageModule::Ast,
+        Module::Hub,
+        Module::Task,
+        Module::Memory,
+        Module::Knowledge,
+        Module::Ast,
     ]
     .into_iter()
     .map(|module| StorageScope::project(A, module).unwrap())
     .chain([
         StorageScope::user_memory("Install-A").unwrap(),
-        StorageScope::global_hub(),
+        StorageScope::GlobalHub,
     ])
     .collect()
-}
-#[derive(Debug)]
-pub struct Observation {
-    pub route: String,
-    pub revision: i64,
-    pub subject: String,
-    pub access: [Vec<String>; 4],
-    pub original: Instant,
-}
-pub fn observe(grant: &AuthorizedStorageGrant<'_>) -> Observation {
-    grant.check().unwrap();
-    assert_eq!(format!("{grant:?}"), "AuthorizedStorageGrant([REDACTED])");
-    Observation {
-        route: grant.route().into(),
-        revision: grant.revision(),
-        subject: grant.canonical_subject(),
-        access: [
-            StorageOperation::Read,
-            StorageOperation::Write,
-            StorageOperation::Publish,
-            StorageOperation::Delete,
-        ]
-        .map(|op| grant.prefixes(op).to_vec()),
-        original: grant.request_deadline(),
-    }
-}
-pub async fn native(
-    f: &Fixture,
-    raw: &str,
-    scope: &StorageScope,
-) -> Result<Observation, StorageAdmissionError> {
-    let verifier = f.signer.verifier();
-    let factory = f
-        .store
-        .broker_storage_authorizer(&verifier, n(65536), "configured")
-        .unwrap();
-    Ok(observe(
-        &factory
-            .authorize(raw, &["storage".into()], scope, end())
-            .await?,
-    ))
-}
-pub async fn opaque(
-    f: &Fixture,
-    raw: &str,
-    scope: &StorageScope,
-) -> Result<Observation, StorageAdmissionError> {
-    let factory = f
-        .store
-        .local_storage_authorizer(AUDIENCE, n(8192), n(65536), "configured")
-        .unwrap();
-    Ok(observe(
-        &factory
-            .authorize(raw, &["storage".into()], scope, end())
-            .await?,
-    ))
 }

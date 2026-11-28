@@ -610,7 +610,7 @@ async fn sqlite_binary_op_storage_and_native_presence() {
         "welcome"
     );
     // A fresh ACL snapshot must deny a new issuance and own read after revocation.
-    db.execute("DELETE FROM grant_capabilities WHERE grant_id='server-grant' AND value IN ('s3','presence:read','embeddings','task:read')",[]).unwrap();
+    db.execute_batch("DELETE FROM grant_capabilities WHERE grant_id='server-grant' AND value IN ('s3','presence:read','embeddings','task:read'); UPDATE resource_acl_state SET revision=revision+1").unwrap();
     assert_eq!(
         client
             .post(format!("{base}/v1/s3/credentials"))
@@ -633,9 +633,8 @@ async fn sqlite_binary_op_storage_and_native_presence() {
             .status(),
         403
     );
-    db.execute(
-        "INSERT INTO grant_capabilities(grant_id,value)VALUES('server-grant','presence:read')",
-        [],
+    db.execute_batch(
+        "INSERT INTO grant_capabilities(grant_id,value)VALUES('server-grant','presence:read'); UPDATE resource_acl_state SET revision=revision+1",
     )
     .unwrap();
 
@@ -652,9 +651,8 @@ async fn sqlite_binary_op_storage_and_native_presence() {
         403
     );
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    db.execute(
-        "INSERT INTO grant_capabilities(grant_id,value)VALUES('server-grant','embeddings')",
-        [],
+    db.execute_batch(
+        "INSERT INTO grant_capabilities(grant_id,value)VALUES('server-grant','embeddings'); UPDATE resource_acl_state SET revision=revision+1",
     )
     .unwrap();
     assert_eq!(

@@ -8,8 +8,8 @@ use broker_control::{
 };
 use broker_presence::{
     BrokerProjectAuthorizationHttpConfig, OidcDeviceHttpConfig, OidcTokenHttpConfig,
-    SqliteLocalLoginRuntime, sqlite_broker_project_authorization_router,
-    sqlite_local_oidc_device_router, sqlite_local_oidc_token_router,
+    SqliteLocalLoginRuntime, broker_project_authorization_router, sqlite_local_oidc_device_router,
+    sqlite_local_oidc_token_router,
 };
 use broker_security::{
     CredentialDigester, DigestLimits, LocalAuthBinding, LocalAuthPurpose, LocalMfaProtector,
@@ -292,12 +292,10 @@ impl Server {
             .unwrap(),
         )
         .merge(
-            sqlite_broker_project_authorization_router(
-                f.store.clone(),
-                verifier,
+            broker_project_authorization_router(
+                Arc::new(f.store.control(Some(verifier))),
                 BrokerProjectAuthorizationHttpConfig {
                     required_scopes: Vec::new(),
-                    grants_json_bytes: n(8192),
                     body_bytes: n(8192),
                     request_timeout: timeout,
                 },

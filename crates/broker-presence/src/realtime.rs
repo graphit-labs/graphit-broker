@@ -1,7 +1,7 @@
 //! Authenticated WSv1 Now channels with explicitly owned connection tasks.
 use super::{
-    HttpFailure, RealtimeHub, RealtimeHubError, RealtimeHubMaintenance, RealtimeHubReplay,
-    RealtimeHubSignalError, RealtimeProjectSubscription, RealtimePublisherHandle, bearer,
+    RealtimeHub, RealtimeHubError, RealtimeHubMaintenance, RealtimeHubReplay,
+    RealtimeHubSignalError, RealtimeProjectSubscription, RealtimePublisherHandle,
 };
 use axum::{
     Router,
@@ -14,10 +14,8 @@ use axum::{
     routing::get,
 };
 use broker_control::{
-    AuthorizedNowProjectSubscriber, AuthorizedNowPublisher, AuthorizedNowSubscriber,
-    BrokerAccessVerifier, BrokerPresenceAuthorizationError, InstanceInventory,
-    InstanceProjectVersions, InstanceReadError, NowChannelAuthorizationError, PostgresControlStore,
-    PostgresNowChannelAuthorizer, PresenceChannel, SqliteControlStore, SqliteNowChannelAuthorizer,
+    Accept, Control, Error, ErrorKind, InstanceInventory, InstanceProjectVersions, PresenceChannel,
+    PresenceOp, Principal,
 };
 use broker_now_wire::NowSnapshotData;
 use futures_util::StreamExt;
@@ -42,29 +40,12 @@ use zeroize::Zeroizing;
 /// Every cap, scope and operation budget is supplied by the serving application.
 pub struct RealtimeHttpConfig {
     pub required_scopes: Vec<String>,
-    pub grants_json_bytes: NonZeroUsize,
-    pub inventory_json_bytes: NonZeroUsize,
     pub command_bytes: NonZeroUsize,
     pub outbound_bytes: NonZeroUsize,
     pub operation_timeout: Duration,
 }
-/// Opaque authentication is selected explicitly, with its actual audience.
-pub struct LocalRealtimeHttpConfig {
-    pub audience: String,
-    pub identity_json_bytes: NonZeroUsize,
-    pub realtime: RealtimeHttpConfig,
-}
-impl fmt::Debug for RealtimeHttpConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RealtimeHttpConfig([REDACTED])")
-    }
-}
-impl fmt::Debug for LocalRealtimeHttpConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("LocalRealtimeHttpConfig([REDACTED])")
-    }
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+broker_security::redacted!(RealtimeHttpConfig);
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RealtimeServerError {
     InvalidConfiguration,
     Unavailable,
@@ -193,163 +174,15 @@ async fn supervise(state: Arc<RuntimeState>, mut receiver: mpsc::Receiver<Connec
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
 }
-enum ControlBackend {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
-enum Authentication {
-    Native {
-        backend: ControlBackend,
-        verifier: Arc<BrokerAccessVerifier>,
-    },
-    Local {
-        backend: ControlBackend,
-        audience: String,
-        identity_json_bytes: NonZeroUsize,
-    },
-}
-enum NowAuthorizer<'a> {
-    Postgres(PostgresNowChannelAuthorizer<'a>),
-    Sqlite(SqliteNowChannelAuthorizer<'a>),
-}
-impl<'a> NowAuthorizer<'a> {
-    async fn authorize_publish(
-        &self,
-        raw: &str,
-        scopes: &[String],
-        channel: &PresenceChannel,
-        end: Instant,
-    ) -> Result<AuthorizedNowPublisher<'a>, NowChannelAuthorizationError> {
-        match self {
-            Self::Postgres(authorizer) => {
-                authorizer
-                    .authorize_publish(raw, scopes, channel, end)
-                    .await
-            }
-            Self::Sqlite(authorizer) => {
-                authorizer
-                    .authorize_publish(raw, scopes, channel, end)
-                    .await
-            }
-        }
-    }
-    async fn authorize_read(
-        &self,
-        raw: &str,
-        scopes: &[String],
-        channel: &PresenceChannel,
-        end: Instant,
-    ) -> Result<AuthorizedNowSubscriber<'a>, NowChannelAuthorizationError> {
-        match self {
-            Self::Postgres(authorizer) => {
-                authorizer.authorize_read(raw, scopes, channel, end).await
-            }
-            Self::Sqlite(authorizer) => authorizer.authorize_read(raw, scopes, channel, end).await,
-        }
-    }
-    async fn authorize_subscriber_project(
-        &self,
-        raw: &str,
-        scopes: &[String],
-        project: &str,
-        end: Instant,
-    ) -> Result<AuthorizedNowProjectSubscriber<'a>, NowChannelAuthorizationError> {
-        match self {
-            Self::Postgres(authorizer) => {
-                authorizer
-                    .authorize_subscriber_project(raw, scopes, project, end)
-                    .await
-            }
-            Self::Sqlite(authorizer) => {
-                authorizer
-                    .authorize_subscriber_project(raw, scopes, project, end)
-                    .await
-            }
-        }
-    }
-}
 struct RouteState {
-    authentication: Authentication,
+    control: Arc<Control>,
+    accept: Accept,
     config: RealtimeHttpConfig,
     runtime: Weak<RuntimeState>,
 }
 impl RouteState {
-    fn authorizer(&self) -> Result<NowAuthorizer<'_>, Failure> {
-        let c = &self.config;
-        match &self.authentication {
-            Authentication::Native { backend, verifier } => match backend {
-                ControlBackend::Postgres(store) => store
-                    .broker_now_channel_authorizer(
-                        verifier,
-                        c.grants_json_bytes,
-                        c.inventory_json_bytes,
-                    )
-                    .map(NowAuthorizer::Postgres),
-                ControlBackend::Sqlite(store) => store
-                    .broker_now_channel_authorizer(
-                        verifier,
-                        c.grants_json_bytes,
-                        c.inventory_json_bytes,
-                    )
-                    .map(NowAuthorizer::Sqlite),
-            },
-            Authentication::Local {
-                backend,
-                audience,
-                identity_json_bytes,
-            } => match backend {
-                ControlBackend::Postgres(store) => store
-                    .local_now_channel_authorizer(
-                        audience,
-                        *identity_json_bytes,
-                        c.grants_json_bytes,
-                        c.inventory_json_bytes,
-                    )
-                    .map(NowAuthorizer::Postgres),
-                ControlBackend::Sqlite(store) => store
-                    .local_now_channel_authorizer(
-                        audience,
-                        *identity_json_bytes,
-                        c.grants_json_bytes,
-                        c.inventory_json_bytes,
-                    )
-                    .map(NowAuthorizer::Sqlite),
-            },
-        }
-        .map_err(Failure::from)
-    }
-    async fn authenticate(&self, raw: &str, end: Instant) -> Result<Window, HttpFailure> {
-        let pair = match &self.authentication {
-            Authentication::Native { verifier, .. } => verifier
-                .verify(raw, &self.config.required_scopes, end)
-                .map_err(|e| HttpFailure::from(BrokerPresenceAuthorizationError::from(e)))?
-                .authentication_expiry(),
-            Authentication::Local {
-                backend,
-                audience,
-                identity_json_bytes,
-            } => match backend {
-                ControlBackend::Postgres(store) => {
-                    store
-                        .local_bearer_verifier(audience, *identity_json_bytes)
-                        .map_err(super::authentication_failure)?
-                        .verify(raw, &self.config.required_scopes, end)
-                        .await
-                }
-                ControlBackend::Sqlite(store) => {
-                    store
-                        .local_bearer_verifier(audience, *identity_json_bytes)
-                        .map_err(super::authentication_failure)?
-                        .verify(raw, &self.config.required_scopes, end)
-                        .await
-                }
-            }
-            .map_err(super::authentication_failure)?
-            .authentication_expiry(),
-        };
-        let window = Window::from_pair(pair);
-        window.check(end).map_err(|e| e.http())?;
-        Ok(window)
+    async fn principal(&self, raw: &str) -> Result<Principal, Error> {
+        self.control.authenticate(raw, &self.accept).await
     }
     fn original(&self) -> Result<Instant, Failure> {
         Instant::now()
@@ -357,81 +190,10 @@ impl RouteState {
             .ok_or(Failure::UNAVAILABLE)
     }
 }
-/// Select Native JWT authentication explicitly and retain the runtime owner.
-/// ~~~no_run
-/// fn routes(store: std::sync::Arc<broker_control::PostgresControlStore>,
-///     verifier: std::sync::Arc<broker_control::BrokerAccessVerifier>,
-///     config: broker_presence::RealtimeHttpConfig, runtime: &broker_presence::RealtimeServerRuntime)
-///     -> Result<axum::Router, broker_presence::RealtimeServerError> {
-///     broker_presence::broker_realtime_router(store, verifier, config, runtime)
-/// }
-/// ~~~
-pub fn broker_realtime_router(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: RealtimeHttpConfig,
-    runtime: &RealtimeServerRuntime,
-) -> Result<Router, RealtimeServerError> {
-    routes(
-        Authentication::Native {
-            backend: ControlBackend::Postgres(store),
-            verifier,
-        },
-        config,
-        runtime,
-    )
-}
-/// Explicit SQLite Native JWT realtime with the existing owned runtime and proofs.
-pub fn sqlite_broker_realtime_router(
-    store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: RealtimeHttpConfig,
-    runtime: &RealtimeServerRuntime,
-) -> Result<Router, RealtimeServerError> {
-    routes(
-        Authentication::Native {
-            backend: ControlBackend::Sqlite(store),
-            verifier,
-        },
-        config,
-        runtime,
-    )
-}
-/// Select current opaque access/service authentication explicitly.
-pub fn local_realtime_router(
-    store: Arc<PostgresControlStore>,
-    config: LocalRealtimeHttpConfig,
-    runtime: &RealtimeServerRuntime,
-) -> Result<Router, RealtimeServerError> {
-    routes(
-        Authentication::Local {
-            backend: ControlBackend::Postgres(store),
-            audience: config.audience,
-            identity_json_bytes: config.identity_json_bytes,
-        },
-        config.realtime,
-        runtime,
-    )
-}
-/// Explicit SQLite opaque ingress using the existing owned WS runtime.
-pub fn sqlite_local_realtime_router(
-    store: Arc<SqliteControlStore>,
-    config: LocalRealtimeHttpConfig,
-    runtime: &RealtimeServerRuntime,
-) -> Result<Router, RealtimeServerError> {
-    routes(
-        Authentication::Local {
-            backend: ControlBackend::Sqlite(store),
-            audience: config.audience,
-            identity_json_bytes: config.identity_json_bytes,
-        },
-        config.realtime,
-        runtime,
-    )
-}
-
-fn routes(
-    authentication: Authentication,
+/// `WS /v1/realtime`. Callers present Broker JWTs, or local bearers of `local_audience`.
+pub fn realtime_router(
+    control: Arc<Control>,
+    local_audience: Option<String>,
     config: RealtimeHttpConfig,
     runtime: &RealtimeServerRuntime,
 ) -> Result<Router, RealtimeServerError> {
@@ -440,17 +202,22 @@ fn routes(
         || config.required_scopes.iter().any(|s| s.trim().is_empty())
         || config.command_bytes.get() > isize::MAX as usize
         || config.outbound_bytes.get() > isize::MAX as usize
+        || local_audience
+            .as_deref()
+            .is_some_and(|a| a.trim().is_empty())
     {
         return Err(RealtimeServerError::InvalidConfiguration);
     }
     let state = Arc::new(RouteState {
-        authentication,
+        control,
+        accept: Accept {
+            native: local_audience.is_none(),
+            local: local_audience,
+            scopes: config.required_scopes.clone(),
+        },
         config,
         runtime: Arc::downgrade(&runtime.state),
     });
-    state
-        .authorizer()
-        .map_err(|_| RealtimeServerError::InvalidConfiguration)?;
     Ok(Router::new()
         .route("/v1/realtime", get(upgrade))
         .with_state(state))
@@ -459,16 +226,20 @@ async fn upgrade(
     State(route): State<Arc<RouteState>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
-) -> Result<Response, HttpFailure> {
+) -> Result<Response, Error> {
     let end = route.original().map_err(|e| e.http())?;
     let runtime = route
         .runtime
         .upgrade()
         .filter(|s| !s.closed.load(Ordering::Acquire))
         .ok_or_else(|| Failure::CLOSED.http())?;
-    let credential = bearer(&headers)?;
+    let credential = crate::http::optional_bearer(&headers)
+        .ok()
+        .flatten()
+        .ok_or_else(Error::unauthorized)?;
     let raw = Zeroizing::new(credential.token().to_owned());
-    let window = route.authenticate(&raw, end).await?;
+    let principal = route.principal(&raw).await?;
+    let window = Window::from_pair(principal.authentication_expiry());
     window.check(end).map_err(|e| e.http())?;
     if runtime.closed.load(Ordering::Acquire) {
         return Err(Failure::CLOSED.http());
@@ -574,7 +345,7 @@ impl Failure {
         code: "backpressure",
         close: 1013,
     };
-    fn http(self) -> HttpFailure {
+    fn http(self) -> Error {
         let status = match self.code {
             "unauthenticated" => StatusCode::UNAUTHORIZED,
             "forbidden" => StatusCode::FORBIDDEN,
@@ -582,7 +353,13 @@ impl Failure {
             "deadline" => StatusCode::GATEWAY_TIMEOUT,
             _ => StatusCode::SERVICE_UNAVAILABLE,
         };
-        HttpFailure::new(status, self.code)
+        let kind = match status {
+            StatusCode::UNAUTHORIZED => ErrorKind::Unauthenticated,
+            StatusCode::FORBIDDEN => ErrorKind::Forbidden,
+            StatusCode::BAD_REQUEST => ErrorKind::Invalid,
+            _ => ErrorKind::Unavailable,
+        };
+        Error::new(kind, self.code, self.code).with_status(status)
     }
     fn socket(e: axum::Error) -> Self {
         match e.into_inner().downcast::<SocketError>() {
@@ -597,8 +374,8 @@ impl Failure {
         }
     }
 }
-impl From<HttpFailure> for Failure {
-    fn from(e: HttpFailure) -> Self {
+impl From<Error> for Failure {
+    fn from(e: Error) -> Self {
         match e.code {
             "unauthenticated" => Self::UNAUTHENTICATED,
             "forbidden" | "insufficient_scope" => Self::FORBIDDEN,
@@ -608,29 +385,16 @@ impl From<HttpFailure> for Failure {
                 code: "outcome_uncertain",
                 close: 1011,
             },
-            _ => Self::UNAVAILABLE,
-        }
-    }
-}
-impl From<NowChannelAuthorizationError> for Failure {
-    fn from(e: NowChannelAuthorizationError) -> Self {
-        use NowChannelAuthorizationError as E;
-        match e {
-            E::Native(e) => HttpFailure::from(e).into(),
-            E::Local(e) => super::authorization_failure(e).into(),
-            E::Inventory(InstanceReadError::Control(e)) => {
-                super::control_failure(e, "authorization_unavailable").into()
-            }
-            E::Inventory(_) => Self::UNAVAILABLE,
-            E::InvalidChannel | E::InvalidProject | E::SnapshotProjectMismatch => Self::INVALID,
-            E::NotRegistered => Self {
+            "not_registered" => Self {
                 code: "not_registered",
                 close: 1008,
             },
-            E::OwnerConflict => Self {
+            "owner_conflict" => Self {
                 code: "owner_conflict",
                 close: 1008,
             },
+            _ if e.kind == ErrorKind::Invalid => Self::INVALID,
+            _ => Self::UNAVAILABLE,
         }
     }
 }
@@ -753,10 +517,10 @@ struct Welcome {
     heartbeat_timeout_ns: String,
 }
 #[derive(Serialize)]
-struct Snapshot<'a, 'v> {
+struct Snapshot<'a> {
     r#type: &'static str,
     #[serde(flatten)]
-    replay: &'a RealtimeHubReplay<'v>,
+    replay: &'a RealtimeHubReplay,
 }
 #[derive(Serialize)]
 struct Notice {
@@ -890,14 +654,10 @@ impl Connection {
     ) -> Result<Option<RealtimeProjectSubscription>, Failure> {
         self.window.check(end)?;
         let route = self.route.clone();
-        let authorizer = route.authorizer()?;
-        let project = authorizer
-            .authorize_subscriber_project(
-                &self.raw,
-                &route.config.required_scopes,
-                &filter.project,
-                end,
-            )
+        let principal = route.principal(&self.raw).await?;
+        let project = route
+            .control
+            .now_project(&principal, &filter.project, PresenceOp::Read)
             .await?;
         self.window.intersect(project.authentication_expiry());
         self.window.check(end)?;
@@ -911,13 +671,9 @@ impl Connection {
         for candidate in candidates {
             if filter.includes(candidate.channel()) {
                 self.window.check(end)?;
-                let proof = authorizer
-                    .authorize_read(
-                        &self.raw,
-                        &route.config.required_scopes,
-                        candidate.channel(),
-                        end,
-                    )
+                let proof = route
+                    .control
+                    .now_channel(&principal, candidate.channel(), PresenceOp::Read)
                     .await?;
                 self.window.intersect(proof.authentication_expiry());
                 channels.push(proof);
@@ -968,9 +724,10 @@ impl Connection {
     ) -> Result<Option<RealtimePublisherHandle>, Failure> {
         self.window.check(end)?;
         let route = self.route.clone();
-        let authorizer = route.authorizer()?;
-        let proof = authorizer
-            .authorize_publish(&self.raw, &route.config.required_scopes, channel, end)
+        let principal = route.principal(&self.raw).await?;
+        let proof = route
+            .control
+            .now_channel(&principal, channel, PresenceOp::Publish)
             .await?;
         self.window.intersect(proof.authentication_expiry());
         self.window.check(end)?;

@@ -87,210 +87,36 @@ pub use oauth_token::{
     sqlite_local_oidc_token_router, sqlite_oidc_token_router,
 };
 pub use realtime::{
-    LocalRealtimeHttpConfig, RealtimeHttpConfig, RealtimeServerError, RealtimeServerRuntime,
-    broker_realtime_router, local_realtime_router, sqlite_broker_realtime_router,
-    sqlite_local_realtime_router,
+    RealtimeHttpConfig, RealtimeServerError, RealtimeServerRuntime, realtime_router,
 };
 mod realtime_hub;
 pub use realtime_hub::{
     RealtimeHub, RealtimeHubError, RealtimeHubInstance, RealtimeHubMaintenance, RealtimeHubReplay,
     RealtimeHubSignalError, RealtimeProjectSubscription, RealtimePublisherHandle,
 };
-mod broker_inventory;
-pub use broker_inventory::{
-    BrokerInventoryHttpConfigurationError, BrokerOwnReadHttpConfig, BrokerPublishHttpConfig,
-    broker_instance_inventory_router, sqlite_broker_instance_inventory_router,
+mod inventory;
+pub use inventory::{
+    InventoryHttpConfigurationError, InventoryListConfig, InventoryPublishConfig,
+    InventoryReadConfig, inventory_router,
 };
 mod storage_credentials;
 pub use storage_credentials::{
-    BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig,
-    StorageCredentialsHttpConfigError, sqlite_storage_credentials_router,
-    storage_credentials_router,
+    StorageCredentialsHttpConfig, StorageCredentialsHttpConfigError, storage_credentials_router,
 };
-mod hub_access;
-pub use hub_access::HubAccessHttpConfigurationError;
-mod inventory_list;
-mod inventory_read;
 mod project_authorization;
 use axum::{
-    Json, Router,
-    extract::{DefaultBodyLimit, FromRequest, Path, Request, State, rejection::PathRejection},
+    Json,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{MethodRouter, put},
 };
-use broker_control::{
-    ControlError, InstanceInventory, InstanceProjectVersions, InstanceRegistrationError,
-    InstanceRegistryError, LocalBearerStateError, LocalBearerVerificationError,
-    PostgresControlStore, PresenceAuthorizationError, RegistrationChange, ResourceGrantReadError,
-};
+use broker_control::{ControlError, LocalBearerStateError, LocalBearerVerificationError};
 use headers::{Authorization, authorization::Bearer};
-pub use inventory_list::InstanceInventoryListHttpConfig;
-pub use inventory_read::{
-    InstanceInventoryReadHttpConfig, InstanceInventoryReadHttpConfigurationError,
-    instance_inventory_read_router, instance_inventory_router, sqlite_instance_inventory_router,
-};
 pub use project_authorization::{
     BrokerProjectAuthorizationHttpConfig, ProjectAuthorizationHttpConfigurationError,
-    broker_project_authorization_router, sqlite_broker_project_authorization_router,
+    broker_project_authorization_router,
 };
-use serde::{Deserialize, Serialize};
-use std::{
-    fmt,
-    num::NonZeroUsize,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use serde::Serialize;
 
-/// Explicit integration settings; no audience, scope or size defaults are inferred.
-pub struct InstanceRegistryHttpConfig {
-    pub audience: String,
-    pub required_scopes: Vec<String>,
-    pub identity_json_bytes: NonZeroUsize,
-    pub grants_json_bytes: NonZeroUsize,
-    pub body_bytes: NonZeroUsize,
-    pub request_timeout: Duration,
-}
-impl fmt::Debug for InstanceRegistryHttpConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("InstanceRegistryHttpConfig([REDACTED])")
-    }
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RegistryHttpConfigurationError;
-impl fmt::Display for RegistryHttpConfigurationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid instance registry HTTP configuration")
-    }
-}
-impl std::error::Error for RegistryHttpConfigurationError {}
-
-pub(crate) enum RegistryStore {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<broker_control::SqliteControlStore>),
-}
-impl RegistryStore {
-    fn validate(
-        &self,
-        config: &InstanceRegistryHttpConfig,
-    ) -> Result<(), InstanceRegistrationError> {
-        match self {
-            Self::Postgres(store) => {
-                store.local_instance_registrar(
-                    &config.audience,
-                    config.identity_json_bytes,
-                    config.grants_json_bytes,
-                )?;
-            }
-            Self::Sqlite(store) => {
-                store.local_instance_registrar(
-                    &config.audience,
-                    config.identity_json_bytes,
-                    config.grants_json_bytes,
-                )?;
-            }
-        }
-        Ok(())
-    }
-    async fn register(
-        &self,
-        config: &InstanceRegistryHttpConfig,
-        raw: &str,
-        inventory: &InstanceInventory,
-        end: Instant,
-    ) -> Result<broker_control::RegistrationResult, InstanceRegistrationError> {
-        match self {
-            Self::Postgres(store) => {
-                store
-                    .local_instance_registrar(
-                        &config.audience,
-                        config.identity_json_bytes,
-                        config.grants_json_bytes,
-                    )?
-                    .register(raw, &config.required_scopes, inventory, end)
-                    .await
-            }
-            Self::Sqlite(store) => {
-                store
-                    .local_instance_registrar(
-                        &config.audience,
-                        config.identity_json_bytes,
-                        config.grants_json_bytes,
-                    )?
-                    .register(raw, &config.required_scopes, inventory, end)
-                    .await
-            }
-        }
-    }
-}
-struct RegistryState {
-    store: RegistryStore,
-    config: InstanceRegistryHttpConfig,
-}
-pub(crate) fn registration_methods(
-    store: RegistryStore,
-    config: InstanceRegistryHttpConfig,
-) -> Result<MethodRouter, RegistryHttpConfigurationError> {
-    if config.audience.trim().is_empty()
-        || !crate::http::valid_timeout(config.request_timeout)
-        || config.required_scopes.iter().any(|s| s.trim().is_empty())
-    {
-        return Err(RegistryHttpConfigurationError);
-    }
-    store
-        .validate(&config)
-        .map_err(|_| RegistryHttpConfigurationError)?;
-    let state = Arc::new(RegistryState { store, config });
-    Ok(put(register_inventory).with_state(state))
-}
-fn inventory_route(methods: MethodRouter) -> Router {
-    finalize_inventory_routes(Router::new().route("/v1/instances/{id}/inventory", methods))
-}
-fn inventory_and_list_routes(methods: MethodRouter, list: MethodRouter) -> Router {
-    finalize_inventory_routes(
-        Router::new()
-            .route("/v1/instances/{id}/inventory", methods)
-            .route("/v1/instances", list),
-    )
-}
-fn finalize_inventory_routes(router: Router) -> Router {
-    router
-        .fallback(|| async { HttpFailure::new(StatusCode::NOT_FOUND, "not_found") })
-        .method_not_allowed_fallback(|| async {
-            HttpFailure::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed")
-        })
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InventoryRequest {
-    projects: Vec<ProjectRequest>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProjectRequest {
-    project_id: String,
-    versions: Vec<String>,
-}
-impl InventoryRequest {
-    fn into_inventory(self, id: String) -> Result<InstanceInventory, HttpFailure> {
-        let projects = self
-            .projects
-            .into_iter()
-            .map(|p| {
-                InstanceProjectVersions::new(p.project_id, p.versions)
-                    .map_err(|_| HttpFailure::bad_inventory())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        InstanceInventory::new(id, projects).map_err(|_| HttpFailure::bad_inventory())
-    }
-}
-#[derive(Serialize)]
-struct InventoryResponse<'a> {
-    instance_id: &'a str,
-    change: &'static str,
-    created_at: i64,
-    updated_at: i64,
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct HttpFailure {
     status: StatusCode,
@@ -299,9 +125,6 @@ struct HttpFailure {
 impl HttpFailure {
     const fn new(status: StatusCode, code: &'static str) -> Self {
         Self { status, code }
-    }
-    const fn bad_inventory() -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "invalid_inventory")
     }
     const fn unauthenticated() -> Self {
         Self::new(StatusCode::UNAUTHORIZED, "unauthenticated")
@@ -356,139 +179,16 @@ fn authentication_failure(error: LocalBearerVerificationError) -> HttpFailure {
         ),
     }
 }
-fn authorization_failure(error: PresenceAuthorizationError) -> HttpFailure {
-    match error {
-        PresenceAuthorizationError::InvalidProject => HttpFailure::bad_inventory(),
-        PresenceAuthorizationError::InvalidPolicy => {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "invalid_policy")
-        }
-        PresenceAuthorizationError::Forbidden => {
-            HttpFailure::new(StatusCode::FORBIDDEN, "forbidden")
-        }
-        PresenceAuthorizationError::Authentication(e) => authentication_failure(e),
-        PresenceAuthorizationError::Control(c)
-        | PresenceAuthorizationError::Grants(ResourceGrantReadError::Control(c)) => {
-            control_failure(c, "authorization_unavailable")
-        }
-        PresenceAuthorizationError::Grants(_) => {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable")
-        }
-    }
-}
-impl From<InstanceRegistrationError> for HttpFailure {
-    fn from(error: InstanceRegistrationError) -> Self {
-        match error {
-            InstanceRegistrationError::Authorization(e) => authorization_failure(e),
-            InstanceRegistrationError::Registry(InstanceRegistryError::OwnerConflict) => {
-                Self::new(StatusCode::CONFLICT, "owner_conflict")
-            }
-            InstanceRegistrationError::Registry(InstanceRegistryError::InvalidInventory) => {
-                Self::bad_inventory()
-            }
-            InstanceRegistrationError::Registry(InstanceRegistryError::Control(c)) => {
-                control_failure(c, "registration_unavailable")
-            }
-            InstanceRegistrationError::Registry(_) => {
-                Self::new(StatusCode::SERVICE_UNAVAILABLE, "registration_unavailable")
-            }
-        }
-    }
-}
 fn bearer(headers: &HeaderMap) -> Result<Authorization<Bearer>, HttpFailure> {
     http::optional_bearer(headers)
         .ok()
         .flatten()
         .ok_or_else(HttpFailure::unauthenticated)
 }
-async fn register_inventory(
-    State(state): State<Arc<RegistryState>>,
-    path: Result<Path<String>, PathRejection>,
-    mut request: Request,
-) -> Result<Response, HttpFailure> {
-    let end = Instant::now()
-        .checked_add(state.config.request_timeout)
-        .ok_or_else(|| {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "registration_unavailable")
-        })?;
-    let credential = bearer(request.headers())?;
-    let Path(id) = path.map_err(|_| HttpFailure::bad_inventory())?;
-    DefaultBodyLimit::max(state.config.body_bytes.get()).apply(&mut request);
-    let Json(input) = tokio::time::timeout_at(
-        end.into(),
-        Json::<InventoryRequest>::from_request(request, &state),
-    )
-    .await
-    .map_err(|_| HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"))?
-    .map_err(|error| {
-        if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            HttpFailure::new(StatusCode::BAD_REQUEST, "body_too_large")
-        } else {
-            HttpFailure::new(StatusCode::BAD_REQUEST, "invalid_json")
-        }
-    })?;
-    let inventory = input.into_inventory(id)?;
-    let result = state
-        .store
-        .register(&state.config, credential.token(), &inventory, end)
-        .await?;
-    let (status, change) = match result.change() {
-        RegistrationChange::Created => (StatusCode::CREATED, "created"),
-        RegistrationChange::Updated => (StatusCode::OK, "updated"),
-        RegistrationChange::Unchanged => (StatusCode::OK, "unchanged"),
-    };
-    Ok((
-        status,
-        Json(InventoryResponse {
-            instance_id: result.instance_id(),
-            change,
-            created_at: result.created_at_micros(),
-            updated_at: result.updated_at_micros(),
-        }),
-    )
-        .into_response())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::header;
-    #[test]
-    fn strict_wire_and_inventory_validation_reject_supplied_authority() {
-        for raw in [
-            "{}",
-            r#"{"projects":null}"#,
-            r#"{"projects":[],"owner":"forged"}"#,
-            r#"{"projects":[],"created_at":0}"#,
-            r#"{"projects":[],"projects":[]}"#,
-            r#"{"projects":[{"project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ","versions":["main"],"subject":"forged"}]}"#,
-            r#"{"projects":[{"project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ","project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ","versions":["main"]}]}"#,
-            r#"{"projects":[{"project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ"}]}"#,
-            r#"{"projects":[]} trailing"#,
-        ] {
-            assert!(serde_json::from_str::<InventoryRequest>(raw).is_err());
-        }
-        for raw in [
-            r#"{"projects":[{"project_id":"friendly","versions":["main"]}]}"#,
-            r#"{"projects":[{"project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ","versions":["main","main"]}]}"#,
-            r#"{"projects":[{"project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ","versions":[" main"]}]}"#,
-            r#"{"projects":[{"project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ","versions":["main"]},{"project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ","versions":["release"]}]}"#,
-        ] {
-            assert!(
-                serde_json::from_str::<InventoryRequest>(raw)
-                    .unwrap()
-                    .into_inventory("station".into())
-                    .is_err()
-            );
-        }
-        let empty = serde_json::from_str::<InventoryRequest>(r#"{"projects":[]}"#).unwrap();
-        assert!(
-            empty
-                .into_inventory("station".into())
-                .unwrap()
-                .projects()
-                .is_empty()
-        );
-    }
     #[test]
     fn sdk_bearer_requires_one_authorization_value_and_preserves_token_bytes() {
         let mut headers = HeaderMap::new();
@@ -515,38 +215,7 @@ mod tests {
         );
     }
     #[test]
-    fn finite_mappings_preserve_uncertainty_at_every_nested_boundary() {
-        let c = ControlError::OutcomeUncertain;
-        let errors = [
-            InstanceRegistrationError::Registry(InstanceRegistryError::Control(c)),
-            InstanceRegistrationError::Authorization(PresenceAuthorizationError::Control(c)),
-            InstanceRegistrationError::Authorization(PresenceAuthorizationError::Grants(
-                ResourceGrantReadError::Control(c),
-            )),
-            InstanceRegistrationError::Authorization(PresenceAuthorizationError::Authentication(
-                LocalBearerVerificationError::Control(c),
-            )),
-            InstanceRegistrationError::Authorization(PresenceAuthorizationError::Authentication(
-                LocalBearerVerificationError::State(LocalBearerStateError::Control(c)),
-            )),
-        ];
-        for error in errors {
-            assert_eq!(
-                HttpFailure::from(error),
-                HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "outcome_uncertain")
-            );
-        }
-        assert_eq!(
-            authorization_failure(PresenceAuthorizationError::Forbidden).status,
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            HttpFailure::from(InstanceRegistrationError::Registry(
-                InstanceRegistryError::InvalidOwner
-            ))
-            .status,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
+    fn failures_keep_deadline_closed_and_uncertain_codes() {
         assert_eq!(
             control_failure(ControlError::Deadline, "unavailable").status,
             StatusCode::GATEWAY_TIMEOUT
@@ -556,17 +225,11 @@ mod tests {
             "closed"
         );
         assert_eq!(
-            serde_json::to_value(InventoryResponse {
-                instance_id: "station",
-                change: "created",
-                created_at: 1,
-                updated_at: 1
-            })
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .len(),
-            4
+            authentication_failure(LocalBearerVerificationError::State(
+                LocalBearerStateError::Control(ControlError::OutcomeUncertain)
+            ))
+            .code,
+            "outcome_uncertain"
         );
         assert_eq!(
             serde_json::to_value(ErrorResponse {
@@ -581,4 +244,4 @@ mod tests {
 }
 
 mod hub_catalog;
-pub use hub_catalog::{HubCatalogHttpConfig, hub_catalog_router, sqlite_hub_catalog_router};
+pub use hub_catalog::{HubAccessHttpConfigurationError, HubCatalogHttpConfig, hub_catalog_router};

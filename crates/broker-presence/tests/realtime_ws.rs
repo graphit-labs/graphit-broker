@@ -9,9 +9,8 @@ use broker_control::{
 };
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{
-    BrokerOwnReadHttpConfig, BrokerPublishHttpConfig, LocalRealtimeHttpConfig, RealtimeHttpConfig,
-    RealtimeServerRuntime, broker_instance_inventory_router, broker_realtime_router,
-    local_realtime_router,
+    InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig, RealtimeServerRuntime,
+    inventory_router, realtime_router,
 };
 use broker_security::TokenKind;
 use broker_test_support::postgres as support;
@@ -131,6 +130,9 @@ async fn grant(
             .await
             .unwrap();
     }
+    c.execute("UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
+        .await
+        .unwrap();
 }
 async fn oracle(c: &mut PgConnection) -> String {
     sqlx_core::query_scalar::query_scalar("SELECT jsonb_build_object('instances',(SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT * FROM public.broker_instances ORDER BY instance_id COLLATE \"C\") t),'versions',(SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT * FROM public.broker_instance_project_versions ORDER BY instance_id COLLATE \"C\",project_id COLLATE \"C\",position) t))::text").fetch_one(c).await.unwrap()
@@ -231,11 +233,28 @@ fn assert_mask(wire: &Value, bits: u8) {
     NowSnapshotData::decode(&bytes, n(bytes.len())).unwrap();
 }
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+/// Registers as the routes do: authenticate the bearer, then register its inventory.
+async fn register(
+    store: &PostgresControlStore,
+    native: Option<&Arc<BrokerAccessVerifier>>,
+    raw: &str,
+    inventory: &InstanceInventory,
+) {
+    let control = store.control(native.cloned());
+    let accept = broker_control::Accept {
+        native: native.is_some(),
+        local: native.is_none().then(|| "explicit-audience".to_owned()),
+        scopes: scopes(),
+    };
+    let principal = control.authenticate(raw, &accept).await.unwrap();
+    control
+        .register_instance(&principal, inventory)
+        .await
+        .unwrap();
+}
 fn cfg(timeout: Duration, command: usize, outbound: usize) -> RealtimeHttpConfig {
     RealtimeHttpConfig {
         required_scopes: scopes(),
-        grants_json_bytes: n(65536),
-        inventory_json_bytes: n(65536),
         command_bytes: n(command),
         outbound_bytes: n(outbound),
         operation_timeout: timeout,
@@ -429,39 +448,34 @@ async fn realtime_ws_postgres_contract() {
     let raw = signer.sign(&signer.claims());
     policy(&mut c, 7).await;
     let runtime = RealtimeServerRuntime::new(Duration::from_secs(60), n(1)).unwrap();
-    let native_app = broker_realtime_router(
-        store.clone(),
-        verifier.clone(),
+    let native_app = realtime_router(
+        Arc::new(store.control(Some(verifier.clone()))),
+        None,
         cfg(Duration::from_secs(8), 65536, 65536),
         &runtime,
     )
     .unwrap();
-    let inventory = broker_instance_inventory_router(
-        store.clone(),
-        verifier.clone(),
-        BrokerPublishHttpConfig {
+    let inventory = inventory_router(
+        Arc::new(store.control(Some(verifier.clone()))),
+        None,
+        InventoryPublishConfig {
             required_scopes: scopes(),
-            grants_json_bytes: n(65536),
             body_bytes: n(65536),
             request_timeout: Duration::from_secs(8),
         },
-        BrokerOwnReadHttpConfig {
+        InventoryReadConfig {
             required_scopes: scopes(),
-            grants_json_bytes: n(65536),
-            inventory_json_bytes: n(65536),
             request_timeout: Duration::from_secs(8),
         },
+        None,
     )
     .unwrap();
     let native_server = Server::start(native_app.merge(inventory)).await;
     let local_server = Server::start(
-        local_realtime_router(
-            store.clone(),
-            LocalRealtimeHttpConfig {
-                audience: "explicit-audience".into(),
-                identity_json_bytes: n(16384),
-                realtime: cfg(Duration::from_secs(8), 65536, 65536),
-            },
+        realtime_router(
+            Arc::new(store.control(None)),
+            Some("explicit-audience".into()),
+            cfg(Duration::from_secs(8), 65536, 65536),
             &runtime,
         )
         .unwrap(),
@@ -480,12 +494,7 @@ async fn realtime_ws_postgres_contract() {
         assert_eq!(get["instance_id"], id);
     }
     for (token, id) in [(LOCAL_RAW, "local"), (SERVICE_RAW, "service")] {
-        store
-            .local_instance_registrar("explicit-audience", n(16384), n(65536))
-            .unwrap()
-            .register(token, &scopes(), &super_inventory(id, &[A]), deadline())
-            .await
-            .unwrap();
+        register(&store, None, token, &super_inventory(id, &[A])).await;
     }
     let initial_sql = oracle(&mut c).await;
     for (server, token, status) in [
@@ -619,30 +628,22 @@ async fn realtime_ws_postgres_contract() {
         json!({"op":"subscribe","project_id":A,"instance_id":"native-2"}),
     )
     .await;
-    store
-        .broker_instance_registrar(&verifier, n(65536))
-        .unwrap()
-        .register(
-            &raw,
-            &scopes(),
-            &super_inventory("native-2", &[B]),
-            deadline(),
-        )
-        .await
-        .unwrap();
+    register(
+        &store,
+        Some(&verifier),
+        &raw,
+        &super_inventory("native-2", &[B]),
+    )
+    .await;
     send(&mut withdrawal, json!({"op":"heartbeat"})).await;
     closed(&mut withdrawal, "not_registered", 1008).await;
-    store
-        .broker_instance_registrar(&verifier, n(65536))
-        .unwrap()
-        .register(
-            &raw,
-            &scopes(),
-            &super_inventory("native-2", &[A, B]),
-            deadline(),
-        )
-        .await
-        .unwrap();
+    register(
+        &store,
+        Some(&verifier),
+        &raw,
+        &super_inventory("native-2", &[A, B]),
+    )
+    .await;
     let final_sql = oracle(&mut c).await;
     // Current ACL corruption and revocation remain errors after 101.
     let (mut revoked, _) = subscriber(
@@ -661,7 +662,7 @@ async fn realtime_ws_postgres_contract() {
         json!({"op":"subscribe","project_id":A}),
     )
     .await;
-    c.execute("UPDATE public.resource_grants SET access_kind='invalid'")
+    c.execute("UPDATE public.resource_grants SET access_kind='invalid'; UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
         .await
         .unwrap();
     send(&mut corrupt, json!({"op":"heartbeat"})).await;
@@ -686,9 +687,9 @@ async fn realtime_ws_postgres_contract() {
     local_tokens(&mut c).await;
     // Original is owned by the SQL producer; lock cancellation recovers the actual pool.
     let short_native = Server::start(
-        broker_realtime_router(
-            store.clone(),
-            verifier.clone(),
+        realtime_router(
+            Arc::new(store.control(Some(verifier.clone()))),
+            None,
             cfg(Duration::from_millis(500), 65536, 65536),
             &runtime,
         )
@@ -754,9 +755,9 @@ async fn realtime_ws_postgres_contract() {
     short_native.stop().await;
     // Whole output cap fails without truncated protected DATA; SDK oversized input yields1009.
     let small = Server::start(
-        broker_realtime_router(
-            store.clone(),
-            verifier.clone(),
+        realtime_router(
+            Arc::new(store.control(Some(verifier.clone()))),
+            None,
             cfg(Duration::from_secs(8), 128, 128),
             &runtime,
         )
@@ -822,9 +823,9 @@ async fn realtime_ws_postgres_contract() {
     // Runtime Drop aborts actual active and pre-role sockets without touching the shared SQL store.
     let drop_runtime = RealtimeServerRuntime::new(Duration::from_secs(60), n(4)).unwrap();
     let drop_server = Server::start(
-        broker_realtime_router(
-            store.clone(),
-            verifier.clone(),
+        realtime_router(
+            Arc::new(store.control(Some(verifier.clone()))),
+            None,
             cfg(Duration::from_secs(8), 65536, 65536),
             &drop_runtime,
         )
@@ -844,9 +845,9 @@ async fn realtime_ws_postgres_contract() {
     // Heartbeat maintenance runs without another publication; Ping is not presence renewal.
     let short_runtime = RealtimeServerRuntime::new(Duration::from_millis(600), n(4)).unwrap();
     let short_server = Server::start(
-        broker_realtime_router(
-            store.clone(),
-            verifier.clone(),
+        realtime_router(
+            Arc::new(store.control(Some(verifier.clone()))),
+            None,
             cfg(Duration::from_secs(8), 65536, 65536),
             &short_runtime,
         )
@@ -914,9 +915,9 @@ async fn realtime_ws_postgres_contract() {
     // On cancellation, drop the socket instead of flushing its pending DATA during error cleanup.
     let pressure_runtime = RealtimeServerRuntime::new(Duration::from_secs(60), n(4)).unwrap();
     let pressure_server = Server::start(
-        broker_realtime_router(
-            store.clone(),
-            verifier.clone(),
+        realtime_router(
+            Arc::new(store.control(Some(verifier.clone()))),
+            None,
             cfg(Duration::from_secs(1), 16 * 1024 * 1024, 16 * 1024 * 1024),
             &pressure_runtime,
         )
@@ -925,9 +926,9 @@ async fn realtime_ws_postgres_contract() {
     .await;
     // Give the upload its own deadline so only the slow subscriber is under pressure.
     let upload_server = Server::start(
-        broker_realtime_router(
-            store.clone(),
-            verifier.clone(),
+        realtime_router(
+            Arc::new(store.control(Some(verifier.clone()))),
+            None,
             cfg(Duration::from_secs(10), 16 * 1024 * 1024, 16 * 1024 * 1024),
             &pressure_runtime,
         )

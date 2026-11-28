@@ -242,12 +242,7 @@ pub(super) fn projection(
     let bytes = limits.response_json_bytes.get();
     let result = match request {
         AdminReadRequest::Projects { .. } | AdminReadRequest::Grants => {
-            let snapshot = super::resource_grants::observe_snapshot(
-                tx,
-                work,
-                limits.grants_json_bytes.get() as i64,
-            )
-            .map_err(|e| match e {
+            let snapshot = crate::resource_grants::read_sqlite(tx).map_err(|e| match e {
                 crate::ResourceGrantReadError::Control(e) => projection_error(kind, e),
                 _ => Error::Projection(kind),
             })?;

@@ -312,15 +312,13 @@ pub(super) async fn projection(
             payload::configuration_payload(yaml, bytes, end)
         }
         AdminReadRequest::Projects { .. } | AdminReadRequest::Grants => {
-            let snapshot = super::resource_grants::observe_snapshot(
-                connection,
-                limits.grants_json_bytes.get() as i64,
-            )
-            .await
-            .map_err(|e| match e {
-                ResourceGrantReadError::Control(e) => projection_error(kind, e),
-                _ => Error::Projection(kind),
-            })?;
+            let snapshot =
+                crate::resource_grants::read_pg(connection)
+                    .await
+                    .map_err(|e| match e {
+                        ResourceGrantReadError::Control(e) => projection_error(kind, e),
+                        _ => Error::Projection(kind),
+                    })?;
             check(end)?;
             match request {
                 AdminReadRequest::Projects { provider_command } => payload::projects_payload(

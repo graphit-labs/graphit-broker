@@ -15,9 +15,7 @@ default-filter = """
     | test(=project_hub_metadata_events_storage_contract)))
 | (package(broker-control) & (
       binary(db_conformance) | binary(postgres) | binary(local_admin_bootstrap) | binary(postgres_identity)
-    | binary(postgres_roles) | binary(storage_admission)
-    | binary(project_corpus_storage_admission) | binary(user_memory_storage_admission)
-    | binary(global_hub_storage_admission) | binary(postgres_oidc_token_exchange)
+    | binary(postgres_roles) | binary(postgres_oidc_token_exchange)
     | binary(postgres_oidc_refresh) | binary(postgres_admin_broker_session)
     | binary(postgres_admin_local_bearer_session) | binary(embedding_cache)
     | binary(postgres_sessions) | binary(postgres_oidc_federated)

@@ -4,9 +4,7 @@ use crate::{
     LocalBearerVerificationError, ResourceGrantReadError, ResourceGrantSnapshot,
     UpstreamBearerVerifier, VerifiedBrokerAccess, VerifiedLocalBearer,
     flow::now_micros,
-    resource_policy::{
-        HubResourcePolicy, ResourcePolicyError, check_deadline, inference_cache_scope,
-    },
+    resource_policy::{InvalidPolicy, Policy, Who, inference_cache_scope},
     upstream_oidc::VerifiedUpstreamBearer,
 };
 use std::{fmt, num::NonZeroUsize, time::Instant};
@@ -18,7 +16,7 @@ pub enum ModelKind {
     Rerank,
 }
 impl ModelKind {
-    fn capability(self) -> &'static [u8] {
+    pub(crate) fn capability(self) -> &'static [u8] {
         match self {
             Self::Embeddings => b"embeddings",
             Self::Rerank => b"rerank",
@@ -90,12 +88,16 @@ impl From<ControlError> for ModelAdmissionError {
         Self::Control(value)
     }
 }
-impl From<ResourcePolicyError> for ModelAdmissionError {
-    fn from(value: ResourcePolicyError) -> Self {
-        match value {
-            ResourcePolicyError::InvalidPolicy => Self::InvalidPolicy,
-            ResourcePolicyError::Deadline => Self::Control(ControlError::Deadline),
-        }
+impl From<InvalidPolicy> for ModelAdmissionError {
+    fn from(_: InvalidPolicy) -> Self {
+        Self::InvalidPolicy
+    }
+}
+fn check_deadline(end: Instant) -> Result<(), ModelAdmissionError> {
+    if Instant::now() >= end {
+        Err(ControlError::Deadline.into())
+    } else {
+        Ok(())
     }
 }
 
@@ -106,6 +108,35 @@ pub(crate) enum ModelIdentity<'v> {
     Upstream(VerifiedUpstreamBearer),
 }
 impl ModelIdentity<'_> {
+    fn who(&self) -> Option<Who<'_>> {
+        match self {
+            Self::Anonymous => None,
+            Self::Broker(p) => Some(Who {
+                issuer: p.issuer(),
+                subject: p.subject(),
+                username: p.username(),
+                organization: p.organization(),
+                teams: p.teams(),
+            }),
+            Self::Local(p) => {
+                let u = p.current_local_user();
+                Some(Who {
+                    issuer: u.issuer(),
+                    subject: u.subject(),
+                    username: Some(u.username()),
+                    organization: Some(u.organization()),
+                    teams: u.teams(),
+                })
+            }
+            Self::Upstream(p) => Some(Who {
+                issuer: p.issuer(),
+                subject: &p.profile().subject,
+                username: Some(p.username()),
+                organization: Some(p.organization()),
+                teams: p.teams(),
+            }),
+        }
+    }
     pub(crate) fn check(&mut self, original: Instant) -> Result<(), ModelAdmissionError> {
         // Report an authentication expiry that came before the request deadline as such.
         let cutoff = self.deadline(original);
@@ -202,11 +233,11 @@ pub(crate) fn admit<'v>(
         Err(error) => return Err(error.into()),
     };
     identity.check(original)?;
-    let policy = HubResourcePolicy::compile(&snapshot, original)?;
-    if !policy.allows_inference(&identity, kind.capability(), original)? {
+    let policy = Policy::compile(&snapshot);
+    if !policy.allows_inference(identity.who(), kind.capability())? {
         return Err(ModelAdmissionError::Forbidden);
     }
-    let cache_scope = inference_cache_scope(&identity);
+    let cache_scope = inference_cache_scope(identity.who());
     Ok(ModelAdmission {
         identity,
         original,

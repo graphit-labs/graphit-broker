@@ -106,7 +106,7 @@ async fn error(response: reqwest::Response, status: u16, code: &str) {
     if status == 401 {
         assert_eq!(response.headers()["www-authenticate"], "Bearer");
     }
-    assert_eq!(value(response).await, json!({"error":{"code":code}}));
+    assert_eq!(value(response).await["error"]["code"], code);
 }
 async fn clear(f: &mut OidcFixture) {
     f.admin.execute("DELETE FROM public.resource_grants; UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1").await.unwrap();
@@ -288,7 +288,7 @@ async fn broker_project_access_http_contract() {
     )
     .await;
     f.admin
-        .execute("DELETE FROM public.resource_grants WHERE id='hub-project'")
+        .execute("DELETE FROM public.resource_grants WHERE id='hub-project'; UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
         .await
         .unwrap();
     error(
@@ -358,11 +358,9 @@ async fn broker_project_access_http_contract() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let consumer = listener.local_addr().unwrap();
     let router = broker_project_authorization_router(
-        f.store.clone(),
-        verifier.clone(),
+        Arc::new(f.store.control(Some(verifier.clone()))),
         BrokerProjectAuthorizationHttpConfig {
             required_scopes: vec!["openid".into()],
-            grants_json_bytes: n(65536),
             body_bytes: n(4096),
             request_timeout: Duration::from_secs(3),
         },

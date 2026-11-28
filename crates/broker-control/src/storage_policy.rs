@@ -1,130 +1,117 @@
-//! S3 operation/prefix policy over the existing literal Hub principal matcher.
+//! S3 operation and prefix rules, evaluated over the literal Hub selectors.
 use crate::{
-    ResourceGrantSnapshot, StorageAdmissionError, StorageOperation, StorageScope,
-    resource_policy::{HubResourcePolicy, check_deadline, pattern},
-    storage_admission::StorageIdentity,
+    ResourceGrantSnapshot, StorageOperation, StorageScope,
+    error::Error,
+    resource_policy::{InvalidPolicy, Policy, Who, pattern},
 };
 use regex::bytes::Regex;
-use std::{collections::BTreeSet, time::Instant};
+use std::collections::BTreeSet;
 
-struct StorageRule {
-    route: String,
+pub(crate) struct StorageRule {
     operations: Vec<Regex>,
     templates: Vec<String>,
-}
-pub(crate) struct StoragePolicy<'a> {
-    hub: HubResourcePolicy<'a>,
-    rules: Vec<StorageRule>,
 }
 pub(crate) struct StorageDecision {
     pub(crate) route: String,
     pub(crate) access: [Vec<String>; 4],
 }
-impl<'a> StoragePolicy<'a> {
-    pub(crate) fn compile(
-        snapshot: &'a ResourceGrantSnapshot,
-        end: Instant,
-    ) -> Result<Self, StorageAdmissionError> {
-        let hub = HubResourcePolicy::compile(snapshot, end)?;
-        let mut rules = Vec::with_capacity(snapshot.rules().len());
-        for r in snapshot.rules() {
-            check_deadline(end)?;
+pub(crate) fn compile(snapshot: &ResourceGrantSnapshot) -> Result<Vec<StorageRule>, InvalidPolicy> {
+    snapshot
+        .rules()
+        .iter()
+        .map(|r| {
             let operations = r
                 .s3_operations()
                 .iter()
-                .map(|s| pattern(s, end))
+                .map(|s| pattern(s))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut templates = Vec::with_capacity(r.s3_prefixes().len());
             for raw in r.s3_prefixes() {
-                check_deadline(end)?;
                 let template = raw.trim().trim_matches('/').to_owned();
-                // Lexical DATA probe only. These values are never stored or admitted.
+                // A lexical probe only; placeholder values are never stored or admitted.
                 let mut probe = template.clone();
                 for name in ["{project}", "{username}", "{organization}", "{subject}"] {
                     probe = probe.replace(name, "validation");
                 }
                 if !safe_path(&probe) {
-                    return Err(StorageAdmissionError::InvalidPolicy);
+                    return Err(InvalidPolicy);
                 }
                 templates.push(template);
             }
-            rules.push(StorageRule {
-                route: r.s3_route().trim().into(),
+            Ok(StorageRule {
                 operations,
                 templates,
-            });
-        }
-        check_deadline(end)?;
-        Ok(Self { hub, rules })
+            })
+        })
+        .collect()
+}
+/// The prefixes each operation may reach under `scope`, and the single route serving them.
+/// `None` when nothing is granted.
+pub(crate) fn evaluate(
+    policy: &Policy,
+    who: Who<'_>,
+    scope: &StorageScope,
+    default_route: &str,
+) -> Result<Option<StorageDecision>, Error> {
+    let matches = policy.storage_matches(who, scope.project_id())?;
+    if scope.is_global_hub() && !matches.iter().any(|(_, _, hub)| *hub) {
+        return Ok(None);
     }
-    pub(crate) fn evaluate(
-        &self,
-        identity: &StorageIdentity<'_>,
-        scope: &StorageScope,
-        default_route: &str,
-        end: Instant,
-    ) -> Result<Option<StorageDecision>, StorageAdmissionError> {
-        let matches = self.hub.storage_rules(identity, scope.project_id(), end)?;
-        if scope.is_global_hub() && !matches.iter().any(|(_, _, hub)| *hub) {
-            check_deadline(end)?;
-            return Ok(None);
+    let (hub, rules) = (policy.hub()?, policy.storage_rules()?);
+    let roots = scope.roots(who);
+    let mut route = None::<String>;
+    let mut access: [BTreeSet<String>; 4] = Default::default();
+    for (index, caps, _) in matches {
+        let rule = &rules[index];
+        let allowed = StorageOperation::ALL.map(|op| {
+            caps[op.index()]
+                && (rule.operations.is_empty()
+                    || rule
+                        .operations
+                        .iter()
+                        .any(|p| p.is_match(op.name().as_bytes())))
+        });
+        if !allowed.iter().any(|x| *x) {
+            continue;
         }
-        let roots = scope.roots(identity);
-        let mut route = None::<String>;
-        let mut access: [BTreeSet<String>; 4] = std::array::from_fn(|_| BTreeSet::new());
-        for (index, caps, _) in matches {
-            check_deadline(end)?;
-            let rule = &self.rules[index];
-            let allowed = StorageOperation::ALL.map(|op| {
-                caps[op.index()]
-                    && (rule.operations.is_empty()
-                        || rule
-                            .operations
-                            .iter()
-                            .any(|p| p.is_match(op.name().as_bytes())))
-            });
-            if !allowed.iter().any(|x| *x) {
+        let mut prefixes = BTreeSet::new();
+        if rule.templates.is_empty() {
+            prefixes.extend(roots.iter().cloned());
+        }
+        for template in &rule.templates {
+            let Some(candidate) = render(template, who, scope.project_id())? else {
                 continue;
-            }
-            let mut prefixes = BTreeSet::new();
-            if rule.templates.is_empty() {
-                prefixes.extend(roots.iter().cloned());
-            }
-            for template in &rule.templates {
-                check_deadline(end)?;
-                let Some(candidate) = render(template, identity, scope.project_id())? else {
-                    continue;
-                };
-                for root in &roots {
-                    if let Some(p) = intersect(&candidate, root) {
-                        prefixes.insert(p.into());
-                    }
-                }
-            }
-            if prefixes.is_empty() {
-                continue;
-            }
-            let selected = if rule.route.is_empty() {
-                default_route
-            } else {
-                &rule.route
             };
-            if route.as_deref().is_some_and(|prior| prior != selected) {
-                return Err(StorageAdmissionError::ConflictingRoutes);
-            }
-            route = Some(selected.into());
-            for op in StorageOperation::ALL {
-                if allowed[op.index()] {
-                    access[op.index()].extend(prefixes.iter().cloned());
+            for root in &roots {
+                if let Some(p) = intersect(&candidate, root) {
+                    prefixes.insert(p.to_owned());
                 }
             }
         }
-        check_deadline(end)?;
-        Ok(route.map(|route| StorageDecision {
-            route,
-            access: access.map(|s| s.into_iter().collect()),
-        }))
+        if prefixes.is_empty() {
+            continue;
+        }
+        let selected = match hub[index].route.as_str() {
+            "" => default_route,
+            route => route,
+        };
+        if route.as_deref().is_some_and(|prior| prior != selected) {
+            return Err(Error::unavailable(
+                "conflicting_routes",
+                "grants select more than one storage route",
+            ));
+        }
+        route = Some(selected.to_owned());
+        for op in StorageOperation::ALL {
+            if allowed[op.index()] {
+                access[op.index()].extend(prefixes.iter().cloned());
+            }
+        }
     }
+    Ok(route.map(|route| StorageDecision {
+        route,
+        access: access.map(|s| s.into_iter().collect()),
+    }))
 }
 fn safe_segment(s: &str) -> bool {
     !s.is_empty()
@@ -140,35 +127,26 @@ fn safe_path(s: &str) -> bool {
 }
 fn render(
     template: &str,
-    identity: &StorageIdentity<'_>,
+    who: Who<'_>,
     project: Option<&str>,
-) -> Result<Option<String>, StorageAdmissionError> {
+) -> Result<Option<String>, InvalidPolicy> {
     if project.is_none() && template.contains("{project}") {
         return Ok(None);
     }
-    let (username, organization, subject) = match identity {
-        StorageIdentity::Native(p) => (p.username(), p.organization(), p.subject()),
-        StorageIdentity::Local(p) => {
-            let u = p.current_local_user();
-            (Some(u.username()), Some(u.organization()), u.subject())
-        }
-    };
     let mut rendered = template.to_owned();
     for (name, value) in [
         ("{project}", project),
-        ("{username}", username),
-        ("{organization}", organization),
-        ("{subject}", Some(subject)),
+        ("{username}", who.username),
+        ("{organization}", who.organization),
+        ("{subject}", Some(who.subject)),
     ] {
         if rendered.contains(name) {
-            let value = value
-                .filter(|v| safe_segment(v))
-                .ok_or(StorageAdmissionError::InvalidPolicy)?;
+            let value = value.filter(|v| safe_segment(v)).ok_or(InvalidPolicy)?;
             rendered = rendered.replace(name, value);
         }
     }
     if !safe_path(&rendered) {
-        return Err(StorageAdmissionError::InvalidPolicy);
+        return Err(InvalidPolicy);
     }
     Ok(Some(rendered))
 }

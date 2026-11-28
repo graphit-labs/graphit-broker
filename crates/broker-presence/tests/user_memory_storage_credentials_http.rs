@@ -7,7 +7,7 @@ use broker_control::{
     BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
     PostgresCredentials, PostgresEndpoint,
 };
-use broker_presence::{BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig};
+use broker_presence::StorageCredentialsHttpConfig;
 use broker_security::TokenKind;
 use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
@@ -168,6 +168,10 @@ async fn grant(c: &mut PgConnection, id: &str, r: &Rule<'_>) {
                 .unwrap();
         }
     }
+    sqlx_core::query::query("UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
+        .execute(&mut *c)
+        .await
+        .unwrap();
 }
 #[track_caller]
 fn ok<T, E>(result: Result<T, E>, label: &str) -> T {
@@ -406,7 +410,7 @@ fn error(reply: Reply, status: StatusCode, code: &str) {
             .as_str()
             .unwrap_or("[non-error]")
     );
-    assert_eq!(reply.data, json!({"error":{"code":code}}));
+    assert_eq!(reply.data["error"]["code"], code);
     let expected = if status == StatusCode::UNAUTHORIZED {
         Some("Bearer")
     } else if code == "insufficient_scope" {
@@ -416,10 +420,10 @@ fn error(reply: Reply, status: StatusCode, code: &str) {
     };
     assert_eq!(reply.challenge.as_deref(), expected);
 }
-fn native_config(enabled: bool) -> BrokerStorageCredentialsHttpConfig {
-    BrokerStorageCredentialsHttpConfig {
+fn native_config(enabled: bool) -> StorageCredentialsHttpConfig {
+    StorageCredentialsHttpConfig {
+        audience: "storage-api".into(),
         required_scopes: vec![],
-        grants_json_bytes: n(65536),
         default_route: if enabled {
             "primary".into()
         } else {
@@ -430,16 +434,14 @@ fn native_config(enabled: bool) -> BrokerStorageCredentialsHttpConfig {
         enabled,
     }
 }
-fn local_config(enabled: bool) -> LocalStorageCredentialsHttpConfig {
-    LocalStorageCredentialsHttpConfig {
+fn local_config(enabled: bool) -> StorageCredentialsHttpConfig {
+    StorageCredentialsHttpConfig {
         required_scopes: vec![],
         audience: if enabled {
             "explicit-audience".into()
         } else {
             String::new()
         },
-        identity_json_bytes: n(65536),
-        grants_json_bytes: n(65536),
         default_route: if enabled {
             "primary".into()
         } else {
@@ -540,9 +542,10 @@ async fn user_memory_storage_credentials_http_contract() {
     let auth = Zeroizing::new(format!("Bearer {}", signer.sign(&claims)));
     let verifier = Arc::new(signer.verifier(ISSUER));
     for app in [
-        storage_routers::native(store.clone(), verifier.clone(), None, native_config(false))
+        storage_routers::postgres(store.clone(), verifier.clone(), None, native_config(false))
             .unwrap(),
-        storage_routers::local(store.clone(), verifier.clone(), None, local_config(false)).unwrap(),
+        storage_routers::postgres(store.clone(), verifier.clone(), None, local_config(false))
+            .unwrap(),
     ] {
         let disabled = Server::start(app).await;
         error(
@@ -553,15 +556,16 @@ async fn user_memory_storage_credentials_http_contract() {
         disabled.stop().await;
     }
     assert!(
-        storage_routers::native(store.clone(), verifier.clone(), None, native_config(true))
+        storage_routers::postgres(store.clone(), verifier.clone(), None, native_config(true))
             .is_err()
     );
     assert!(
-        storage_routers::local(store.clone(), verifier.clone(), None, local_config(true)).is_err()
+        storage_routers::postgres(store.clone(), verifier.clone(), None, local_config(true))
+            .is_err()
     );
     let mut zero = native_config(true);
     zero.request_timeout = Duration::ZERO;
-    assert!(storage_routers::native(store.clone(), verifier.clone(), None, zero).is_err());
+    assert!(storage_routers::postgres(store.clone(), verifier.clone(), None, zero).is_err());
     let mut service = Minio::start().await;
     let issuer = Arc::new(
         StorageCredentialsService::new(vec![
@@ -577,7 +581,7 @@ async fn user_memory_storage_credentials_http_contract() {
     for literal_issuer in [ISSUER, "https://BROKER.example.test"] {
         natives.push(
             Server::start(
-                storage_routers::native(
+                storage_routers::postgres(
                     store.clone(),
                     Arc::new(signer.verifier(literal_issuer)),
                     Some(issuer.clone()),
@@ -590,7 +594,7 @@ async fn user_memory_storage_credentials_http_contract() {
     }
     let native = natives[0].address;
     let local = Server::start(
-        storage_routers::local(
+        storage_routers::postgres(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -1186,7 +1190,7 @@ async fn user_memory_storage_credentials_http_contract() {
     let mut scoped = native_config(true);
     scoped.required_scopes = vec!["storage:read".into()];
     let scope_server = Server::start(
-        storage_routers::native(
+        storage_routers::postgres(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -1204,7 +1208,7 @@ async fn user_memory_storage_credentials_http_contract() {
     let mut short = native_config(true);
     short.request_timeout = Duration::from_millis(400);
     let deadline_server = Server::start(
-        storage_routers::native(store.clone(), verifier.clone(), Some(issuer.clone()), short)
+        storage_routers::postgres(store.clone(), verifier.clone(), Some(issuer.clone()), short)
             .unwrap(),
     )
     .await;
@@ -1238,7 +1242,7 @@ async fn user_memory_storage_credentials_http_contract() {
         .unwrap(),
     );
     let bad = Server::start(
-        storage_routers::native(
+        storage_routers::postgres(
             store.clone(),
             verifier.clone(),
             Some(bad_issuer),

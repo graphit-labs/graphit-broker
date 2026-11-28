@@ -1,8 +1,7 @@
 use crate::{
-    BrokerAccessVerifier, ModelAdmission, ModelAdmissionError as Error, ModelAdmissionLimits,
-    ModelKind, PostgresControlStore, PostgresLocalBearerVerifier, PostgresResourceGrants,
-    UpstreamBearerVerifier,
-    local_bearer_verifier::bearer_kind,
+    BrokerAccessVerifier, LocalBearerVerifier, ModelAdmission, ModelAdmissionError as Error,
+    ModelAdmissionLimits, ModelKind, PostgresControlStore, UpstreamBearerVerifier,
+    db::Db,
     model_admission::{ModelIdentity, admit, authenticate_nonlocal},
 };
 use std::time::Instant;
@@ -12,8 +11,8 @@ pub struct PostgresModelAdmissions<'a> {
     kind: ModelKind,
     native: &'a BrokerAccessVerifier,
     upstream: Option<&'a UpstreamBearerVerifier>,
-    local: PostgresLocalBearerVerifier<'a>,
-    grants: PostgresResourceGrants<'a>,
+    local: LocalBearerVerifier<'a>,
+    db: &'a Db,
     scopes: &'a [String],
 }
 impl PostgresControlStore {
@@ -32,7 +31,7 @@ impl PostgresControlStore {
             native,
             upstream,
             local: self.local_bearer_verifier(local_audience, limits.identity_json_bytes)?,
-            grants: self.resource_grants(limits.grants_json_bytes)?,
+            db: self.db(),
             scopes: required_scopes,
         })
     }
@@ -44,7 +43,7 @@ impl<'a> PostgresModelAdmissions<'a> {
         original: Instant,
     ) -> Result<ModelAdmission<'a>, Error> {
         let identity = match raw {
-            Some(raw) if bearer_kind(raw).is_some() => {
+            Some(raw) if crate::local_bearer::kind(raw).is_some() => {
                 ModelIdentity::Local(self.local.verify(raw, self.scopes, original).await?)
             }
             other => {
@@ -53,7 +52,7 @@ impl<'a> PostgresModelAdmissions<'a> {
             }
         };
         // A fresh grants snapshot is read even when every result is already cached.
-        let snapshot = self.grants.read(identity.deadline(original)).await;
+        let snapshot = crate::resource_grants::read_db(self.db, identity.deadline(original)).await;
         admit(self.kind, identity, snapshot, original)
     }
 }

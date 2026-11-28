@@ -12,9 +12,8 @@ use axum::{
 use broker_control::{InstanceInventory, InstanceProjectVersions};
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{
-    InstanceInventoryListHttpConfig, InstanceInventoryReadHttpConfig, InstanceRegistryHttpConfig,
-    LocalRealtimeHttpConfig, RealtimeHttpConfig, RealtimeServerRuntime,
-    sqlite_instance_inventory_router, sqlite_local_realtime_router,
+    InventoryListConfig, InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig,
+    RealtimeServerRuntime, inventory_router, realtime_router,
 };
 use fixture::{Fixture, end, n, now};
 use futures_util::{SinkExt, StreamExt};
@@ -161,65 +160,50 @@ fn grant(db: &Connection, id: &str, user: &str, caps: &[&str], projects: &[&str]
         )
         .unwrap();
     }
+    db.execute("UPDATE resource_acl_state SET revision=revision+1", [])
+        .unwrap();
 }
 fn scopes() -> Vec<String> {
     vec!["presence-sdk".into()]
 }
-fn registration_config() -> InstanceRegistryHttpConfig {
-    InstanceRegistryHttpConfig {
-        audience: "presence-api".into(),
-        required_scopes: scopes(),
-        identity_json_bytes: n(8192),
-        grants_json_bytes: n(65536),
-        body_bytes: n(8192),
-        request_timeout: Duration::from_secs(2),
-    }
-}
-fn read_config() -> InstanceInventoryReadHttpConfig {
-    InstanceInventoryReadHttpConfig {
-        audience: "presence-api".into(),
-        required_scopes: scopes(),
-        identity_json_bytes: n(8192),
-        grants_json_bytes: n(65536),
-        inventory_json_bytes: n(65536),
-        request_timeout: Duration::from_secs(2),
-    }
-}
-fn list_config() -> InstanceInventoryListHttpConfig {
-    InstanceInventoryListHttpConfig {
-        audience: "presence-api".into(),
-        required_scopes: scopes(),
-        identity_json_bytes: n(8192),
-        grants_json_bytes: n(65536),
-        inventory_json_bytes: n(65536),
-        query_bytes: n(8192),
-        request_timeout: Duration::from_secs(2),
-    }
-}
-fn realtime_config() -> LocalRealtimeHttpConfig {
-    LocalRealtimeHttpConfig {
-        audience: "presence-api".into(),
-        identity_json_bytes: n(8192),
-        realtime: RealtimeHttpConfig {
-            required_scopes: scopes(),
-            grants_json_bytes: n(65536),
-            inventory_json_bytes: n(65536),
-            command_bytes: n(65536),
-            outbound_bytes: n(65536),
-            operation_timeout: Duration::from_secs(2),
-        },
-    }
-}
 async fn serve(f: &Fixture, heartbeat: Duration) -> (Server, RealtimeServerRuntime) {
     let runtime = RealtimeServerRuntime::new(heartbeat, n(32)).unwrap();
-    let app = sqlite_instance_inventory_router(
-        f.store.clone(),
-        registration_config(),
-        read_config(),
-        list_config(),
+    let control = std::sync::Arc::new(f.store.control(None));
+    let local = Some("presence-api".to_owned());
+    let timeout = Duration::from_secs(2);
+    let app = inventory_router(
+        control.clone(),
+        local.clone(),
+        InventoryPublishConfig {
+            required_scopes: scopes(),
+            body_bytes: n(8192),
+            request_timeout: timeout,
+        },
+        InventoryReadConfig {
+            required_scopes: scopes(),
+            request_timeout: timeout,
+        },
+        Some(InventoryListConfig {
+            required_scopes: scopes(),
+            query_bytes: n(8192),
+            request_timeout: timeout,
+        }),
     )
     .unwrap()
-    .merge(sqlite_local_realtime_router(f.store.clone(), realtime_config(), &runtime).unwrap());
+    .merge(
+        realtime_router(
+            control,
+            local,
+            RealtimeHttpConfig {
+                required_scopes: scopes(),
+                command_bytes: n(65536),
+                outbound_bytes: n(65536),
+                operation_timeout: timeout,
+            },
+            &runtime,
+        )
+        .unwrap(),
+    );
     (Server::start(app).await, runtime)
 }
 fn input(projects: &[&str]) -> String {
@@ -237,16 +221,21 @@ async fn register(f: &Fixture, id: &str, projects: &[&str]) {
             .collect(),
     )
     .unwrap();
-    f.store
-        .local_instance_registrar("presence-api", n(8192), n(65536))
-        .unwrap()
-        .register(&f.access, &scopes(), &inventory, end())
+    let control = f.store.control(None);
+    let accept = broker_control::Accept {
+        native: false,
+        local: Some("presence-api".into()),
+        scopes: scopes(),
+    };
+    let principal = control.authenticate(&f.access, &accept).await.unwrap();
+    control
+        .register_instance(&principal, &inventory)
         .await
         .unwrap();
 }
 fn assert_error(r: &Reply, status: StatusCode, code: &str) {
     assert_eq!(r.status, status, "{r:?}");
-    assert_eq!(r.json, json!({"error":{"code":code}}));
+    assert_eq!(r.json["error"]["code"], code, "{r:?}");
 }
 #[tokio::test]
 #[ignore = "real SQLite current opaque and Axum/Hyper PUT/GET/HEAD/LIST"]
@@ -271,6 +260,7 @@ async fn sqlite_local_presence_http_inventory_and_current_authority() {
         assert_error(&denied, StatusCode::UNAUTHORIZED, "unauthenticated");
         assert!(denied.challenge);
     }
+    // Authentication runs before the body is read.
     let invalid_json = exchange(
         server.address,
         "PUT",
@@ -279,7 +269,7 @@ async fn sqlite_local_presence_http_inventory_and_current_authority() {
         Some("invalid body"),
     )
     .await;
-    assert_error(&invalid_json, StatusCode::BAD_REQUEST, "invalid_json");
+    assert_error(&invalid_json, StatusCode::UNAUTHORIZED, "unauthenticated");
     let denied = exchange(
         server.address,
         "PUT",
@@ -291,13 +281,14 @@ async fn sqlite_local_presence_http_inventory_and_current_authority() {
     assert_error(&denied, StatusCode::UNAUTHORIZED, "unauthenticated");
     assert!(denied.challenge);
     assert!(
-        f.store
-            .instance_inventories(n(65536))
+        f.db()
+            .query_row(
+                "SELECT COUNT(*) FROM broker_instances WHERE instance_id='station'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
             .unwrap()
-            .read("station", end())
-            .await
-            .unwrap()
-            .is_none()
+            == 0
     );
     let created = exchange(
         server.address,
@@ -420,7 +411,7 @@ async fn sqlite_local_presence_http_inventory_and_current_authority() {
             Some(&"x".repeat(9000)),
         )
         .await,
-        StatusCode::BAD_REQUEST,
+        StatusCode::PAYLOAD_TOO_LARGE,
         "body_too_large",
     );
     db.execute(
@@ -678,13 +669,14 @@ async fn sqlite_local_now_full_publish_renews_data_ping_does_not() {
         Some(Ok(Message::Text(_)))
     ));
     assert!(
-        f.store
-            .instance_inventories(n(65536))
+        f.db()
+            .query_row(
+                "SELECT COUNT(*) FROM broker_instances WHERE instance_id='station'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
             .unwrap()
-            .read("station", end())
-            .await
-            .unwrap()
-            .is_some()
+            == 1
     );
     match connection(&server, Some(&f.access)).await {
         Err(WsError::Http(r)) => assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE),

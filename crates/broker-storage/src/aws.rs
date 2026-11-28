@@ -6,7 +6,7 @@ use aws_sdk_sts::{
     error::ProvideErrorMetadata,
     primitives::DateTimeFormat,
 };
-use broker_control::{AuthorizedStorageGrant, StorageOperation};
+use broker_control::{StorageGrant, StorageOperation};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -209,7 +209,7 @@ impl AwsStorageIssuer {
     /// ~~~no_run
     /// async fn issue(
     ///     issuer: &broker_storage::AwsStorageIssuer,
-    ///     grant: &broker_control::AuthorizedStorageGrant<'_>,
+    ///     grant: &broker_control::StorageGrant,
     /// ) -> Result<(), broker_storage::StorageIssueError> {
     ///     grant.check()?;
     ///     let credentials = issuer.issue(grant).await?;
@@ -219,7 +219,7 @@ impl AwsStorageIssuer {
     /// ~~~
     pub async fn issue(
         &self,
-        grant: &AuthorizedStorageGrant<'_>,
+        grant: &StorageGrant,
     ) -> Result<IssuedStorageCredentials, StorageIssueError> {
         grant.check()?;
         let end = grant.request_deadline().min(
@@ -230,12 +230,12 @@ impl AwsStorageIssuer {
         let result = async {
             let route = self
                 .routes
-                .get(grant.route())
+                .get(&grant.route)
                 .ok_or(StorageIssueError::RouteUnavailable)?;
             let access: [Vec<String>; 4] =
                 std::array::from_fn(|i| grant.prefixes(OPERATIONS[i]).to_vec());
             let policy = policy(&route.config, &access)?;
-            let name = session_name(&route.config.session_name, &grant.canonical_subject());
+            let name = session_name(&route.config.session_name, &grant.subject);
             grant.check()?;
             let network = tokio::time::timeout_at(end.into(), async {
                 let cfg = &route.config;
@@ -432,7 +432,7 @@ fn policy(
 }
 fn issued(
     cfg: &AwsStorageRouteConfig,
-    grant: &AuthorizedStorageGrant<'_>,
+    grant: &StorageGrant,
     credentials: &aws_sdk_sts::types::Credentials,
 ) -> Result<IssuedStorageCredentials, StorageIssueError> {
     grant.check()?;
@@ -452,8 +452,8 @@ fn issued(
         conditional_delete: cfg.conditional_delete,
         copy_if_not_exists: crate::StorageCopyIfNotExists::Multipart,
         base_prefix: cfg.base_prefix.clone(),
-        project_id: grant.scope().project_id().unwrap_or_default().into(),
-        revision: grant.revision(),
+        project_id: grant.scope.project_id().unwrap_or_default().into(),
+        revision: grant.revision,
     };
     grant.check()?;
     Ok(result)

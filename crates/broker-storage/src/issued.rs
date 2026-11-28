@@ -1,4 +1,4 @@
-use broker_control::StorageAdmissionError;
+use broker_control::Error;
 use std::{fmt, time::SystemTime};
 use zeroize::Zeroizing;
 
@@ -74,9 +74,9 @@ impl fmt::Debug for IssuedStorageCredentials {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StorageIssueError {
-    Admission(StorageAdmissionError),
+    Admission(Error),
     InvalidConfiguration,
     RouteUnavailable,
     PolicyTooLarge,
@@ -86,8 +86,8 @@ pub enum StorageIssueError {
     Sdk,
     InvalidResponse,
 }
-impl From<StorageAdmissionError> for StorageIssueError {
-    fn from(e: StorageAdmissionError) -> Self {
+impl From<Error> for StorageIssueError {
+    fn from(e: Error) -> Self {
         Self::Admission(e)
     }
 }

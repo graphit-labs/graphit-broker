@@ -1,111 +1,103 @@
-//! Current Hub metadata discovery through the configured, metadata-only reader.
-use super::{HttpFailure, finalize_inventory_routes, hub_access};
+//! `GET /v1/hub/catalog/projects`: the Hub projects a caller may discover.
+use crate::http::{Authenticated, Ingress, finish, within};
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
 };
-use broker_control::{BrokerAccessVerifier, PostgresControlStore, SqliteControlStore};
+use broker_control::{Accept, Control, Error};
 use broker_storage::{HubCatalogError, HubCatalogQuery, HubCatalogReader};
-use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{fmt, num::NonZeroUsize, sync::Arc, time::Duration};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HubAccessHttpConfigurationError;
+impl fmt::Display for HubAccessHttpConfigurationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid Hub access HTTP configuration")
+    }
+}
+impl std::error::Error for HubAccessHttpConfigurationError {}
+
+/// Anonymous callers, Broker JWTs and local bearers of `audience` are accepted.
 pub struct HubCatalogHttpConfig {
     pub audience: String,
-    pub identity_json_bytes: NonZeroUsize,
-    pub grants_json_bytes: NonZeroUsize,
     pub default_route: String,
     pub query_bytes: NonZeroUsize,
     pub request_timeout: Duration,
 }
 struct CatalogState {
-    store: hub_access::HubStore,
-    verifier: Arc<BrokerAccessVerifier>,
+    control: Arc<Control>,
+    accept: Accept,
     reader: Arc<HubCatalogReader>,
     config: HubCatalogHttpConfig,
+}
+impl Ingress for CatalogState {
+    fn control(&self) -> &Control {
+        &self.control
+    }
+    fn accept(&self) -> &Accept {
+        &self.accept
+    }
 }
 pub fn hub_catalog_router(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
+    control: Arc<Control>,
     reader: Arc<HubCatalogReader>,
     config: HubCatalogHttpConfig,
-) -> Result<Router, super::HubAccessHttpConfigurationError> {
-    make_router(
-        hub_access::HubStore::Postgres(store),
-        verifier,
-        reader,
-        config,
-    )
-}
-/// Metadata catalog using current SQLite identity and Hub ACL observations.
-pub fn sqlite_hub_catalog_router(
-    store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    reader: Arc<HubCatalogReader>,
-    config: HubCatalogHttpConfig,
-) -> Result<Router, super::HubAccessHttpConfigurationError> {
-    make_router(
-        hub_access::HubStore::Sqlite(store),
-        verifier,
-        reader,
-        config,
-    )
-}
-fn make_router(
-    store: hub_access::HubStore,
-    verifier: Arc<BrokerAccessVerifier>,
-    reader: Arc<HubCatalogReader>,
-    config: HubCatalogHttpConfig,
-) -> Result<Router, super::HubAccessHttpConfigurationError> {
-    if config.default_route.is_empty() || !crate::http::valid_timeout(config.request_timeout) {
-        return Err(super::HubAccessHttpConfigurationError);
+) -> Result<Router, HubAccessHttpConfigurationError> {
+    if config.default_route.is_empty()
+        || config.audience.trim().is_empty()
+        || !crate::http::valid_timeout(config.request_timeout)
+    {
+        return Err(HubAccessHttpConfigurationError);
     }
-    store.validate_broker(&verifier, config.grants_json_bytes)?;
-    store.validate_local(
-        &config.audience,
-        config.identity_json_bytes,
-        config.grants_json_bytes,
-    )?;
-    Ok(finalize_inventory_routes(Router::new().route(
+    let state = CatalogState {
+        control,
+        accept: Accept {
+            native: true,
+            local: Some(config.audience.clone()),
+            scopes: Vec::new(),
+        },
+        reader,
+        config,
+    };
+    Ok(finish(Router::new().route(
         "/v1/hub/catalog/projects",
-        get(projects).with_state(Arc::new(CatalogState {
-            store,
-            verifier,
-            reader,
-            config,
-        })),
+        get(projects).with_state(Arc::new(state)),
     )))
 }
-fn failure(error: HubCatalogError) -> HttpFailure {
+fn failure(error: HubCatalogError) -> Error {
     match error {
-        HubCatalogError::InvalidQuery => HttpFailure::new(StatusCode::BAD_REQUEST, "invalid_query"),
+        HubCatalogError::InvalidQuery => Error::invalid("invalid_query", "invalid catalog query"),
         HubCatalogError::InvalidCursor => {
-            HttpFailure::new(StatusCode::BAD_REQUEST, "invalid_cursor")
+            Error::invalid("invalid_cursor", "invalid catalog cursor")
         }
-        HubCatalogError::RestartRequired => {
-            HttpFailure::new(StatusCode::CONFLICT, "catalog_restart_required")
-        }
-        HubCatalogError::ConflictingRoutes => {
-            HttpFailure::new(StatusCode::FORBIDDEN, "conflicting_routes")
-        }
-        HubCatalogError::Authorization => HttpFailure::unauthenticated(),
-        HubCatalogError::Access(error) => hub_access::failure(error),
-        HubCatalogError::Deadline => HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"),
-        HubCatalogError::InvalidMetadata => {
-            HttpFailure::new(StatusCode::BAD_GATEWAY, "invalid_project_metadata")
-        }
+        HubCatalogError::RestartRequired => Error::conflict(
+            "catalog_restart_required",
+            "the catalog changed; restart without a cursor",
+        ),
+        HubCatalogError::ConflictingRoutes => Error::forbidden(
+            "conflicting_routes",
+            "grants select more than one storage route",
+        ),
+        HubCatalogError::Authorization => Error::unauthorized(),
+        HubCatalogError::Access(error) => error,
+        HubCatalogError::Deadline => Error::deadline(),
+        HubCatalogError::InvalidMetadata => Error::unavailable(
+            "invalid_project_metadata",
+            "stored project metadata is invalid",
+        )
+        .with_status(axum::http::StatusCode::BAD_GATEWAY),
         HubCatalogError::Storage => {
-            HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "catalog_unavailable")
+            Error::unavailable("catalog_unavailable", "the catalog is unavailable")
         }
     }
 }
 async fn projects(
     State(state): State<Arc<CatalogState>>,
+    caller: Option<Authenticated>,
     request: Request,
-) -> Result<Response, HttpFailure> {
-    let end = hub_access::deadline(state.config.request_timeout)?;
-    let credential = hub_access::optional_bearer(request.headers())?;
-    let raw = credential.as_ref().map(|c| c.token());
+) -> Result<Response, Error> {
     let query = request.uri().query().unwrap_or("");
     if query.len() > state.config.query_bytes.get() {
         return Err(failure(HubCatalogError::InvalidQuery));
@@ -137,34 +129,16 @@ async fn projects(
         },
         cursor,
     };
-    // The credential envelope selects the configured ingress exactly once.
-    let mut resolved = if raw.is_some_and(|s| s.starts_with("gb_at_") || s.starts_with("gb_sc_")) {
-        state
-            .store
-            .resolve_local(
-                &state.config.audience,
-                state.config.identity_json_bytes,
-                state.config.grants_json_bytes,
-                raw,
-                end,
-            )
-            .await
-    } else {
-        state
-            .store
-            .resolve_broker(&state.verifier, state.config.grants_json_bytes, raw, end)
-            .await
-    }
-    .map_err(hub_access::failure)?;
-    let page = tokio::time::timeout_at(
-        end.into(),
-        state
+    within(state.config.request_timeout, async {
+        let principal = caller.map(|Authenticated(p)| p);
+        let access = state.control.hub_access(principal.as_ref()).await?;
+        let page = state
             .reader
-            .page(&mut resolved, &state.config.default_route, query, end),
-    )
+            .page(&access, &state.config.default_route, query)
+            .await
+            .map_err(failure)?;
+        access.check()?;
+        Ok(crate::http::no_store(Json(page).into_response()))
+    })
     .await
-    .map_err(|_| failure(HubCatalogError::Deadline))?
-    .map_err(failure)?;
-    resolved.check().map_err(hub_access::failure)?;
-    Ok(crate::http::no_store(Json(page).into_response()))
 }

@@ -81,42 +81,32 @@ pub use upstream_oidc::{
     UpstreamClaimPredicate, UpstreamClaimSelectors, UpstreamLoginCallback, UpstreamLoginError,
     UpstreamLoginFailure, UpstreamProviderConfig, UpstreamReadLimits, VerifiedUpstreamLogin,
 };
-mod broker_instance_inventory_read;
-mod broker_instance_registration;
 mod config;
+mod control;
+pub use control::{
+    Accept, Action, Capability, Control, Module, NativeClaims, PresenceOp, Principal,
+};
 pub mod db;
 mod error;
 mod flow;
 mod hub_access;
 mod identity;
-mod instance_inventory_read;
-mod instance_list;
-mod instance_read;
-mod instance_registration;
 mod instance_registry;
+mod instances;
 mod local_bearer;
 mod local_bearer_verifier;
 mod mysql;
 mod oidc_access_grant;
-mod presence_authorization;
-mod project_authorization;
 mod resource_grants;
 mod resource_policy;
 mod storage_admission;
 mod storage_policy;
-pub use hub_access::{HubAccessError, HubAccessResolution, HubProjectSelector};
-pub use service::{PostgresBrokerStorageAuthorizer, PostgresLocalStorageAuthorizer};
-pub use storage_admission::{
-    AuthenticatedStorageCaller, AuthorizedStorageGrant, StorageAdmissionError, StorageModule,
-    StorageOperation, StorageScope,
-};
+pub use hub_access::HubAccess;
+pub use resource_policy::{HubProjectSelector, Policy};
+pub use storage_admission::{StorageGrant, StorageOperation, StorageScope};
 mod schema;
 mod service;
 mod session;
-pub use broker_instance_inventory_read::{
-    AuthorizedBrokerInstanceInventory, BrokerInstanceInventoryReadError,
-};
-pub use broker_instance_registration::BrokerInstanceRegistrationError;
 pub use config::{
     ConnectionLimits, PoolConfig, PostgresConfig, PostgresCredentials, PostgresEndpoint,
 };
@@ -127,39 +117,21 @@ pub use identity::{
     LocalIdentityReference, LocalIdentitySnapshot, LocalIdentityUnavailable, SystemAction,
     SystemPermission,
 };
-pub use instance_inventory_read::{AuthorizedInstanceInventory, InstanceInventoryReadError};
-pub use instance_list::{
-    AuthorizedInstanceList, AuthorizedInstanceListItem, InstanceListError, InstanceListQuery,
-};
-pub use instance_read::{InstanceReadError, StoredInstanceInventory};
-pub use instance_registration::InstanceRegistrationError;
 pub use instance_registry::{
-    InstanceInventory, InstanceOwner, InstanceProjectVersions, InstanceRegistryError,
-    RegistrationChange, RegistrationResult,
+    InstanceInventory, InstanceOwner, InstanceProjectVersions, RegistrationChange,
+    RegistrationResult,
 };
-pub use local_bearer::{LocalBearerKind, LocalBearerState, LocalBearerStateError, LocalBearerUser};
-pub use local_bearer_verifier::{LocalBearerVerificationError, VerifiedLocalBearer};
+pub use instances::{InstanceList, InstanceListItem, InstanceListQuery, StoredInstanceInventory};
+pub use local_bearer::{LocalBearerKind, LocalUser};
+pub use local_bearer_verifier::{
+    LocalBearerStateError, LocalBearerVerificationError, LocalBearerVerifier, VerifiedLocalBearer,
+};
 pub use oidc_access_grant::{
     OidcAccessGrantReadError, OidcAccessGrantSnapshot, OidcClientApplicationType,
     OidcCurrentLocalUser, OidcDynamicClientRegistration, StoredOidcPrincipal,
 };
-pub use presence_authorization::{
-    AuthorizedLocalPresence, PresenceAuthorizationError, PresenceCapability,
-};
-pub use project_authorization::{
-    AuthorizedLocalProjectAccess, ProjectAuthorizationError, ProjectResourceAction,
-    ProjectResourceModule,
-};
 pub use resource_grants::{ResourceGrantReadError, ResourceGrantRule, ResourceGrantSnapshot};
-pub use service::PostgresBrokerInstanceInventoryReader;
-pub use service::PostgresBrokerInstanceRegistrar;
-pub use service::{
-    PostgresControlStore, PostgresInstanceInventories, PostgresInstanceInventoryCandidates,
-    PostgresLocalBearerStates, PostgresLocalBearerVerifier, PostgresLocalIdentities,
-    PostgresLocalInstanceInventoryLister, PostgresLocalInstanceInventoryReader,
-    PostgresLocalInstanceRegistrar, PostgresLocalPresenceAuthorizer,
-    PostgresLocalProjectAuthorizer, PostgresOidcAccessGrants, PostgresResourceGrants,
-};
+pub use service::{PostgresControlStore, PostgresLocalIdentities, PostgresOidcAccessGrants};
 
 pub use session::{
     AdminSession, AdminSessions, NewAdminSession, SessionClaimRoles, SessionLimits,
@@ -175,18 +147,6 @@ pub use mysql::{
 
 mod broker_access;
 pub use broker_access::{BrokerAccessError, BrokerAccessVerifier, VerifiedBrokerAccess};
-
-mod broker_project_authorization;
-pub use broker_project_authorization::{
-    AuthorizedBrokerProjectAccess, BrokerProjectAuthorizationError,
-};
-pub use service::PostgresBrokerProjectAuthorizer;
-mod broker_presence_authorization;
-pub use broker_presence_authorization::{
-    AuthorizedBrokerPresence, BrokerPresenceAuthorizationError,
-};
-pub use service::PostgresBrokerPresenceAuthorizer;
-pub use service::{PostgresBrokerHubAccessResolver, PostgresLocalHubAccessResolver};
 
 mod broker_access_issuer;
 mod oidc_end_session;
@@ -259,11 +219,7 @@ pub use oidc_authorization::{
 pub use service::PostgresOidcAuthorizationService;
 
 mod now_channel;
-pub use now_channel::{
-    AuthorizedNowProjectSubscriber, AuthorizedNowPublisher, AuthorizedNowSubscriber,
-    NowChannelAuthorizationError, NowReadMask, PresenceChannel,
-};
-pub use service::PostgresNowChannelAuthorizer;
+pub use now_channel::{NowChannelAccess, NowProjectAccess, NowReadMask, PresenceChannel};
 
 mod device;
 pub use device::{
@@ -277,16 +233,10 @@ pub use sqlite::{
     SqliteAdminBrokerSessions, SqliteAdminCookieSessions, SqliteAdminGrants,
     SqliteAdminLocalBearerSessions, SqliteAdminRbac, SqliteAdminReads, SqliteAdminSessions,
     SqliteAdminUpstreamSessions, SqliteAdminUsers, SqliteAdmittedLocalPasswords,
-    SqliteBrokerHubAccessResolver, SqliteBrokerInstanceInventoryReader,
-    SqliteBrokerInstanceRegistrar, SqliteBrokerProjectAuthorizer, SqliteBrokerStorageAuthorizer,
     SqliteControlConfig, SqliteControlError, SqliteControlStore, SqliteDeviceAuthorizations,
-    SqliteEmbeddingCache, SqliteInstanceInventories, SqliteInstanceInventoryCandidates,
-    SqliteLocalAdminCookieSessions, SqliteLocalAdminReads, SqliteLocalAuthService,
-    SqliteLocalBearerVerifier, SqliteLocalHubAccessResolver, SqliteLocalIdentities,
-    SqliteLocalInstanceInventoryLister, SqliteLocalInstanceInventoryReader,
-    SqliteLocalInstanceRegistrar, SqliteLocalPasswordVerifier, SqliteLocalProjectAuthorizer,
-    SqliteLocalStorageAuthorizer, SqliteModelAdmissions, SqliteNowChannelAuthorizer,
-    SqliteOidcAuthorizationService, SqliteOidcEndSession, SqliteOidcIntrospection,
-    SqliteOidcRefresh, SqliteOidcRegistrationService, SqliteOidcRevocation,
-    SqliteOidcTokenExchange, SqliteOidcUserInfo, SqliteResourceGrants, SqliteUpstreamLogins,
+    SqliteEmbeddingCache, SqliteLocalAdminCookieSessions, SqliteLocalAdminReads,
+    SqliteLocalAuthService, SqliteLocalIdentities, SqliteLocalPasswordVerifier,
+    SqliteModelAdmissions, SqliteOidcAuthorizationService, SqliteOidcEndSession,
+    SqliteOidcIntrospection, SqliteOidcRefresh, SqliteOidcRegistrationService,
+    SqliteOidcRevocation, SqliteOidcTokenExchange, SqliteOidcUserInfo, SqliteUpstreamLogins,
 };

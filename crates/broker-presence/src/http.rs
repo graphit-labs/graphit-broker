@@ -2,12 +2,16 @@
 use axum::{
     Json,
     body::Body,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    extract::{FromRequest, FromRequestParts, OptionalFromRequestParts, Request},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
+use broker_control::{Accept, Control, Error, Principal};
 use graphit_core::file_lock::Cancellation;
 use headers::{Authorization, Header, authorization::Bearer};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A request timeout is usable when it is positive and representable from now.
@@ -26,6 +30,90 @@ pub(crate) fn optional_bearer(headers: &HeaderMap) -> Result<Option<Authorizatio
             .map_err(|_| ()),
         _ => Err(()),
     }
+}
+
+/// Route state that authenticates callers through [`Authenticated`].
+pub(crate) trait Ingress: Send + Sync {
+    fn control(&self) -> &Control;
+    fn accept(&self) -> &Accept;
+}
+
+/// The caller, authenticated from the single `Authorization: Bearer` header.
+pub(crate) struct Authenticated(pub(crate) Principal);
+impl<S: Ingress + 'static> FromRequestParts<Arc<S>> for Authenticated {
+    type Rejection = Error;
+    async fn from_request_parts(parts: &mut Parts, state: &Arc<S>) -> Result<Self, Error> {
+        let bearer = optional_bearer(&parts.headers)
+            .ok()
+            .flatten()
+            .ok_or_else(Error::unauthorized)?;
+        state
+            .control()
+            .authenticate(bearer.token(), state.accept())
+            .await
+            .map(Self)
+    }
+}
+/// No `Authorization` header, or a blank one, is an anonymous caller.
+impl<S: Ingress + 'static> OptionalFromRequestParts<Arc<S>> for Authenticated {
+    type Rejection = Error;
+    async fn from_request_parts(parts: &mut Parts, state: &Arc<S>) -> Result<Option<Self>, Error> {
+        let mut values = parts.headers.get_all(header::AUTHORIZATION).iter();
+        match (values.next(), values.next()) {
+            (None, _) => return Ok(None),
+            (Some(value), None)
+                if value
+                    .to_str()
+                    .map_err(|_| Error::unauthorized())?
+                    .trim()
+                    .is_empty() =>
+            {
+                return Ok(None);
+            }
+            _ => {}
+        }
+        <Self as FromRequestParts<Arc<S>>>::from_request_parts(parts, state)
+            .await
+            .map(Some)
+    }
+}
+
+/// Runs `work` within `timeout`; running out is `deadline`.
+pub(crate) async fn within<T>(
+    timeout: std::time::Duration,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    tokio::time::timeout(timeout, work)
+        .await
+        .unwrap_or_else(|_| Err(Error::deadline()))
+}
+
+/// A JSON body of at most `limit` bytes: 413 `body_too_large`, otherwise 400 `invalid_json`.
+pub(crate) async fn json_body<T: DeserializeOwned>(
+    mut request: Request,
+    limit: usize,
+) -> Result<T, Error> {
+    axum::extract::DefaultBodyLimit::max(limit).apply(&mut request);
+    match Json::<T>::from_request(request, &()).await {
+        Ok(Json(value)) => Ok(value),
+        Err(error) => Err(match error.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => {
+                Error::invalid("body_too_large", "the request body is too large")
+                    .with_status(StatusCode::PAYLOAD_TOO_LARGE)
+            }
+            _ => Error::invalid("invalid_json", "the request body is not valid"),
+        }),
+    }
+}
+
+/// JSON `404 not_found` and `405 method_not_allowed` for paths and methods no route serves.
+pub(crate) fn finish(router: axum::Router) -> axum::Router {
+    router
+        .fallback(|| async { Error::not_found("not_found", "no such route") })
+        .method_not_allowed_fallback(|| async {
+            Error::invalid("method_not_allowed", "method not allowed")
+                .with_status(StatusCode::METHOD_NOT_ALLOWED)
+        })
 }
 
 /// Cancels a request's in-flight work when the handler future is dropped.

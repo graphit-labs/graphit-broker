@@ -213,11 +213,20 @@ impl PostgresAdminGrants<'_> {
             }
         };
         check(end)?;
-        let snapshot = self
-            .store
-            .resource_grants(self.read_limits.grants_json_bytes)?
-            .read(end.min(factor_expiry))
-            .await;
+        let snapshot =
+            crate::resource_grants::read_db(self.store.db(), end.min(factor_expiry)).await;
+        // A read cut short by the admin factor's expiry reports that expiry.
+        if matches!(
+            &snapshot,
+            Err(crate::ResourceGrantReadError::Control(
+                ControlError::Deadline
+            ))
+        ) && Instant::now() >= factor_expiry
+        {
+            return Err(
+                crate::AdminBrokerSessionError::from(crate::BrokerAccessError::Expired).into(),
+            );
+        }
         if matches!(
             &snapshot,
             Err(crate::ResourceGrantReadError::Control(
@@ -469,11 +478,7 @@ impl PostgresAdminGrants<'_> {
         if updated.rows_affected() != 1 {
             return Err(Error::WriteFailed);
         }
-        let snapshot = super::resource_grants::observe_snapshot(
-            connection,
-            self.read_limits.grants_json_bytes.get() as i64,
-        )
-        .await?;
+        let snapshot = crate::resource_grants::read_pg(connection).await?;
         validate_snapshot(&snapshot, self.routes, end)
     }
 }

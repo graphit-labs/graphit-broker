@@ -1,6 +1,6 @@
 //! Closed, configured storage issuance from the current private SQL grant.
 use crate::{AwsStorageIssuer, IssuedStorageCredentials, StorageIssueError};
-use broker_control::AuthorizedStorageGrant;
+use broker_control::StorageGrant;
 use std::{collections::BTreeMap, fmt};
 
 /// Server-owned issuers. No request field can introduce another implementation.
@@ -38,10 +38,10 @@ impl StorageCredentialsService {
     /// Select only the route in the actual SQL grant; never retry another issuer.
     pub async fn issue(
         &self,
-        grant: &AuthorizedStorageGrant<'_>,
+        grant: &StorageGrant,
     ) -> Result<IssuedStorageCredentials, StorageIssueError> {
         grant.check()?;
-        let result = match self.issuer(grant.route()) {
+        let result = match self.issuer(&grant.route) {
             Some(issuer) => issuer.issue(grant).await,
             None => Err(StorageIssueError::RouteUnavailable),
         };

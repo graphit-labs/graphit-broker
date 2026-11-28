@@ -99,6 +99,9 @@ async fn grant(
             .await
             .unwrap();
     }
+    c.execute("UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
+        .await
+        .unwrap();
 }
 // A canceled exchange must not detach its client-side connection driver.
 struct Driver(Option<tokio::task::JoinHandle<Result<(), hyper::Error>>>);

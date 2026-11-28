@@ -1,10 +1,10 @@
 use broker_control::{
     ControlError, FlowLimits, IdentityReadLimits, LocalIdentityKind, LocalIdentityRead,
-    LocalIdentityReference, LocalIdentityUnavailable, ResourceGrantReadError, SqliteControlConfig,
-    SqliteControlStore, SystemAction, SystemPermission,
+    LocalIdentityReference, LocalIdentityUnavailable, SqliteControlConfig, SqliteControlStore,
+    SystemAction, SystemPermission,
 };
 use broker_security::{CredentialDigester, DigestLimits};
-use broker_store::{seeds::BuiltinRole, time::TimestampMicros};
+use broker_store::seeds::BuiltinRole;
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{
     num::NonZeroUsize,
@@ -437,195 +437,6 @@ async fn role_replacement_preserves_builtins_creation_and_atomic_independent_wri
         1
     );
 }
-fn acl(db: &mut Connection, marker: &str, revision: i64) {
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .unwrap();
-    for table in [
-        "grant_capabilities",
-        "grant_projects",
-        "grant_s3_operations",
-        "grant_s3_prefixes",
-    ] {
-        tx.execute(&format!("DELETE FROM {table}"), []).unwrap();
-    }
-    tx.execute("DELETE FROM resource_grants", []).unwrap();
-    tx.execute("INSERT INTO resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at) VALUES(?1,?1,' raw kind ',' team* ','',?2,?2)",params![marker,revision]).unwrap();
-    for (table, values) in [
-        ("grant_capabilities", vec![" a,b ", "presence:read"]),
-        ("grant_projects", vec!["project-*", "é"]),
-        ("grant_s3_operations", vec!["GetObject", "PutObject"]),
-        ("grant_s3_prefixes", vec![marker, "v2/{project}"]),
-    ] {
-        for value in values {
-            tx.execute(
-                &format!("INSERT INTO {table}(grant_id,value) VALUES(?1,?2)"),
-                params![marker, value],
-            )
-            .unwrap();
-        }
-    }
-    tx.execute(
-        "UPDATE resource_acl_state SET revision=?1,updated_at=?1 WHERE id=1",
-        [revision],
-    )
-    .unwrap();
-    tx.commit().unwrap();
-}
-#[tokio::test]
-async fn acl_snapshot_preserves_raw_arrays_closed_decoder_and_sql_byte_ceiling() {
-    let f = Fixture::new().await;
-    let mut db = f.db();
-    assert!(
-        f.store
-            .resource_grants(n(2))
-            .unwrap()
-            .read(deadline())
-            .await
-            .unwrap()
-            .rules()
-            .is_empty()
-    );
-    assert_eq!(
-        f.store
-            .resource_grants(n(1))
-            .unwrap()
-            .read(deadline())
-            .await
-            .unwrap_err(),
-        ResourceGrantReadError::ReadLimitExceeded
-    );
-    assert_eq!(
-        f.store.resource_grants(NonZeroUsize::MAX).unwrap_err(),
-        ResourceGrantReadError::InvalidLimits
-    );
-    acl(&mut db, "z", 10);
-    let view = f.store.resource_grants(n(8192)).unwrap();
-    let snapshot = view.read(deadline()).await.unwrap();
-    assert_eq!(snapshot.revision(), 10);
-    let rule = &snapshot.rules()[0];
-    assert_eq!(rule.access_kind(), " raw kind ");
-    assert_eq!(rule.principal(), " team* ");
-    assert_eq!(rule.s3_route(), "");
-    assert_eq!(rule.capabilities(), [" a,b ", "presence:read"]);
-    assert_eq!(rule.projects(), ["project-*", "é"]);
-    assert_eq!(rule.s3_operations(), ["GetObject", "PutObject"]);
-    assert_eq!(rule.s3_prefixes(), ["v2/{project}", "z"]);
-    assert_eq!(
-        f.store
-            .resource_grants(n(8))
-            .unwrap()
-            .read(deadline())
-            .await
-            .unwrap_err(),
-        ResourceGrantReadError::ReadLimitExceeded
-    );
-    db.pragma_update(None, "ignore_check_constraints", true)
-        .unwrap();
-    for sql in [
-        "UPDATE resource_acl_state SET revision=0",
-        "UPDATE resource_acl_state SET updated_at=-1",
-    ] {
-        db.execute(sql, []).unwrap();
-        assert_eq!(
-            view.read(deadline()).await.unwrap_err(),
-            ResourceGrantReadError::MalformedStored
-        );
-        db.execute(
-            "UPDATE resource_acl_state SET revision=10,updated_at=10",
-            [],
-        )
-        .unwrap();
-    }
-    db.execute("UPDATE resource_grants SET name=?1", [vec![0xffu8]])
-        .unwrap();
-    assert_eq!(
-        view.read(deadline()).await.unwrap_err(),
-        ResourceGrantReadError::MalformedStored
-    );
-    db.execute("UPDATE resource_grants SET name='z'", [])
-        .unwrap();
-    db.execute("UPDATE resource_grants SET created_at=-1", [])
-        .unwrap();
-    assert_eq!(
-        view.read(deadline()).await.unwrap_err(),
-        ResourceGrantReadError::MalformedStored
-    );
-    db.execute("UPDATE resource_grants SET created_at=10", [])
-        .unwrap();
-    db.execute(
-        "INSERT INTO grant_capabilities(grant_id,value) VALUES('z',?1)",
-        [vec![0xffu8]],
-    )
-    .unwrap();
-    assert_eq!(
-        view.read(deadline()).await.unwrap_err(),
-        ResourceGrantReadError::MalformedStored
-    );
-    db.execute(
-        "DELETE FROM grant_capabilities WHERE typeof(value)='blob'",
-        [],
-    )
-    .unwrap();
-    db.execute("INSERT INTO resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at) VALUES('é','unicode','literal','raw','',0,0)",[]).unwrap();
-    let snapshot = view.read(deadline()).await.unwrap();
-    assert_eq!(
-        snapshot.rules().iter().map(|r| r.id()).collect::<Vec<_>>(),
-        ["z", "é"]
-    );
-    db.execute("DELETE FROM resource_acl_state", []).unwrap();
-    assert_eq!(
-        view.read(deadline()).await.unwrap_err(),
-        ResourceGrantReadError::MalformedStored
-    );
-    assert_eq!(format!("{view:?}"), "SqliteResourceGrants([REDACTED])");
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn acl_snapshot_is_whole_old_or_new_under_atomic_sql_writer() {
-    let f = Fixture::new().await;
-    let mut db = f.db();
-    acl(&mut db, "old", 10);
-    let path = f.path.clone();
-    let start = Arc::new(std::sync::Barrier::new(2));
-    let ready = start.clone();
-    let writer = std::thread::spawn(move || {
-        let mut db = Connection::open(path).unwrap();
-        db.busy_timeout(Duration::from_secs(5)).unwrap();
-        ready.wait();
-        for revision in 11..35 {
-            let marker = if revision % 2 == 0 { "old" } else { "new" };
-            acl(&mut db, marker, revision);
-        }
-    });
-    start.wait();
-    for _ in 0..35 {
-        let snapshot = f
-            .store
-            .resource_grants(n(8192))
-            .unwrap()
-            .read(deadline())
-            .await
-            .unwrap();
-        let marker = if snapshot.revision() % 2 == 0 {
-            "old"
-        } else {
-            "new"
-        };
-        assert_eq!(snapshot.rules().len(), 1);
-        let rule = &snapshot.rules()[0];
-        assert_eq!(rule.id(), marker);
-        assert_eq!(rule.name(), marker);
-        assert_eq!(
-            rule.updated_at(),
-            TimestampMicros::new(snapshot.revision()).unwrap()
-        );
-        assert_eq!(snapshot.updated_at(), rule.updated_at());
-        let mut prefixes = vec![marker, "v2/{project}"];
-        prefixes.sort_unstable();
-        assert_eq!(rule.s3_prefixes(), prefixes);
-    }
-    writer.join().unwrap();
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn affected_operations_keep_deadline_cancel_shutdown_and_no_partial_role_effect() {
     let f = Fixture::new().await;
@@ -635,15 +446,10 @@ async fn affected_operations_keep_deadline_cancel_shutdown_and_no_partial_role_e
         .set_role("held", &[SystemPermission::All], deadline())
         .await
         .unwrap();
-    for operation in ["identity", "role", "acl"] {
+    for operation in ["identity", "role"] {
         let writer = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        let permissions = [SystemPermission::All];
-        let mut held = Box::pin(f.store.set_role("held", &permissions, deadline()));
-        if operation == "acl" {
-            assert!(futures_util::poll!(held.as_mut()).is_pending());
-        }
         let end = Instant::now() + Duration::from_millis(30);
         match operation {
             "identity" => {
@@ -669,35 +475,19 @@ async fn affected_operations_keep_deadline_cancel_shutdown_and_no_partial_role_e
                     .await,
                 Err(ControlError::Deadline)
             ),
-            _ => assert_eq!(
-                f.store
-                    .resource_grants(n(8192))
-                    .unwrap()
-                    .read(end)
-                    .await
-                    .unwrap_err(),
-                ResourceGrantReadError::Control(ControlError::Deadline)
-            ),
+            _ => unreachable!(),
         }
         writer.rollback().unwrap();
-        if operation == "acl" {
-            held.await.unwrap();
-        }
         assert_eq!(role_rows(&db, "held"), ["*"]);
         assert!(matches!(
             read(&f.store, "alice", "alice-subject", 1).await.unwrap(),
             LocalIdentityRead::Current(_)
         ));
     }
-    for operation in ["identity", "role", "acl"] {
+    for operation in ["identity", "role"] {
         let writer = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        let permissions = [SystemPermission::All];
-        let mut held = Box::pin(f.store.set_role("held", &permissions, deadline()));
-        if operation == "acl" {
-            assert!(futures_util::poll!(held.as_mut()).is_pending());
-        }
         match operation {
             "identity" => {
                 let reference =
@@ -709,15 +499,9 @@ async fn affected_operations_keep_deadline_cancel_shutdown_and_no_partial_role_e
                 let replacement = [SystemPermission::Action(SystemAction::UsersWrite)];
                 cancel_pending(f.store.set_role("held", &replacement, deadline())).await;
             }
-            _ => {
-                let grants = f.store.resource_grants(n(8192)).unwrap();
-                cancel_pending(grants.read(deadline())).await;
-            }
+            _ => unreachable!(),
         }
         writer.rollback().unwrap();
-        if operation == "acl" {
-            held.await.unwrap();
-        }
         assert!(matches!(
             read(&f.store, "alice", "alice-subject", 1).await.unwrap(),
             LocalIdentityRead::Current(_)
@@ -757,15 +541,6 @@ async fn affected_operations_keep_deadline_cancel_shutdown_and_no_partial_role_e
             .set_role("held", &[SystemPermission::All], deadline())
             .await,
         Err(ControlError::Closed)
-    );
-    assert_eq!(
-        f.store
-            .resource_grants(n(8192))
-            .unwrap()
-            .read(deadline())
-            .await
-            .unwrap_err(),
-        ResourceGrantReadError::Control(ControlError::Closed)
     );
 }
 

@@ -257,11 +257,15 @@ async fn broker_oidc_authorization_code_http_contract() {
         .await
         .unwrap();
     assert_eq!(storage(addr, &access).await.status(), 200);
-    f.admin.execute("UPDATE public.resource_grants SET principal='different-native-subject' WHERE id='oidc-grant'").await.unwrap();
+    f.admin.execute("UPDATE public.resource_grants SET principal='different-native-subject' WHERE id='oidc-grant'; UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1").await.unwrap();
     assert_eq!(storage(addr, &access).await.status(), 403);
     sqlx_core::query::query("UPDATE public.resource_grants SET principal=$1 WHERE id='oidc-grant'")
         .bind(code.oidc_subject())
         .execute(&mut f.admin)
+        .await
+        .unwrap();
+    f.admin
+        .execute("UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
         .await
         .unwrap();
     assert_eq!(storage(addr, &access).await.status(), 200);
@@ -571,7 +575,7 @@ async fn broker_oidc_refresh_http_contract() {
     assert_eq!(storage(addr, &access).await.status(), 200);
     f.admin
         .execute(
-            "UPDATE public.resource_grants SET principal='other-subject' WHERE id='oidc-grant'",
+            "UPDATE public.resource_grants SET principal='other-subject' WHERE id='oidc-grant'; UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1",
         )
         .await
         .unwrap();
@@ -579,6 +583,10 @@ async fn broker_oidc_refresh_http_contract() {
     sqlx_core::query::query("UPDATE public.resource_grants SET principal=$1 WHERE id='oidc-grant'")
         .bind(code.oidc_subject())
         .execute(&mut f.admin)
+        .await
+        .unwrap();
+    f.admin
+        .execute("UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
         .await
         .unwrap();
     assert_eq!(storage(addr, &access).await.status(), 200);

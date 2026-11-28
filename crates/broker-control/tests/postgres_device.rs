@@ -9,8 +9,7 @@ use broker_control::{
     BrokerAccessIssuer, BrokerAccessVerifier, CompletedLocalLogin, ControlError,
     DeviceAuthorizationCodes, DeviceAuthorizationPolicy, DeviceConsent, DeviceError as Error,
     LocalAuthPolicy, LocalAuthStep, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy,
-    OidcTokenExchangeError as Protocol, PostgresControlStore, ProjectResourceAction,
-    ProjectResourceModule,
+    OidcTokenExchangeError as Protocol, PostgresControlStore,
 };
 use broker_security::{LocalAuthBinding, LocalMfaProtector, TokenKind};
 use broker_test_support::postgres as support;
@@ -378,22 +377,29 @@ async fn postgres_device_authorization_contract() {
     let principal: Value = serde_json::from_str(&row.get::<String, _>("principal_json")).unwrap();
     assert_eq!(principal["auth_method"], "local-token");
     assert_eq!(principal["local_user_revision"], 1);
-    let auth = f
-        .store
-        .broker_project_authorizer(&verifier, n(8192))
+    let control = f.store.control(Some(Arc::new(
+        BrokerAccessVerifier::new(ISSUER, AUDIENCE, None, i.jwks(), n(8192)).unwrap(),
+    )));
+    let accept = broker_control::Accept {
+        native: true,
+        ..Default::default()
+    };
+    let principal = control
+        .authenticate(token.access_token(), &accept)
+        .await
         .unwrap();
-    assert!(matches!(
-        auth.authorize(
-            token.access_token(),
-            &[],
-            ProjectResourceModule::Task,
-            ProjectResourceAction::Read,
-            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-            deadline()
+    let denied = control
+        .authorize(
+            &principal,
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            broker_control::Capability::Project(
+                broker_control::Module::Task,
+                broker_control::Action::Read,
+            ),
         )
-        .await,
-        Err(broker_control::BrokerProjectAuthorizationError::Forbidden)
-    ));
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "forbidden");
     f.admin
         .execute("UPDATE public.local_tokens SET revoked_at=created_at")
         .await

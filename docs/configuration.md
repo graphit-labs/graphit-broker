@@ -372,6 +372,11 @@ required when enabled. Serves `POST /v1/project/access/authorize`.
 | `read` | required | `required_scopes`, `grants_json_bytes`, `inventory_json_bytes`, `request_timeout` |
 | `realtime` | required | `required_scopes`, `grants_json_bytes`, `inventory_json_bytes`, `command_bytes`, `outbound_bytes`, `operation_timeout` |
 
+Grants, local bearers and inventories are read as plain rows, and the compiled grant policy is
+reused while the grants revision is unchanged. The `identity_json_bytes`, `grants_json_bytes` and
+`inventory_json_bytes` keys under `storage`, `project_access` and `presence` are still accepted
+and validated but no longer bound anything.
+
 ### `services.embeddings`
 
 | Key | Default | Meaning |

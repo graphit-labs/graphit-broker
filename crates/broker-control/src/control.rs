@@ -1,0 +1,358 @@
+//! Authentication and authorization for every route: one [`Control`] per server.
+//!
+//! [`Control::authenticate`] turns a bearer into a [`Principal`] (a Broker-issued JWT or a
+//! local opaque bearer, read fresh from the database). [`Control::authorize`] checks one
+//! [`Capability`] against the current grants. Grants are checked on every call: the revision
+//! is read each time and the compiled [`Policy`] is reused only while it is unchanged.
+use crate::{
+    BrokerAccessError, BrokerAccessVerifier, ModelKind, StorageScope,
+    db::Db,
+    error::Error,
+    local_bearer::{self, LocalUser},
+    resource_grants,
+    resource_policy::{Policy, Who},
+    storage_policy,
+};
+use broker_security::CredentialDigester;
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
+};
+
+/// Which credentials a route accepts and the scopes each must carry.
+#[derive(Clone, Debug, Default)]
+pub struct Accept {
+    /// Broker-issued access JWTs.
+    pub native: bool,
+    /// Local opaque bearers (`gb_at_`, `gb_sc_`) issued for this audience.
+    pub local: Option<String>,
+    pub scopes: Vec<String>,
+}
+
+/// The attributes of a verified Broker access JWT.
+pub struct NativeClaims {
+    pub issuer: String,
+    pub subject: String,
+    pub client_id: String,
+    pub username: Option<String>,
+    pub organization: Option<String>,
+    pub teams: Vec<String>,
+    pub scopes: Vec<String>,
+    pub expires_at: SystemTime,
+}
+broker_security::redacted!(NativeClaims);
+
+/// An authenticated caller.
+pub enum Principal {
+    Native(NativeClaims),
+    Local(LocalUser),
+}
+broker_security::redacted!(Principal);
+impl Principal {
+    pub fn issuer(&self) -> &str {
+        match self {
+            Self::Native(c) => &c.issuer,
+            Self::Local(_) => local_bearer::LOCAL_ISSUER,
+        }
+    }
+    pub fn subject(&self) -> &str {
+        match self {
+            Self::Native(c) => &c.subject,
+            Self::Local(u) => &u.subject,
+        }
+    }
+    /// `issuer|subject`, the caller's identity across issuers.
+    pub fn canonical_subject(&self) -> String {
+        format!("{}|{}", self.issuer(), self.subject())
+    }
+    pub fn expires_at(&self) -> SystemTime {
+        match self {
+            Self::Native(c) => c.expires_at,
+            Self::Local(u) => u.expires_at,
+        }
+    }
+    /// Expiry on both clocks: the wall-clock instant and its monotonic equivalent now.
+    pub fn authentication_expiry(&self) -> (SystemTime, Instant) {
+        let utc = self.expires_at();
+        let left = utc
+            .duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO);
+        (utc, Instant::now() + left)
+    }
+    pub(crate) fn who(&self) -> Who<'_> {
+        match self {
+            Self::Native(c) => Who {
+                issuer: &c.issuer,
+                subject: &c.subject,
+                username: c.username.as_deref(),
+                organization: c.organization.as_deref(),
+                teams: &c.teams,
+            },
+            Self::Local(u) => Who {
+                issuer: local_bearer::LOCAL_ISSUER,
+                subject: &u.subject,
+                username: Some(&u.username),
+                organization: Some(&u.organization),
+                teams: &u.teams,
+            },
+        }
+    }
+}
+
+/// The logical modules of a project.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Module {
+    Task,
+    Memory,
+    Knowledge,
+    Ast,
+    Hub,
+}
+impl Module {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Task => "task",
+            Self::Memory => "memory",
+            Self::Knowledge => "knowledge",
+            Self::Ast => "ast",
+            Self::Hub => "hub",
+        }
+    }
+    /// The grant capability for `action`; the Hub module is read-only.
+    pub const fn capability(self, action: Action) -> Option<&'static str> {
+        Some(match (self, action) {
+            (Self::Task, Action::Read) => "task:read",
+            (Self::Task, Action::Write) => "task:write",
+            (Self::Memory, Action::Read) => "memory:read",
+            (Self::Memory, Action::Write) => "memory:write",
+            (Self::Knowledge, Action::Read) => "knowledge:read",
+            (Self::Knowledge, Action::Write) => "knowledge:write",
+            (Self::Ast, Action::Read) => "ast:read",
+            (Self::Ast, Action::Write) => "ast:write",
+            (Self::Hub, Action::Read) => "hub",
+            (Self::Hub, Action::Write) => return None,
+        })
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Action {
+    Read,
+    Write,
+}
+impl Action {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PresenceOp {
+    Read,
+    Publish,
+}
+impl PresenceOp {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "presence:read",
+            Self::Publish => "presence:publish",
+        }
+    }
+}
+
+/// One thing a caller may be allowed to do.
+#[derive(Clone, Debug)]
+pub enum Capability {
+    /// A logical project module; needs a project.
+    Project(Module, Action),
+    /// Presence on a project, or on every project when none is given.
+    Presence(PresenceOp),
+    /// Storage credentials for this scope.
+    Storage(StorageScope),
+    /// Hub discovery, for a project or for any.
+    Hub,
+    Inference(ModelKind),
+}
+
+/// The database, the trusted JWT keys and the compiled policy of one server.
+pub struct Control {
+    db: Db,
+    digester: Arc<CredentialDigester>,
+    native: Option<Arc<BrokerAccessVerifier>>,
+    timeout: Duration,
+    policy: Mutex<Option<Arc<Policy>>>,
+}
+broker_security::redacted!(Control);
+
+impl Control {
+    /// `timeout` bounds each database transaction.
+    pub fn new(
+        db: Db,
+        digester: Arc<CredentialDigester>,
+        native: Option<Arc<BrokerAccessVerifier>>,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            db,
+            digester,
+            native,
+            timeout,
+            policy: Mutex::new(None),
+        }
+    }
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+    pub(crate) fn deadline(&self) -> Instant {
+        Instant::now() + self.timeout
+    }
+
+    /// Verifies `bearer` as a local opaque bearer (by its prefix) or a Broker JWT.
+    pub async fn authenticate(&self, bearer: &str, accept: &Accept) -> Result<Principal, Error> {
+        if let Some(kind) = local_bearer::kind(bearer) {
+            let audience = accept.local.as_deref().ok_or_else(Error::unauthorized)?;
+            let user = local_bearer::verify(
+                &self.db,
+                &self.digester,
+                kind,
+                bearer,
+                audience,
+                &accept.scopes,
+                self.deadline(),
+            )
+            .await
+            .map_err(|e| e.context("authentication_unavailable"))?;
+            return Ok(Principal::Local(user));
+        }
+        let verifier = self
+            .native
+            .as_deref()
+            .filter(|_| accept.native)
+            .ok_or_else(Error::unauthorized)?;
+        let access = verifier
+            .verify(bearer, &accept.scopes, self.deadline())
+            .map_err(native_error)?;
+        Ok(Principal::Native(NativeClaims {
+            issuer: access.issuer().to_owned(),
+            subject: access.subject().to_owned(),
+            client_id: access.client_id().to_owned(),
+            username: access.username().map(str::to_owned),
+            organization: access.organization().map(str::to_owned),
+            teams: access.teams().to_vec(),
+            scopes: access.scopes().to_vec(),
+            expires_at: access.expires_at(),
+        }))
+    }
+
+    /// The current compiled policy. The grants revision is read on every call.
+    pub async fn policy(&self) -> Result<Arc<Policy>, Error> {
+        self.current_policy()
+            .await
+            .map_err(|e| e.context("authorization_unavailable"))
+    }
+    async fn current_policy(&self) -> Result<Arc<Policy>, Error> {
+        let mut tx = self.db.read(self.deadline()).await?;
+        let revision = resource_grants::revision(&mut tx).await?;
+        let cached = self.cached().filter(|p| p.revision() == revision);
+        if let Some(policy) = cached {
+            tx.commit().await?;
+            return Ok(policy);
+        }
+        let snapshot = resource_grants::read(&mut tx).await?;
+        tx.commit().await?;
+        let policy = Arc::new(Policy::compile(&snapshot));
+        *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = Some(policy.clone());
+        Ok(policy)
+    }
+    /// Every stored grant rule, read fresh.
+    pub async fn grants(&self) -> Result<crate::ResourceGrantSnapshot, Error> {
+        let result = async {
+            let mut tx = self.db.read(self.deadline()).await?;
+            let snapshot = resource_grants::read(&mut tx).await?;
+            tx.commit().await?;
+            Ok(snapshot)
+        };
+        result
+            .await
+            .map_err(|e: Error| e.context("authorization_unavailable"))
+    }
+    fn cached(&self) -> Option<Arc<Policy>> {
+        self.policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Checks `capability` against the current grants. A denial is Forbidden.
+    pub async fn authorize(
+        &self,
+        principal: &Principal,
+        project: Option<&str>,
+        capability: Capability,
+    ) -> Result<Arc<Policy>, Error> {
+        if let Some(project) = project
+            && !crate::instance_registry::canonical_project_id(project)
+        {
+            return Err(Error::invalid("invalid_project", "invalid project id"));
+        }
+        let policy = self.policy().await?;
+        if allows(&policy, Some(principal), project, &capability)? {
+            Ok(policy)
+        } else {
+            Err(Error::denied())
+        }
+    }
+}
+
+/// Whether `policy` grants `capability`; `None` is an anonymous caller.
+pub(crate) fn allows(
+    policy: &Policy,
+    principal: Option<&Principal>,
+    project: Option<&str>,
+    capability: &Capability,
+) -> Result<bool, Error> {
+    let who = principal.map(Principal::who);
+    Ok(match capability {
+        Capability::Project(module, action) => {
+            let capability = module
+                .capability(*action)
+                .ok_or_else(|| Error::invalid("invalid_operation", "invalid project operation"))?;
+            let project = project
+                .ok_or_else(|| Error::invalid("invalid_project", "a project is required"))?;
+            match who {
+                Some(who) => policy.allows(who, capability, Some(project))?,
+                None => false,
+            }
+        }
+        Capability::Presence(op) => match who {
+            Some(who) => policy.allows(who, op.as_str(), project)?,
+            None => false,
+        },
+        Capability::Storage(scope) => match who {
+            Some(who) => storage_policy::evaluate(policy, who, scope, "")?.is_some(),
+            None => false,
+        },
+        Capability::Hub => policy.hub_matches(who)?.any(|(_, rule)| {
+            rule.projects.is_empty()
+                || rule
+                    .projects
+                    .iter()
+                    .any(|p| p == "*" || project.is_none_or(|project| p == project))
+        }),
+        Capability::Inference(kind) => policy.allows_inference(who, kind.capability())?,
+    })
+}
+fn native_error(error: BrokerAccessError) -> Error {
+    match error {
+        BrokerAccessError::InvalidToken | BrokerAccessError::Expired => Error::unauthorized(),
+        BrokerAccessError::InsufficientScope => {
+            Error::forbidden("insufficient_scope", "the token lacks a required scope")
+        }
+        BrokerAccessError::Deadline => Error::deadline(),
+        BrokerAccessError::InvalidConfiguration => Error::unavailable(
+            "authentication_unavailable",
+            "authentication is not available",
+        ),
+    }
+}

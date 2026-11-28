@@ -888,12 +888,7 @@ async fn sqlite_users_commit_ack_child() {
         ))
     );
     // A known independent read joins the actual owner before the next operation.
-    f.store
-        .resource_grants(n(65536))
-        .unwrap()
-        .read(end())
-        .await
-        .unwrap();
+    f.store.control(None).grants().await.unwrap();
     f.db.execute_batch("BEGIN IMMEDIATE").unwrap();
     let cancelled = input("cancelled-user", "cancelled-subject", "service", "");
     let mut pending = Box::pin(opaque(
@@ -910,12 +905,7 @@ async fn sqlite_users_commit_ack_child() {
     .await;
     drop(pending);
     f.db.execute_batch("ROLLBACK").unwrap();
-    f.store
-        .resource_grants(n(65536))
-        .unwrap()
-        .read(end())
-        .await
-        .unwrap();
+    f.store.control(None).grants().await.unwrap();
     assert_eq!(
         count(
             &f.db,

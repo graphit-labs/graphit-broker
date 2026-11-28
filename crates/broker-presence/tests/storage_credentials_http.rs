@@ -7,7 +7,7 @@ use broker_control::{
     BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
     PostgresCredentials, PostgresEndpoint,
 };
-use broker_presence::{BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig};
+use broker_presence::StorageCredentialsHttpConfig;
 use broker_security::TokenKind;
 use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
@@ -168,6 +168,10 @@ async fn grant(c: &mut PgConnection, id: &str, r: &Rule<'_>) {
                 .unwrap();
         }
     }
+    sqlx_core::query::query("UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
+        .execute(&mut *c)
+        .await
+        .unwrap();
 }
 fn ok<T, E>(result: Result<T, E>, label: &str) -> T {
     match result {
@@ -364,7 +368,7 @@ fn error(reply: Reply, status: StatusCode, code: &str) {
             .as_str()
             .unwrap_or("[non-error]")
     );
-    assert_eq!(reply.data, json!({"error":{"code":code}}));
+    assert_eq!(reply.data["error"]["code"], code);
     let expected = if status == StatusCode::UNAUTHORIZED {
         Some("Bearer")
     } else if code == "insufficient_scope" {
@@ -374,10 +378,10 @@ fn error(reply: Reply, status: StatusCode, code: &str) {
     };
     assert_eq!(reply.challenge.as_deref(), expected);
 }
-fn native_config(enabled: bool) -> BrokerStorageCredentialsHttpConfig {
-    BrokerStorageCredentialsHttpConfig {
+fn native_config(enabled: bool) -> StorageCredentialsHttpConfig {
+    StorageCredentialsHttpConfig {
+        audience: "storage-api".into(),
         required_scopes: vec![],
-        grants_json_bytes: n(65536),
         default_route: if enabled {
             "primary".into()
         } else {
@@ -388,16 +392,14 @@ fn native_config(enabled: bool) -> BrokerStorageCredentialsHttpConfig {
         enabled,
     }
 }
-fn local_config(enabled: bool) -> LocalStorageCredentialsHttpConfig {
-    LocalStorageCredentialsHttpConfig {
+fn local_config(enabled: bool) -> StorageCredentialsHttpConfig {
+    StorageCredentialsHttpConfig {
         required_scopes: vec![],
         audience: if enabled {
             "explicit-audience".into()
         } else {
             String::new()
         },
-        identity_json_bytes: n(65536),
-        grants_json_bytes: n(65536),
         default_route: if enabled {
             "primary".into()
         } else {
@@ -487,7 +489,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
     let raw = Zeroizing::new(signer.sign(&claims));
     let auth = Zeroizing::new(format!("Bearer {}", raw.as_str()));
     let disabled = Server::start(
-        storage_routers::native(store.clone(), verifier.clone(), None, native_config(false))
+        storage_routers::postgres(store.clone(), verifier.clone(), None, native_config(false))
             .unwrap(),
     )
     .await;
@@ -502,7 +504,8 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         "capability_disabled",
     );
     let off_local = Server::start(
-        storage_routers::local(store.clone(), verifier.clone(), None, local_config(false)).unwrap(),
+        storage_routers::postgres(store.clone(), verifier.clone(), None, local_config(false))
+            .unwrap(),
     )
     .await;
     error(
@@ -511,11 +514,12 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         "capability_disabled",
     );
     assert!(
-        storage_routers::native(store.clone(), verifier.clone(), None, native_config(true))
+        storage_routers::postgres(store.clone(), verifier.clone(), None, native_config(true))
             .is_err()
     );
     assert!(
-        storage_routers::local(store.clone(), verifier.clone(), None, local_config(true)).is_err()
+        storage_routers::postgres(store.clone(), verifier.clone(), None, local_config(true))
+            .is_err()
     );
     disabled.stop().await;
     off_local.stop().await;
@@ -531,7 +535,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         .unwrap(),
     );
     let native = Server::start(
-        storage_routers::native(
+        storage_routers::postgres(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -541,7 +545,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
     )
     .await;
     let local = Server::start(
-        storage_routers::local(
+        storage_routers::postgres(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -613,7 +617,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
     let mut scopes = native_config(true);
     scopes.required_scopes = vec!["storage-sdk".into()];
     let scope_server = Server::start(
-        storage_routers::native(
+        storage_routers::postgres(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -844,7 +848,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         .await
         .unwrap();
     let missing = Server::start(
-        storage_routers::native(
+        storage_routers::postgres(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -1000,7 +1004,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         .unwrap(),
     );
     let bad = Server::start(
-        storage_routers::native(
+        storage_routers::postgres(
             store.clone(),
             verifier.clone(),
             Some(bad_issuer),
@@ -1019,7 +1023,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
     let mut short_config = native_config(true);
     short_config.request_timeout = Duration::from_millis(400);
     let short_server = Server::start(
-        storage_routers::native(
+        storage_routers::postgres(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -1078,7 +1082,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         "closed",
     );
     let disabled_closed = Server::start(
-        storage_routers::native(store.clone(), verifier.clone(), None, native_config(false))
+        storage_routers::postgres(store.clone(), verifier.clone(), None, native_config(false))
             .unwrap(),
     )
     .await;
