@@ -94,6 +94,7 @@ pub use identity::PostgresLocalIdentities;
 use crate::{
     ControlError, FlowLimits, OidcFlow, PostgresConfig,
     config::PoolConfig,
+    db::Db,
     flow::{FLOW_TTL_MICROS, now_micros},
     schema,
     session::{
@@ -103,7 +104,7 @@ use crate::{
 };
 use broker_security::{CredentialDigester, TokenKind};
 use sqlx_core::{pool::PoolConnection, row::Row};
-use sqlx_postgres::{PgConnection, PgPool, PgPoolOptions, Postgres};
+use sqlx_postgres::{PgConnection, PgPool, Postgres};
 use std::{
     fmt,
     sync::atomic::{AtomicBool, Ordering},
@@ -129,7 +130,9 @@ impl Drop for ConnectionGuard {
     }
 }
 pub struct PostgresControlStore {
+    /// The pool behind `db`, for flows not yet ported to the database layer.
     pool: PgPool,
+    db: Db,
     digester: CredentialDigester,
     budgets: PoolConfig,
     limits: FlowLimits,
@@ -171,48 +174,21 @@ impl PostgresControlStore {
         deadline: Instant,
     ) -> Result<Self, ControlError> {
         let deadline = bounded_deadline(deadline, config.pool.startup_timeout)?;
-        let options = config.options()?;
-        let connect_deadline = bounded_deadline(deadline, config.pool.connect_timeout)?;
-        let pool = tokio::time::timeout_at(
-            connect_deadline.into(),
-            PgPoolOptions::new()
-                .max_connections(config.pool.max_connections.get())
-                .min_connections(config.pool.min_connections)
-                .acquire_timeout(config.pool.acquire_timeout)
-                .max_lifetime(config.pool.max_lifetime)
-                .idle_timeout(config.pool.idle_timeout)
-                .connect_with(options),
-        )
-        .await
-        .map_err(|_| ControlError::Deadline)?
-        .map_err(|_| ControlError::Connection)?;
-        let commit_started = AtomicBool::new(false);
-        let result = tokio::time::timeout_at(deadline.into(), async {
-            let mut guard = ConnectionGuard(Some(pool.acquire().await.map_err(storage_error)?));
-            let mut tx = schema::transaction(guard.connection()?).await?;
-            schema::initialize(&mut tx).await?;
-            commit_started.store(true, Ordering::Relaxed);
-            tx.commit()
-                .await
-                .map_err(|_| ControlError::OutcomeUncertain)?;
-            guard.confirmed();
-            Ok::<_, ControlError>(())
-        })
-        .await
-        .map_err(|_| timeout_error(&commit_started))
-        .and_then(|v| v);
-        if let Err(error) = result {
-            // Poll close to close admission even if the startup budget is exhausted.
-            let _ = tokio::time::timeout(std::time::Duration::ZERO, pool.close()).await;
-            drop(pool);
-            return Err(error);
-        }
+        let db = Db::postgres(&config, deadline).await?;
+        let Db::Postgres(pool) = &db else {
+            return Err(ControlError::Configuration);
+        };
         Ok(Self {
-            pool,
+            pool: pool.clone(),
+            db,
             digester,
             budgets: config.pool,
             limits: config.flows,
         })
+    }
+    /// The database layer over the same pool.
+    pub fn db(&self) -> &Db {
+        &self.db
     }
 
     pub async fn save_flow(

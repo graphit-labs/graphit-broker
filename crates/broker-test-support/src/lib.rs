@@ -1,4 +1,5 @@
 //! Fixtures shared by the Broker test suites. Dev-only: no runtime crate depends on it.
+pub mod backend;
 pub mod browser;
 pub mod command;
 pub mod commit;

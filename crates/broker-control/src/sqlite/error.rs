@@ -24,7 +24,7 @@ impl fmt::Display for SqliteControlError {
             Self::Configuration => "invalid explicit SQLite configuration",
             Self::PrivateFile => "SQLite private file access rejected",
             Self::Connection => "SQLite connection failed",
-            Self::SchemaRejected => "unsupported broker database structure; recreate explicitly",
+            Self::SchemaRejected => "database schema is newer than this broker or not recognised",
             Self::Storage => "broker persistence failed",
             Self::Clock => "invalid system clock",
             Self::Deadline => "broker persistence deadline exceeded",
@@ -57,6 +57,23 @@ impl From<SqliteControlError> for crate::ControlError {
             SqliteControlError::Unavailable => Self::Unavailable,
             SqliteControlError::Expired => Self::Expired,
             SqliteControlError::CorruptFlow => Self::CorruptFlow,
+        }
+    }
+}
+
+/// Bridges the new database layer to the SQLite flows that still speak `SqliteControlError`.
+impl From<crate::Error> for SqliteControlError {
+    fn from(error: crate::Error) -> Self {
+        match error.code {
+            "deadline" => Self::Deadline,
+            "outcome_uncertain" => Self::OutcomeUncertain,
+            "closed" => Self::Closed,
+            "connection" => Self::Connection,
+            "configuration" => Self::Configuration,
+            "clock" => Self::Clock,
+            "private_file" => Self::PrivateFile,
+            "schema_too_new" | "schema_unsupported" => Self::SchemaRejected,
+            _ => Self::Storage,
         }
     }
 }

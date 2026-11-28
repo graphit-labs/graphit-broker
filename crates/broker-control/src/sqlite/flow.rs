@@ -82,6 +82,7 @@ mod local_password;
 use super::{Result, SqliteControlConfig, SqliteControlError, executor::Executor};
 use crate::{
     FlowLimits, OidcFlow,
+    db::Db,
     flow::{FLOW_TTL_MICROS, now_micros},
 };
 use broker_security::{CredentialDigester, TokenKind};
@@ -94,6 +95,7 @@ use std::{fmt, sync::Arc, time::Instant};
 /// stored login continuation metadata is never an authorization capability.
 pub struct SqliteControlStore {
     executor: Executor,
+    db: Db,
     digester: Arc<CredentialDigester>,
     limits: FlowLimits,
 }
@@ -111,10 +113,15 @@ impl SqliteControlStore {
         let limits = config.flows;
         let executor = Executor::open(config, caller).await?;
         Ok(Self {
+            db: Db::Sqlite(executor.lite.clone()),
             executor,
             digester: Arc::new(digester),
             limits,
         })
+    }
+    /// The database layer over the same SQLite owner.
+    pub fn db(&self) -> &Db {
+        &self.db
     }
     pub async fn save_flow(
         &self,

@@ -4,6 +4,7 @@ mod capability;
 mod catalog;
 mod config;
 mod executor;
+pub(crate) use executor::{SQL_MODES, options};
 mod flow;
 
 pub use config::{

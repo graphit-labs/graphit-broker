@@ -84,6 +84,7 @@ pub use upstream_oidc::{
 mod broker_instance_inventory_read;
 mod broker_instance_registration;
 mod config;
+pub mod db;
 mod error;
 mod flow;
 mod hub_access;
@@ -119,7 +120,7 @@ pub use broker_instance_registration::BrokerInstanceRegistrationError;
 pub use config::{
     ConnectionLimits, PoolConfig, PostgresConfig, PostgresCredentials, PostgresEndpoint,
 };
-pub use error::ControlError;
+pub use error::{ControlError, Error, ErrorKind};
 pub use flow::{FlowContinuation, FlowLimits, FlowPurpose, OidcFlow};
 pub use identity::{
     IdentityInputError, IdentityReadLimits, LocalIdentityKind, LocalIdentityRead,

@@ -55,7 +55,7 @@ async fn fresh_bootstrap_seeds_and_concurrent_open(f: &Fixture) {
     .fetch_one(&mut c)
     .await
     .unwrap();
-    assert_eq!(tables, 25, "PG_TABLE_ORACLE");
+    assert_eq!(tables, 26, "PG_TABLE_ORACLE");
     let (admin,user):(i64,i64)=sqlx_core::query_as::query_as("SELECT (SELECT count(*) FROM role_permissions WHERE role='admin'),(SELECT count(*) FROM role_permissions WHERE role='user')").fetch_one(&mut c).await.unwrap();
     assert_eq!((admin, user), (9, 2));
     let version: (String, i64) =
@@ -122,14 +122,13 @@ async fn fresh_bootstrap_seeds_and_concurrent_open(f: &Fixture) {
     c.close().await.unwrap();
 }
 async fn structural_rejection_is_atomic(f: &Fixture) {
-    // The table set and the SchemaVersion row are checked; column-level drift is not.
+    // Only the migration ledger, or before it the table set and SchemaVersion row, are checked.
     for mutation in [
-        "UPDATE schema_meta SET epoch=1",
-        "UPDATE schema_meta SET epoch=3",
-        "DROP TABLE public.broker_instance_project_versions; DROP TABLE public.broker_instances; UPDATE schema_meta SET epoch=1",
-        "DELETE FROM schema_meta",
-        "CREATE TABLE public.extra(id int)",
-        "DROP TABLE public.oidc_flows",
+        "INSERT INTO public.schema_migrations VALUES(99,0)",
+        "DROP TABLE public.schema_migrations; UPDATE schema_meta SET epoch=3",
+        "DROP TABLE public.schema_migrations; UPDATE schema_meta SET epoch=1",
+        "DROP TABLE public.schema_migrations; DELETE FROM schema_meta",
+        "DROP TABLE public.schema_migrations; DROP TABLE public.oidc_flows",
     ] {
         f.reset().await;
         let store = f.open(1).await;

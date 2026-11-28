@@ -1386,7 +1386,7 @@ async fn sqlite_binary_birth_reopen_and_partial_startup_cleanup() {
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
-        25
+        26
     );
     drop(db);
     stop(child, true).await;

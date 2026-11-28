@@ -13,9 +13,10 @@ embeddings cache. Choose the backend with `database.backend`; there is no defaul
 | SQLite | Supported | A single server, development, small teams |
 | MySQL | Planned | Not accepted by the server yet; `backend: mysql` fails `check-config` |
 
-The Broker creates its tables on first start in an empty database. A database written by an
-incompatible version is refused at startup with "unsupported broker database schema";
-there are no automatic migrations, so restore a matching backup or start from a new database.
+The Broker creates its tables on first start and applies any newer numbered migrations on
+every start, recording them in `schema_migrations`. Concurrent starters wait for each other,
+so replicas can be upgraded together. Data is never dropped or recreated. A database already
+migrated by a newer Broker is refused at startup; upgrade the Broker or restore a backup.
 
 **PostgreSQL.** The connection always uses TLS verified against `database.ca_file`. Give the
 Broker its own login that owns its schema (it does not need superuser). Size

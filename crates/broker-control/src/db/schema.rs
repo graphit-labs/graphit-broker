@@ -1,0 +1,248 @@
+//! Numbered per-dialect migrations recorded in `schema_migrations(version)`.
+//!
+//! A per-dialect startup lock serialises concurrent starters: `pg_advisory_xact_lock` on
+//! PostgreSQL, `GET_LOCK` on MySQL/MariaDB and `BEGIN IMMEDIATE` on SQLite. PostgreSQL and
+//! SQLite run every pending migration and the built-in seeds in one transaction. MySQL DDL
+//! commits implicitly, so each MySQL migration is small and idempotent (`IF NOT EXISTS`) and is
+//! recorded right after its statements; a crash in between re-runs it harmlessly.
+//!
+//! A database created before numbered migrations (tables plus a current `schema_meta` row) is
+//! adopted by recording migration 1 as applied. A database migrated by a newer broker is an
+//! error; nothing is ever dropped or recreated.
+use super::{Db, Dialect, Sql, Tx, Value};
+use crate::{error::Error, flow::now_micros};
+use broker_store::{
+    schema::{SchemaVersion, TABLES},
+    seeds::InitialSeeds,
+    time::TimestampMicros,
+};
+use std::{collections::BTreeSet, time::Instant};
+
+const PG_STARTUP_LOCK: i64 = i64::from_be_bytes(*b"GBRKINIT");
+const MYSQL_STARTUP_LOCK: &str = "graphit-broker-rust-control-startup-v1";
+
+struct Migration {
+    version: i64,
+    statements: fn(Dialect) -> Vec<String>,
+}
+/// Append only. Never edit a released migration; add the next number instead.
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    statements: initial,
+}];
+pub const LATEST: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
+
+/// Migration 1: the schema as `broker-store` declares it, plus its `schema_meta` row.
+fn initial(dialect: Dialect) -> Vec<String> {
+    let mut statements: Vec<String> = TABLES
+        .iter()
+        .map(|table| qualify(dialect, table.create_statement(dialect)))
+        .collect();
+    let meta = format!(
+        "INSERT INTO schema_meta(id,format,epoch) VALUES(1,'{}',{})",
+        SchemaVersion::FORMAT,
+        SchemaVersion::EPOCH
+    );
+    statements.push(match dialect {
+        Dialect::Mysql => format!("{meta} ON DUPLICATE KEY UPDATE id=VALUES(id)"),
+        _ => format!("{meta} ON CONFLICT(id) DO NOTHING"),
+    });
+    statements
+}
+/// PostgreSQL sessions search `pg_catalog` first, so new tables name their schema.
+fn qualify(dialect: Dialect, ddl: String) -> String {
+    if dialect == Dialect::Postgres {
+        ddl.replacen(
+            "CREATE TABLE IF NOT EXISTS ",
+            "CREATE TABLE IF NOT EXISTS public.",
+            1,
+        )
+    } else {
+        ddl
+    }
+}
+fn ledger(dialect: Dialect) -> String {
+    let table = qualify(
+        dialect,
+        "CREATE TABLE IF NOT EXISTS schema_migrations(version BIGINT NOT NULL PRIMARY KEY, applied_at BIGINT NOT NULL)".into(),
+    );
+    match dialect {
+        Dialect::Mysql => {
+            format!("{table} ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin")
+        }
+        _ => table,
+    }
+}
+
+static PG_TABLES: Sql =
+    Sql::new("SELECT tablename::text FROM pg_catalog.pg_tables WHERE schemaname='public'");
+static MYSQL_TABLES: Sql =
+    Sql::new("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()");
+static SQLITE_TABLES: Sql = Sql::new("SELECT name FROM sqlite_schema WHERE type='table'");
+static PG_LOCK: Sql = Sql::new("SELECT pg_catalog.pg_advisory_xact_lock($1)");
+static MYSQL_LOCK: Sql = Sql::new("SELECT CAST(GET_LOCK($1,$2) AS SIGNED)");
+static VERSIONS: Sql = Sql::new("SELECT version FROM schema_migrations");
+static RECORD: Sql = Sql::new("INSERT INTO schema_migrations(version,applied_at) VALUES($1,$2)");
+static META: Sql = Sql::new("SELECT format,epoch FROM schema_meta WHERE id=1");
+static SEED_ROLE: Sql = Sql::with_mysql(
+    "INSERT INTO roles(name,created_at) VALUES($1,$2) ON CONFLICT(name) DO NOTHING",
+    "INSERT INTO roles(name,created_at) VALUES($1,$2) ON DUPLICATE KEY UPDATE name=VALUES(name)",
+);
+static CLEAR_PERMISSIONS: Sql = Sql::new("DELETE FROM role_permissions WHERE role=$1");
+static SEED_PERMISSION: Sql = Sql::new("INSERT INTO role_permissions(role,action) VALUES($1,$2)");
+static SEED_ACL: Sql = Sql::with_mysql(
+    "INSERT INTO resource_acl_state(id,revision,updated_at) VALUES(1,$1,$2) ON CONFLICT(id) DO NOTHING",
+    "INSERT INTO resource_acl_state(id,revision,updated_at) VALUES(1,$1,$2) ON DUPLICATE KEY UPDATE id=VALUES(id)",
+);
+
+pub fn too_new() -> Error {
+    Error::internal(
+        "schema_too_new",
+        "the database was migrated by a newer broker; upgrade the broker",
+    )
+}
+pub fn unsupported() -> Error {
+    Error::internal(
+        "schema_unsupported",
+        "the database holds tables this broker does not recognise",
+    )
+}
+fn clock() -> Result<i64, Error> {
+    now_micros().map_err(|_| Error::internal("clock", "invalid system clock"))
+}
+
+/// Brings the schema to [`LATEST`] and refreshes the built-in roles.
+pub(crate) async fn migrate(db: &Db, deadline: Instant) -> Result<(), Error> {
+    let dialect = db.dialect();
+    let mut tx = db.session(deadline).await?;
+    match dialect {
+        Dialect::Postgres => {
+            tx.exec(&PG_LOCK, &[PG_STARTUP_LOCK.into()]).await?;
+        }
+        Dialect::Mysql => {
+            let seconds = deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs()
+                .max(1);
+            let locked = tx
+                .one(
+                    &MYSQL_LOCK,
+                    &[MYSQL_STARTUP_LOCK.into(), (seconds as i64).into()],
+                )
+                .await?
+                .map(|row| row.opt_int(0))
+                .transpose()?
+                .flatten();
+            match locked {
+                Some(1) => {}
+                Some(_) => return Err(Error::deadline()),
+                None => return Err(Error::storage()),
+            }
+        }
+        // `BEGIN IMMEDIATE` already holds the write lock.
+        Dialect::Sqlite => {}
+    }
+    let now = clock()?;
+    let applied = applied(&mut tx, now).await?;
+    for migration in MIGRATIONS.iter().filter(|m| !applied.contains(&m.version)) {
+        for statement in (migration.statements)(dialect) {
+            tx.raw(&statement).await?;
+        }
+        tx.exec(&RECORD, &[migration.version.into(), now.into()])
+            .await?;
+    }
+    if dialect == Dialect::Mysql {
+        // The session ends by closing its connection, which also releases GET_LOCK.
+        tx.raw("START TRANSACTION").await?;
+        seed(&mut tx, now).await?;
+        return tx
+            .raw("COMMIT")
+            .await
+            .map_err(|_| Error::outcome_uncertain());
+    }
+    seed(&mut tx, now).await?;
+    tx.commit().await
+}
+
+async fn tables(tx: &mut Tx) -> Result<BTreeSet<String>, Error> {
+    let sql = match tx.dialect() {
+        Dialect::Postgres => &PG_TABLES,
+        Dialect::Mysql => &MYSQL_TABLES,
+        Dialect::Sqlite => &SQLITE_TABLES,
+    };
+    tx.all(sql, &[])
+        .await?
+        .into_iter()
+        .map(|mut row| row.take_text(0))
+        .collect()
+}
+
+/// The applied versions, creating the ledger and adopting a pre-ledger database first.
+async fn applied(tx: &mut Tx, now: i64) -> Result<BTreeSet<i64>, Error> {
+    let tables = tables(tx).await?;
+    let versions = if tables.contains("schema_migrations") {
+        tx.all(&VERSIONS, &[])
+            .await?
+            .iter()
+            .map(|row| row.int(0))
+            .collect::<Result<BTreeSet<_>, _>>()?
+    } else if tables.contains("schema_meta") {
+        let row = tx.one(&META, &[]).await?.ok_or_else(unsupported)?;
+        let (format, epoch) = (row.text(0)?, row.int(1)?);
+        if format == SchemaVersion::FORMAT && epoch > SchemaVersion::EPOCH {
+            return Err(too_new());
+        }
+        let complete = TABLES.iter().all(|table| tables.contains(table.name()));
+        if SchemaVersion::validate(format, epoch).is_err() || !complete {
+            return Err(unsupported());
+        }
+        tx.raw(&ledger(tx.dialect())).await?;
+        tx.exec(&RECORD, &[1.into(), now.into()]).await?;
+        BTreeSet::from([1])
+    } else if TABLES.iter().any(|table| tables.contains(table.name())) {
+        return Err(unsupported());
+    } else {
+        tx.raw(&ledger(tx.dialect())).await?;
+        BTreeSet::new()
+    };
+    if versions.iter().any(|version| *version > LATEST) {
+        return Err(too_new());
+    }
+    Ok(versions)
+}
+
+async fn seed(tx: &mut Tx, now: i64) -> Result<(), Error> {
+    let seeds = InitialSeeds::new(
+        TimestampMicros::new(now).map_err(|_| Error::internal("clock", "invalid system clock"))?,
+    );
+    for role in seeds.roles() {
+        let name: Value = role.name().into();
+        tx.exec(&SEED_ROLE, &[name.clone(), now.into()]).await?;
+        tx.exec(&CLEAR_PERMISSIONS, std::slice::from_ref(&name))
+            .await?;
+        for action in role.actions() {
+            tx.exec(&SEED_PERMISSION, &[name.clone(), action.as_str().into()])
+                .await?;
+        }
+    }
+    tx.exec(&SEED_ACL, &[seeds.acl_revision().into(), now.into()])
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_one_renders_the_declared_tables_for_every_dialect() {
+        for dialect in [Dialect::Postgres, Dialect::Mysql, Dialect::Sqlite] {
+            let statements = initial(dialect);
+            assert_eq!(statements.len(), TABLES.len() + 1);
+            assert!(statements.iter().all(|s| !s.contains("$")));
+        }
+        assert!(initial(Dialect::Postgres)[0].starts_with("CREATE TABLE IF NOT EXISTS public."));
+        assert!(ledger(Dialect::Mysql).ends_with("COLLATE=utf8mb4_bin"));
+        assert_eq!(LATEST, 1);
+    }
+}

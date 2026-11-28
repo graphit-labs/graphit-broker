@@ -183,20 +183,18 @@ async fn sqlite_exchange_guards_atomicity_and_races() {
         "UPDATE oauth_dynamic_clients SET redirect_uris_json='[\"https://client.example/cb\"]'",
     )
     .unwrap();
-    // Catalog integrity rejects unapproved schema before any token mutation.
-    // Physical rollback/uncertain ACK is reused from the common executor proof.
+    // A failing statement rolls the whole exchange back.
     f.db.execute_batch("CREATE TRIGGER reject_refresh BEFORE INSERT ON local_tokens WHEN NEW.token_kind='refresh' BEGIN SELECT RAISE(ABORT,'fixture rollback'); END").unwrap();
     assert_eq!(
         f.producer()
             .exchange(exchange(code.code(), true), end())
             .await
             .unwrap_err(),
-        Error::Control(ControlError::SchemaRejected)
+        Error::Control(ControlError::Storage)
     );
     assert_eq!(f.tokens(), 0);
     assert!(f.code_exists(code.code()));
     f.db.execute_batch("DROP TRIGGER reject_refresh").unwrap();
-    // The owner pins schema generation: restoring DDL still needs explicit reopen.
     f.store.shutdown(end()).await.unwrap();
     f.store = Arc::new(
         SqliteControlStore::open(config(&f.path), digester(), end())

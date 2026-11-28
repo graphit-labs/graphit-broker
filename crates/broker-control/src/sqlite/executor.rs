@@ -1,7 +1,7 @@
-use super::{
-    Result, SqliteControlConfig, SqliteControlError, config, files::PrivateDatabase, schema,
-};
-use rusqlite::{Connection, InterruptHandle, OpenFlags, Transaction, TransactionBehavior};
+use super::{Result, SqliteControlConfig, SqliteControlError, config};
+pub(crate) use crate::db::sqlite::State;
+use crate::db::{Db, Lite, schema, sqlite::rollback_open};
+use rusqlite::{Connection, InterruptHandle, Transaction, TransactionBehavior};
 use std::{
     sync::{
         Arc, Mutex as SyncMutex, Weak,
@@ -9,7 +9,7 @@ use std::{
     },
     time::Instant,
 };
-use tokio::{sync::Mutex, task::JoinHandle};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 const RUNNING: u8 = 1;
@@ -140,22 +140,7 @@ impl<T: Send + 'static> Running<T> {
     }
 }
 
-pub(crate) struct State {
-    pub connection: Connection,
-    pub files: PrivateDatabase,
-    generation: i64,
-}
 impl State {
-    fn close(self) -> Result<()> {
-        let Self {
-            connection,
-            files,
-            generation: _,
-        } = self;
-        let result = connection.close().map_err(|_| SqliteControlError::Storage);
-        drop(files);
-        result
-    }
     pub fn begin(&mut self, work: &Work) -> Result<Transaction<'_>> {
         self.begin_with_behavior(work, TransactionBehavior::Immediate)
     }
@@ -173,19 +158,14 @@ impl State {
             .transaction_with_behavior(behavior)
             .map_err(|error| work.sql(error))?;
         work.check()?;
-        let version: i64 = tx
-            .pragma_query_value(None, "schema_version", |row| row.get(0))
-            .map_err(|error| work.sql(error))?;
-        if version != self.generation {
-            return Err(SqliteControlError::SchemaRejected);
-        }
         Ok(tx)
     }
 }
 
+/// Temporary closure runner over the database layer's single SQLite write connection,
+/// kept until every flow is ported to `db::Tx`.
 pub(crate) struct Executor {
-    owner: Arc<Mutex<Option<State>>>,
-    closed: CancellationToken,
+    pub(crate) lite: Lite,
     active: SyncMutex<Option<Weak<Work>>>,
     operation: std::time::Duration,
     shutdown: std::time::Duration,
@@ -194,100 +174,38 @@ impl Executor {
     pub(super) fn deadline(&self, caller: Instant) -> Result<Instant> {
         config::deadline(caller, self.operation)
     }
-    pub async fn open(config: SqliteControlConfig, caller: Instant) -> Result<Self> {
+    /// Opens the file through the database layer and runs its migrations.
+    pub(super) async fn open(config: SqliteControlConfig, caller: Instant) -> Result<Self> {
         let end = config::deadline(caller, config.startup)?;
-        let closed = CancellationToken::new();
-        let work = Work::new(end, closed.clone());
-        let task_work = work.clone();
-        let operation = config.operation;
-        let shutdown = config.shutdown;
-        let job = tokio::task::spawn_blocking(move || {
-            let _clear = ClearHandle(task_work.clone());
-            task_work.check()?;
-            let files = PrivateDatabase::prepare(&config.path)?;
-            task_work.check()?;
-            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
-            let mut connection = Connection::open_with_flags(&files.path, flags)
-                .map_err(|_| SqliteControlError::Connection)?;
-            task_work.install(&connection)?;
-            connection
-                .busy_timeout(std::time::Duration::from_millis(5000))
-                .map_err(|error| task_work.sql(error))?;
-            connection
-                .pragma_update(None, "foreign_keys", "ON")
-                .map_err(|error| task_work.sql(error))?;
-            connection
-                .pragma_update(None, "trusted_schema", "OFF")
-                .map_err(|error| task_work.sql(error))?;
-            schema::initialize(&mut connection, &task_work)?;
-            let mode: String = loop {
-                task_work.check()?;
-                match connection
-                    .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
-                {
-                    Ok(mode) => break mode,
-                    // Simultaneous starters can contend for the journal-mode
-                    // lock even after the schema transaction has committed.
-                    // Retry this idempotent pragma only, never the transaction.
-                    Err(error)
-                        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
-                    {
-                        std::thread::sleep(
-                            end.saturating_duration_since(Instant::now())
-                                .min(std::time::Duration::from_millis(10)),
-                        );
-                    }
-                    Err(error) => return Err(task_work.sql(error)),
-                }
-            };
-            let fk: i64 = connection
-                .pragma_query_value(None, "foreign_keys", |row| row.get(0))
-                .map_err(|error| task_work.sql(error))?;
-            let busy: i64 = connection
-                .pragma_query_value(None, "busy_timeout", |row| row.get(0))
-                .map_err(|error| task_work.sql(error))?;
-            if mode != "wal" || fk != 1 || busy != 5000 {
-                return Err(SqliteControlError::Connection);
-            }
-            let generation = connection
-                .pragma_query_value(None, "schema_version", |row| row.get(0))
-                .map_err(|error| task_work.sql(error))?;
-            Ok(State {
-                connection,
-                files,
-                generation,
-            })
-        });
-        let state = Running {
-            work,
-            job,
-            armed: true,
+        let lite = Lite::open(&config.path, end).await?;
+        if let Err(error) = schema::migrate(&Db::Sqlite(lite.clone()), end).await {
+            let _ = lite.close(Instant::now()).await;
+            return Err(error.into());
         }
-        .finish()
-        .await??;
         Ok(Self {
-            owner: Arc::new(Mutex::new(Some(state))),
-            closed,
+            lite,
             active: SyncMutex::new(None),
-            operation,
-            shutdown,
+            operation: config.operation,
+            shutdown: config.shutdown,
         })
+    }
+    fn closed(&self) -> &CancellationToken {
+        &self.lite.inner().closed
     }
     pub async fn execute<T, F>(&self, caller: Instant, f: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&mut State, &Work) -> Result<T> + Send + 'static,
     {
-        if self.closed.is_cancelled() {
+        if self.closed().is_cancelled() {
             return Err(SqliteControlError::Closed);
         }
         let end = config::deadline(caller, self.operation)?;
-        let acquisition = tokio::time::timeout_at(end.into(), self.owner.clone().lock_owned());
+        let acquisition =
+            tokio::time::timeout_at(end.into(), self.lite.inner().write.clone().lock_owned());
         let mut owner = match futures_util::future::select(
             std::pin::pin!(acquisition),
-            std::pin::pin!(self.closed.cancelled()),
+            std::pin::pin!(self.closed().cancelled()),
         )
         .await
         {
@@ -297,7 +215,7 @@ impl Executor {
             }
             futures_util::future::Either::Right(_) => return Err(SqliteControlError::Closed),
         };
-        let work = Work::new(end, self.closed.clone());
+        let work = Work::new(end, self.closed().clone());
         let state = owner.as_mut().ok_or(SqliteControlError::Closed)?;
         work.install(&state.connection)?;
         *self
@@ -308,15 +226,18 @@ impl Executor {
         let job = tokio::task::spawn_blocking(move || {
             let _clear = ClearHandle(task_work.clone());
             let result = match owner.as_mut() {
-                Some(state) => task_work.check().and_then(|()| f(state, &task_work)),
+                Some(state) => {
+                    rollback_open(&state.connection);
+                    task_work.check().and_then(|()| f(state, &task_work))
+                }
                 None => Err(SqliteControlError::Closed),
             };
-            if owner
-                .as_ref()
-                .is_some_and(|state| !state.connection.is_autocommit())
-            {
-                // A failed rollback must never return an in-transaction owner.
-                owner.take();
+            if let Some(state) = owner.as_ref() {
+                rollback_open(&state.connection);
+                if !state.connection.is_autocommit() {
+                    // A failed rollback must never return an in-transaction owner.
+                    owner.take();
+                }
             }
             // Retain the owner in the result until the caller disarms cancel.
             (owner, result)
@@ -336,52 +257,13 @@ impl Executor {
     ) -> impl std::future::Future<Output = Result<()>> + Send + '_ {
         self.stop();
         async move {
-            let (end, mut expired) = match config::deadline(caller, self.shutdown) {
-                Ok(end) => (end, None),
-                Err(error) => (caller, Some(error)),
-            };
-            let acquire = self.owner.clone().lock_owned();
-            tokio::pin!(acquire);
-            let mut owner = if expired.is_some() {
-                acquire.await
-            } else {
-                match tokio::time::timeout_at(end.into(), &mut acquire).await {
-                    Ok(owner) => owner,
-                    Err(_) => {
-                        expired = Some(SqliteControlError::Deadline);
-                        // Admission is closed. Retain the same acquisition until
-                        // the active native worker releases the physical owner.
-                        acquire.await
-                    }
-                }
-            };
-            let Some(state) = owner.take() else {
-                return expired.map_or(Ok(()), Err);
-            };
-            // The blocking close retains the ownership guard. Borrow its join
-            // in timeout_at so the expired operation cannot detach cleanup.
-            let mut job = tokio::task::spawn_blocking(move || {
-                let result = state.close();
-                drop(owner);
-                result
-            });
-            let result = match tokio::time::timeout_at(end.into(), &mut job).await {
-                Ok(result) => result,
-                Err(_) => {
-                    expired.get_or_insert(SqliteControlError::Deadline);
-                    job.await
-                }
-            };
-            let result = result.map_err(|_| SqliteControlError::Storage)?;
-            match expired {
-                Some(error) => Err(error),
-                None => result,
-            }
+            let end = config::deadline(caller, self.shutdown).unwrap_or(caller);
+            self.lite.close(end).await.map_err(SqliteControlError::from)
         }
     }
 
     fn stop(&self) {
-        self.closed.cancel();
+        self.closed().cancel();
         if let Ok(active) = self.active.lock()
             && let Some(work) = active.as_ref().and_then(Weak::upgrade)
         {
@@ -728,17 +610,28 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn sqlite_pending_transaction_is_quarantined_instead_of_reused() {
+    async fn sqlite_pending_transaction_is_rolled_back_before_reuse() {
         let (_root, executor) = fixture().await;
         let result=executor.execute::<(),_>(end(),|owner,work| {
             owner.connection.execute_batch("BEGIN IMMEDIATE; INSERT INTO roles(name,created_at) VALUES('uncommitted',0)").map_err(|e|work.sql(e))?;
             Err(SqliteControlError::Storage)
         }).await;
         assert_eq!(result.unwrap_err(), SqliteControlError::Storage);
-        assert_eq!(
-            executor.execute(end(), |_, _| Ok(())).await.unwrap_err(),
-            SqliteControlError::Closed
-        );
+        let count = executor
+            .execute(end(), |owner, work| {
+                assert!(owner.connection.is_autocommit());
+                owner
+                    .connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM roles WHERE name='uncommitted'",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map_err(|e| work.sql(e))
+            })
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
         executor.shutdown(end()).await.unwrap();
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -777,12 +670,12 @@ mod tests {
             std::task::Poll::Ready(())
         })
         .await;
-        assert!(executor.closed.is_cancelled());
+        assert!(executor.closed().is_cancelled());
         release.send(()).unwrap();
         assert_eq!(close.await.unwrap_err(), SqliteControlError::Deadline);
         let _ = operation.await.unwrap();
         assert!(
-            executor.owner.lock().await.is_none(),
+            executor.lite.inner().write.lock().await.is_none(),
             "physical close consumed owner before returning Deadline"
         );
         let cap = NonZeroUsize::new(128).unwrap();
@@ -944,13 +837,13 @@ mod tests {
             })
             .await;
             assert!(
-                executor.owner.try_lock().is_err(),
+                executor.lite.inner().write.try_lock().is_err(),
                 "queued close retains owner guard"
             );
             release.send(()).unwrap();
             blocker.await.unwrap();
             assert_eq!(close.await.unwrap_err(), SqliteControlError::Deadline);
-            assert!(executor.owner.lock().await.is_none());
+            assert!(executor.lite.inner().write.lock().await.is_none());
         });
     }
     #[tokio::test]

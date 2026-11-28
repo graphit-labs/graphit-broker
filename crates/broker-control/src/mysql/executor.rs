@@ -175,7 +175,7 @@ impl Lease {
         Ok(())
     }
 }
-fn options(config: &MySqlControlConfig) -> MySqlConnectOptions {
+pub(crate) fn options(config: &MySqlControlConfig) -> MySqlConnectOptions {
     let mut options = MySqlConnectOptions::new()
         .host(&config.endpoint.host)
         .port(config.endpoint.port.get())

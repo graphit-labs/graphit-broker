@@ -1208,6 +1208,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "sqlx-core",
+ "sqlx-mysql",
  "sqlx-postgres",
  "tempfile",
  "tokio",

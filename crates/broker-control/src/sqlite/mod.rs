@@ -2,9 +2,7 @@
 mod config;
 mod error;
 mod executor;
-mod files;
 mod flow;
-mod schema;
 
 pub use config::SqliteControlConfig;
 pub use error::SqliteControlError;

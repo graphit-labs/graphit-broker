@@ -115,7 +115,7 @@ async fn sqlite_private_bootstrap_reopen_and_known_flow_commit() {
             |r| r.get(0)
         )
         .unwrap(),
-        25
+        26
     );
     assert_eq!(
         db.query_row::<(String, i64), _, _>("SELECT format,epoch FROM schema_meta", [], |r| Ok((
@@ -427,18 +427,14 @@ async fn sqlite_cancelled_writer_wait_cannot_consume_later_or_interrupt_next() {
 }
 
 #[tokio::test]
-async fn sqlite_schema_and_marker_mutations_are_rejected_without_reset() {
+async fn sqlite_newer_or_unrecognised_schema_is_refused_without_reset() {
     for mutation in [
-        "DROP TABLE embedding_cache",
-        "CREATE TABLE foreign_data(value TEXT)",
-        "CREATE INDEX extra_index ON roles(created_at)",
-        "CREATE VIEW extra_view AS SELECT name FROM roles",
-        "CREATE TRIGGER extra_trigger AFTER INSERT ON oidc_flows BEGIN DELETE FROM oidc_flows; END",
-        "ALTER TABLE local_users ADD COLUMN surprise TEXT",
-        "UPDATE schema_meta SET format='foreign-format'",
-        "UPDATE schema_meta SET epoch=1",
-        "INSERT INTO schema_meta(id,format,epoch) VALUES(NULL,'rust-broker-v1',2)",
-        "INSERT INTO role_permissions(role,action) VALUES('foreign-role','users.write')",
+        "INSERT INTO schema_migrations(version,applied_at) VALUES(99,0)",
+        "DROP TABLE schema_migrations; UPDATE schema_meta SET epoch=3",
+        "DROP TABLE schema_migrations; UPDATE schema_meta SET format='foreign-format'",
+        "DROP TABLE schema_migrations; UPDATE schema_meta SET epoch=1",
+        "DROP TABLE schema_migrations; DELETE FROM schema_meta",
+        "DROP TABLE schema_migrations; DROP TABLE embedding_cache",
     ] {
         let (_temp, path) = location();
         let store = open(&path).await;
@@ -465,36 +461,4 @@ async fn sqlite_schema_and_marker_mutations_are_rejected_without_reset() {
         );
         assert!(path.exists());
     }
-}
-
-#[tokio::test]
-async fn sqlite_runtime_schema_change_does_not_emit_stored_flow() {
-    let (_temp, path) = location();
-    let store = open(&path).await;
-    store
-        .save_flow(
-            &[b'a'; 43],
-            &[b'b'; 43],
-            flow(Duration::from_secs(60)),
-            deadline(),
-        )
-        .await
-        .unwrap();
-    let db = Connection::open(&path).unwrap();
-    db.execute_batch("CREATE VIEW surprise AS SELECT name FROM roles")
-        .unwrap();
-    assert_eq!(
-        store
-            .consume_flow(&[b'a'; 43], &[b'b'; 43], deadline())
-            .await
-            .unwrap_err(),
-        Error::SchemaRejected
-    );
-    assert_eq!(
-        db.query_row::<i64, _, _>("SELECT COUNT(*) FROM oidc_flows", [], |r| r.get(0))
-            .unwrap(),
-        1
-    );
-    drop(db);
-    store.shutdown(deadline()).await.unwrap();
 }

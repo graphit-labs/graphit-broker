@@ -14,7 +14,7 @@ default-filter = """
     | test(=global_hub_storage_credentials_http_contract)
     | test(=project_hub_metadata_events_storage_contract)))
 | (package(broker-control) & (
-      binary(postgres) | binary(local_admin_bootstrap) | binary(postgres_identity)
+      binary(db_conformance) | binary(postgres) | binary(local_admin_bootstrap) | binary(postgres_identity)
     | binary(postgres_roles) | binary(storage_admission)
     | binary(project_corpus_storage_admission) | binary(user_memory_storage_admission)
     | binary(global_hub_storage_admission) | binary(postgres_oidc_token_exchange)
@@ -64,3 +64,11 @@ default-filter = """
 | (package(xtask) & binary(native_package))
 | binary(/^sqlite_/)
 """
+
+# `cargo nextest run --profile docker --run-ignored only` runs the database matrix
+# (`backend_test!`) on PostgreSQL, MySQL 8 and MariaDB. Each test owns one container.
+[profile.docker]
+test-threads = 4
+fail-fast = false
+slow-timeout = { period = "120s" }
+default-filter = "test(/::(postgres|mysql|mariadb)$/)"

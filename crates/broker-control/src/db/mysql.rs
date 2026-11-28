@@ -1,0 +1,163 @@
+//! MySQL 8 and MariaDB: one sqlx pool with VerifyIdentity TLS, utf8mb4_bin, UTC and
+//! READ COMMITTED sessions. Statements avoid `RETURNING`; upserts use
+//! `ON DUPLICATE KEY UPDATE c=VALUES(c)`, which both servers accept.
+use super::{Row, Value, corrupt as decode, error};
+use crate::{
+    error::Error,
+    mysql::{MySqlControlConfig, SQL_MODES, options},
+};
+use sqlx_core::{
+    pool::{PoolConnection, PoolOptions},
+    row::Row as _,
+    type_info::TypeInfo,
+    value::ValueRef,
+};
+use sqlx_mysql::{MySql, MySqlPool, MySqlRow};
+use std::time::Instant;
+
+pub(super) type Conn = PoolConnection<MySql>;
+
+pub(super) async fn connect(
+    config: &MySqlControlConfig,
+    deadline: Instant,
+) -> Result<MySqlPool, Error> {
+    config
+        .validate()
+        .map_err(|_| Error::internal("configuration", "invalid database configuration"))?;
+    let budgets = config.admission.budgets;
+    let pool = PoolOptions::<MySql>::new()
+        .max_connections(u32::try_from(config.admission.max_inflight.get()).unwrap_or(u32::MAX))
+        .min_connections(0)
+        .acquire_timeout(budgets.acquire)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                let session = format!(
+                    "SET SESSION sql_mode='{SQL_MODES}',time_zone='+00:00',foreign_key_checks=1,unique_checks=1,sql_quote_show_create=1"
+                );
+                for sql in [
+                    session.as_str(),
+                    "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+                    "SET NAMES utf8mb4 COLLATE utf8mb4_bin",
+                ] {
+                    sqlx_core::raw_sql::raw_sql(sqlx_core::sql_str::AssertSqlSafe(sql.to_owned()))
+                        .execute(&mut *conn)
+                        .await?;
+                }
+                Ok(())
+            })
+        });
+    let pool = pool.connect_lazy_with(options(config));
+    // Prove the endpoint, TLS identity and session settings before reporting success.
+    let probe = tokio::time::timeout_at(
+        deadline.min(Instant::now() + budgets.connect).into(),
+        pool.acquire(),
+    )
+    .await;
+    match probe {
+        Ok(Ok(_)) => Ok(pool),
+        Ok(Err(_)) => Err(Error::unavailable(
+            "connection",
+            "database connection failed",
+        )),
+        Err(_) => Err(Error::deadline()),
+    }
+}
+
+pub(super) async fn begin(pool: &MySqlPool, read: bool) -> Result<Conn, Error> {
+    let mut conn = pool.acquire().await.map_err(error)?;
+    let sql = if read {
+        "START TRANSACTION READ ONLY"
+    } else {
+        "START TRANSACTION"
+    };
+    match sqlx_core::raw_sql::raw_sql(sql).execute(&mut *conn).await {
+        Ok(_) => Ok(conn),
+        Err(e) => {
+            conn.close_on_drop();
+            Err(error(e))
+        }
+    }
+}
+
+type Query<'q> = sqlx_core::query::Query<'q, MySql, sqlx_mysql::MySqlArguments>;
+fn query<'q>(sql: &'static str, order: &[usize], params: &'q [Value]) -> Result<Query<'q>, Error> {
+    order
+        .iter()
+        .try_fold(sqlx_core::query::query(sql), |q, index| {
+            Ok(match params.get(*index).ok_or_else(arity)? {
+                Value::Int(v) => q.bind(*v),
+                Value::Text(v) => q.bind(v.as_str()),
+                Value::Null => q.bind(None::<i64>),
+            })
+        })
+}
+fn arity() -> Error {
+    Error::internal("parameters", "statement parameter count mismatch")
+}
+pub(super) async fn exec(
+    conn: &mut Conn,
+    sql: &'static str,
+    order: &[usize],
+    params: &[Value],
+) -> Result<u64, Error> {
+    let done = query(sql, order, params)?
+        .execute(&mut **conn)
+        .await
+        .map_err(error)?;
+    Ok(done.rows_affected())
+}
+pub(super) async fn all(
+    conn: &mut Conn,
+    sql: &'static str,
+    order: &[usize],
+    params: &[Value],
+) -> Result<Vec<Row>, Error> {
+    let rows = query(sql, order, params)?
+        .fetch_all(&mut **conn)
+        .await
+        .map_err(error)?;
+    rows.iter().map(row).collect()
+}
+pub(super) async fn one(
+    conn: &mut Conn,
+    sql: &'static str,
+    order: &[usize],
+    params: &[Value],
+) -> Result<Option<Row>, Error> {
+    let found = query(sql, order, params)?
+        .fetch_optional(&mut **conn)
+        .await
+        .map_err(error)?;
+    found.as_ref().map(row).transpose()
+}
+pub(super) async fn raw(conn: &mut Conn, sql: &str) -> Result<(), Error> {
+    sqlx_core::raw_sql::raw_sql(sqlx_core::sql_str::AssertSqlSafe(sql.to_owned()))
+        .execute(&mut **conn)
+        .await
+        .map_err(error)?;
+    Ok(())
+}
+
+fn row(row: &MySqlRow) -> Result<Row, Error> {
+    (0..row.len())
+        .map(|i| {
+            let raw = row.try_get_raw(i).map_err(decode)?;
+            if raw.is_null() {
+                return Ok(Value::Null);
+            }
+            let kind = raw.type_info().name().to_owned();
+            Ok(if kind.ends_with("UNSIGNED") {
+                let value: u64 = row.try_get(i).map_err(decode)?;
+                Value::Int(i64::try_from(value).map_err(decode)?)
+            } else if kind.contains("INT") || kind == "BOOLEAN" {
+                Value::Int(row.try_get(i).map_err(decode)?)
+            } else if let Ok(text) = row.try_get::<String, _>(i) {
+                Value::Text(text)
+            } else {
+                let bytes: Vec<u8> = row.try_get(i).map_err(decode)?;
+                Value::Text(String::from_utf8(bytes).map_err(decode)?)
+            })
+        })
+        .collect::<Result<_, _>>()
+        .map(Row)
+}
