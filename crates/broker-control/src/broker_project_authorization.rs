@@ -61,7 +61,7 @@ impl std::error::Error for BrokerProjectAuthorizationError {}
 
 /// An observed decision from a signed Broker identity and a current SQL policy.
 /// Subsequent operations must authenticate and read their current grants again.
-/// See [the server contract](../../../docs/rust-broker-project-authorization.md).
+/// See [the server contract](../../../docs/authorization.md#project-access-checks).
 /// ~~~compile_fail
 /// fn forge(principal: broker_control::VerifiedBrokerAccess<'_>) {
 ///     let _ = broker_control::AuthorizedBrokerProjectAccess::new(

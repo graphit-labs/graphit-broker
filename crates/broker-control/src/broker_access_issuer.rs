@@ -1,5 +1,5 @@
 //! Ed25519 access and ID JWT signing. Grant admission belongs to the protocol producer.
-//! See [the issuer contract](../../../docs/rust-broker-access-issuer.md).
+//! See [Broker tokens](../../../docs/authentication.md#tokens).
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header,

@@ -5,5 +5,5 @@
 # no patched RSA release is available. This does not authorize private RSA use.
 # cargo-audit matches IDs, not dependency versions/paths: re-evaluate this exception
 # if the versions, dependency path or cryptographic use changes. Keep the finding
-# and review rationale visible in docs/security.md#dependency-advisory-review.
+# and review rationale visible in CONTRIBUTING.md#security-review-of-dependencies.
 ignore = ["RUSTSEC-2023-0071"]

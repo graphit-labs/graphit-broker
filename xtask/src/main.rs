@@ -48,7 +48,7 @@ enum Command {
         #[arg(value_enum, value_name = "EVENT")]
         event: HookEvent,
     },
-    /// Run qualification against real external dependencies (see docs/testing.md).
+    /// Run qualification against real external dependencies (see CONTRIBUTING.md).
     Qualify,
 }
 #[derive(Clone, Copy, ValueEnum)]

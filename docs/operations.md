@@ -1,88 +1,124 @@
-# Operations and troubleshooting
+# Operations
 
-## Observability
+## Databases
 
-`/healthz` reports process liveness and `/readyz` reports readiness. Protected service adapters expose request identifiers for cross-service tracing; retain the identifier returned by the affected endpoint. AI responses expose cache hit/miss and
-effective revision. Discovery, Hub resolution, and S3 responses expose the current authorization
-revision.
+The Broker keeps all mutable state in one SQL database: local users and their password
+hashes, TOTP secrets (encrypted), roles and assignments, resource grants, sign-in flows,
+sessions, OAuth codes and token records, service credentials, instance registrations and the
+embeddings cache. Choose the backend with `database.backend`; there is no default.
 
-Monitor latency/error rates separately for OIDC discovery/JWKS, SQL, token exchange, Hub resolve,
-STS issuance, object storage, embeddings, and rerank. Never log bearer tokens, temporary S3
-credentials, bodies, or upstream secrets.
-
-## Common failures
-
-| Symptom | Likely cause | Check |
+| Backend | Status | Use it for |
 |---|---|---|
-| startup rejects schema | database belongs to another development build | stop writers, preserve a backup and select the matching build/schema; no automatic migration or reset |
-| startup cannot connect | backend/path/TLS/network/credentials | explicit `database.backend` mapping and ENV references, database policy, CA |
-| every consumer gets 403 | empty/mismatched resource grants | Project access UI, exact project, capability, access scope |
-| valid user gets 401 | issuer/audience/signature/expiry/scope mismatch | OIDC discovery, API audience, clocks |
-| UI identity gets 403 | default `user` or assigned/claimed roles do not permit the action | unified OIDC `role_claim`, canonical-subject assignments |
-| grant write gets 409 | another admin changed the ACL revision | reload and reapply |
-| Hub outage does not use projects.json | expected secure behavior | selected broker is sole authority |
-| S3 credentials gets 401/403 | missing authenticated identity or matching S3 grant | bearer, grant and route |
-| S3 credentials gets 400 | missing/invalid scope, unsafe project ID, or unknown request field | send exactly `project` + project ULID, `user`, or `hub` |
-| S3 credentials gets 502 | STS trust, role, signing key, endpoint, duration, or 2048-byte policy limit | route and STS logs |
-| token exchange fails | IdP lacks RFC 8693 or target/client unauthorized | provider strategy, endpoint, audience/resource |
-| embedding index mismatch | broker embedding revision/dimensions changed | deploy a new revision and re-embed/namespace |
-| embedding cache misses unexpectedly | provider endpoint, model, revision, dimensions, or input type changed | compare the active embedding configuration and effective local-model identity; these changes intentionally create a new cache namespace |
-| startup is slow with local AI | explicit artifact validation or GGUF model initialization | configured GGUF bundle, disk access and lifecycle budget; no automatic download |
-| local AI configuration fails before readiness | missing/invalid bounded manifest or declaration | explicit model ID, bundle/manifest paths and integrity; provision outside the Broker |
-| GPU is visible but local GGUF uses CPU | `upstream.device` was omitted (CPU is the default) or set to `cpu` | set `upstream.device: auto` to try GPU with CPU fallback, or `cuda` to require it |
-| `device: cuda` fails | GPU not exposed, driver/toolkit mismatch, or invalid device ID | NVIDIA runtime selected in the same Compose file, `nvidia-smi`, `upstream.device_id` |
-| `device: metal` fails | non-macOS host, unsupported model graph, or Metal initialization failure | macOS version, broker platform, startup provider error |
-| local AI fails on first uncached use | missing/corrupt artifacts or unavailable requested device | provision the declared bundle and inspect the typed failure |
-| `device: auto` uses CPU | Metal/CUDA unavailable, provider initialization failed, or no supported accelerator was registered | registered device/fallback metadata, macOS support, NVIDIA runtime selection, GPU memory pressure |
+| PostgreSQL | Supported | Production and anything with more than one replica |
+| SQLite | Supported | A single server, development, small teams |
+| MySQL | Planned | Not accepted by the server yet; `backend: mysql` fails `check-config` |
 
-## Backup
+The Broker creates its tables on first start in an empty database. A database written by an
+incompatible version is refused at startup with "unsupported broker database schema";
+there are no automatic migrations, so restore a matching backup or start from a new database.
 
-Back up SQL authorization/session state and separately retain deployment configuration and secret
-manager definitions. SQL does not contain expanded configuration secrets, but it does contain live
-session metadata; encrypt and restrict backups.
+**PostgreSQL.** The connection always uses TLS verified against `database.ca_file`. Give the
+Broker its own login that owns its schema (it does not need superuser). Size
+`pool.max_connections` for your replica count and keep `statement_timeout` and
+`lock_timeout` short so a stuck query fails instead of piling up.
 
-- SQLite: stop the writer or use an online SQLite backup that captures WAL consistently.
-- PostgreSQL: use transactionally consistent backup tooling and verify restore. MySQL library users follow their separately configured owner.
+**SQLite.** `database.path` must be a file on local disk with working file locks; network
+filesystems are not supported, and only one Broker process may use a file. The Broker creates
+missing directories with mode `0700` and the database with `0600`, and leaves existing
+permissions alone.
 
-Restore into the exact schema-compatible broker build. Start one replica, verify admin and consumer
-flows, then scale.
+What is never stored: raw passwords, raw tokens or codes (only keyed hashes), the
+configuration file, the pepper, or provider and storage secrets. The embeddings cache stores
+vectors keyed by a hash of the input, never the input text.
 
-The SQL `embedding_cache` table stores vectors keyed by input SHA-256 and a compatibility
-fingerprint; it stores no input text. Its composite primary key supports indexed lookups as the
-table grows. Entries have no TTL or automatic eviction, so monitor database size and include the
-table in backup capacity planning. Changing the embedding revision prevents reuse of old vectors
-but does not delete their rows. A partially failed embedding batch can still leave successful
-vectors in this table for later reuse. A full cache hit avoids the model call; a mixed batch sends
-only distinct missing inputs to the provider.
+## Deployment checklist
 
-## Rotation
+- Put TLS in front of the Broker (or terminate it there) and set `server.public_url` to the
+  public HTTPS origin. Keep the original host and scheme when proxying so that sign-in
+  redirects and `/oauth/oidc/callback` match.
+- Bind the container or process to loopback when a reverse proxy is in front.
+- Run as a non-root user with a read-only root filesystem. Mount only the configuration
+  directory (and the SQLite directory if used).
+- Inject the pepper, database password, provider API keys and client secrets from a secret
+  manager through `${VAR}` references.
+- Give each storage route a dedicated role with only the bucket permissions it needs and a
+  short `session_duration`.
+- Prefer grants for exact projects over `*`.
+- Allow egress only to the database, the IdPs, STS/S3 and the AI providers you use.
+- Alert on bursts of 401, 403 and 429 responses, STS errors and database errors.
 
-- Upstream OIDC validation keys follow the upstream issuer's JWKS rotation.
-- Supply the native Ed25519 signing key through `auth.pkcs8_file` and its configured key ID, independently of `auth.pepper`. There is no online key-ring rotation command. Coordinate configured trust, restart and token/session recovery with consumers.
-- Upstream OIDC issuer/browser-client changes should be updated in unified authentication
-  configuration and tested before removing old IdP values.
-- S3 route keys/roles can be rotated by updating the route; already issued STS credentials remain
-  valid until their short expiry unless revoked by the storage platform.
-- AI API keys are rotated at the provider/secret manager, followed by a deployment restart.
-- Local passwords use SQL Argon2id verifiers and the deployment-wide
-  `auth.pepper`. Change individual passwords in the Local users UI. Pepper rotation
-  invalidates every local password, administration session, local access/refresh token, and service
-  credential and requires a coordinated recovery.
-- Grant revocation is reflected in the next credential issuance and increments the revision.
-  Already issued STS credentials retain their bounded session policy until expiry or platform revocation.
+Local sign-in rate limits and the CAPTCHA threshold are per process. With several replicas on
+the public internet, add rate limiting at the load balancer or WAF too.
+
+## Monitoring
+
+- **Probes.** `/healthz` for liveness; `/readyz` for readiness (200 after startup, 503 during
+  shutdown). `graphit-broker healthcheck --url ...` wraps either for container health checks.
+  Readiness does not keep checking the database after startup.
+- **Logs** never contain tokens, credentials, request bodies or provider
+  responses. Admin and AI errors carry a `request_id` to correlate with logs.
+- **Response headers** to watch: `X-Graphit-Cache` (HIT/MISS) and the revision headers on
+  embeddings and rerank; `authorization_revision` in storage responses.
+- **Capacity.** The `embedding_cache` table has no expiry. Watch database size; changing the
+  embeddings `revision` stops reuse of old vectors but does not delete them.
+
+Measure latency and errors separately for the database, IdP discovery and JWKS fetches, token
+issuance, STS, embeddings and rerank providers.
+
+## Backups
+
+Back up the database, and separately keep the configuration and the secret-manager entries
+it references (both are needed to restore). Encrypt backups: they contain session and
+credential records.
+
+- PostgreSQL: any transactionally consistent backup (`pg_dump`, base backups with WAL).
+- SQLite: stop the Broker, or use SQLite's online backup API so the WAL is captured.
+
+To restore, use the same Broker version and pepper, start one replica, sign in to the console
+and check a storage or AI request before scaling out.
+
+## Key and secret rotation
+
+| Secret | How to rotate | Effect |
+|---|---|---|
+| Signing key (`auth.pkcs8_file`, `kid`) | Replace the file and `kid`, restart | Existing access tokens stop verifying; clients sign in again |
+| Pepper (`auth.pepper`) | Change it, restart | Invalidates every local password, MFA secret, session, token and service credential. Treat it as a full reset |
+| Database password, provider API keys, IdP client secrets | Change in the secret manager, restart | None for users |
+| Storage route credentials or role | Update the route, restart | Credentials already issued stay valid until they expire |
+| Upstream IdP keys | Nothing to do | The Broker follows the IdP's JWKS |
+| A user's password | Console, **Local users** | That user's sessions and tokens end |
 
 ## Incident response
 
-For a leaked upstream OIDC token, revoke or expire it at that upstream IdP. For a leaked
-Broker-issued OIDC access or refresh token, call `/oauth/revoke`; refresh-token reuse also revokes
-its complete family. Broker endpoints enforce that state immediately, but services performing
-offline JWKS validation accept an access JWT already issued until `exp`; keep `access_ttl` short.
-Revoke a service credential through administration. Changing or disabling the
-owning local identity increments its revision and invalidates its existing sessions and tokens.
-For a leaked S3 or AI key, rotate it at the upstream, update deployment secrets, and restart. For
-database exposure, invalidate live admin sessions, reset local passwords, and restore trusted
-users/grants/roles. Deployment secrets are not stored in SQL; rotate the authentication pepper if compromise may include both SQL
-and deployment secret access.
+- **Leaked Broker access or refresh token:** revoke it at `POST /oauth/revoke`. A reused
+  refresh token already revokes its whole family. Services that verify access tokens offline
+  accept them until they expire, so keep `oidc.access_ttl` short.
+- **Leaked service credential:** revoke it in **Local users**; disabling or changing the
+  service revokes all of its credentials.
+- **Leaked upstream IdP token:** revoke it at the IdP.
+- **Leaked provider or storage key:** rotate it at the provider and restart. Issued STS
+  credentials last until `session_duration` ends unless the storage platform revokes them.
+- **Database exposure:** end all sessions, reset local passwords and review users, roles and
+  grants. If the configuration secrets may also be exposed, rotate the pepper.
 
-If SQL is unavailable, the broker fails authorization closed. Do not introduce a cached-grant or
-`projects.json` fallback during recovery. Restore the selected authority instead.
+If the database is unavailable the Broker refuses requests that need authorization. Do not
+work around it with cached grants; restore the database.
+
+## Troubleshooting
+
+| Symptom | Likely cause | Check |
+|---|---|---|
+| `check-config` fails | Unknown or missing key, bad duration, unreadable key or CA file | The message names the category; compare with [configuration](configuration.md) |
+| Startup reports an unsupported schema | Database from another Broker version | Use a matching backup or a new database |
+| Startup cannot reach the database | Host, TLS CA, credentials or network | `database.*`, the CA file, firewall |
+| Every request gets 403 | No matching grant | **Project access**: audience, project, capability |
+| A valid user gets 401 | Issuer, audience, expiry or scope mismatch | `auth.audience`, the IdP's `audiences`, clock skew |
+| Console shows a section as unavailable | Missing role action | **Admin roles**, or the IdP role claim |
+| Grant save returns 409 | Someone else changed the rules | Reload and apply again |
+| Storage credentials: 400 | Wrong scope/module pair or field | [API](api.md#storage-credentials) |
+| Storage credentials: 403 | No `s3` grant, or grants select different routes | Grants for that project and their `s3_route` |
+| Storage credentials: 502 | STS refused: trust policy, role, region, or policy over 2048 bytes | Route settings and STS logs |
+| Embeddings cache misses after a change | Provider, model, revision or dimensions changed | Expected: these start a new cache namespace |
+| Local model fails on first request | Missing or corrupt weights, device unavailable | Bundle files, `device`, GPU runtime |
+| Local model uses CPU on a GPU host | `device` defaults to `cpu` | Set `device: auto` or `cuda` |
+| `device: cuda` fails | Driver or toolkit mismatch, GPU not passed to the container | `nvidia-smi`, `--gpus all`, `device_id` |

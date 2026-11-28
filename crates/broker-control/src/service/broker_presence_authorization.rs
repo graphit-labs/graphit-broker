@@ -8,7 +8,7 @@ use crate::{
 use std::{fmt, num::NonZeroUsize, time::Instant};
 
 /// Borrows the SQL store and the configuration owner's actual trusted verifier.
-/// See [the server contract](../../../../docs/rust-broker-presence-authorization.md).
+/// See [the server contract](../../../../docs/authorization.md#presence).
 /// ~~~
 /// use broker_control::{BrokerAccessVerifier, BrokerPresenceAuthorizationError,
 ///     PostgresBrokerPresenceAuthorizer, PostgresControlStore};

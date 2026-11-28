@@ -1,5 +1,5 @@
 //! Local Broker access JWT authentication; PROJECT authorization remains separate.
-//! See [the server contract](../../../docs/rust-broker-access-jwt.md).
+//! See [Broker tokens](../../../docs/authentication.md#tokens).
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, decode,
@@ -41,7 +41,7 @@ impl std::error::Error for BrokerAccessError {}
 
 /// Explicit immutable trust from the Broker configuration/OP key owner.
 /// Rotation replaces this snapshot; request headers can never supply trusted keys.
-/// See [the server contract](../../../docs/rust-broker-access-jwt.md).
+/// See [Broker tokens](../../../docs/authentication.md#tokens).
 /// ~~~
 /// use broker_control::{BrokerAccessError, BrokerAccessVerifier};
 /// use jsonwebtoken::jwk::JwkSet;

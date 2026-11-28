@@ -1,4 +1,4 @@
-.PHONY: build install fmt vet lint test check qualify docker-build docker-check
+.PHONY: build package install fmt vet test check qualify docker-build docker-check
 
 ifeq ($(OS),Windows_NT)
 SHELL := sh
@@ -7,17 +7,21 @@ else
 PREFIX ?= /usr/local/bin
 endif
 HOST_BINARY := graphit-broker$(if $(filter Windows_NT,$(OS)),.exe,)
+PACKAGE_DIR := .build/installer-package
 
 build:
 	cargo run --locked --quiet -p xtask -- build --output "$(HOST_BINARY)"
 
-install: build
-	@set -eu; \
-	context=$$(mktemp -d); \
-	trap 'rm -rf "$$context"' EXIT HUP INT TERM; \
+# Package the built executable once for install and docker-build.
+# xtask package requires an output directory that does not exist yet.
+package: build
+	rm -rf "$(PACKAGE_DIR)"
 	cargo run --release --locked --offline --quiet -p xtask -- package \
-	  --binary "./$(HOST_BINARY)" --output "$$context/installer-package"; \
-	set -- "$$context"/installer-package/*.tar.gz; \
+	  --binary "./$(HOST_BINARY)" --output "$(PACKAGE_DIR)"
+
+install: package
+	@set -eu; \
+	set -- "$(PACKAGE_DIR)"/*.tar.gz; \
 	[ "$$#" -eq 1 ] && [ -f "$$1" ]; \
 	archive=$$1; \
 	mkdir -p "$(PREFIX)"; \
@@ -35,8 +39,6 @@ fmt:
 vet:
 	cargo clippy --locked --offline --workspace --all-targets -- -D warnings
 
-lint: vet
-
 test:
 	cargo test --locked --offline --workspace --all-targets --no-fail-fast
 
@@ -46,13 +48,12 @@ check:
 qualify:
 	cargo run --locked --quiet --target host-tuple -p xtask -- qualify
 
-docker-build: build
+docker-build: package
 	@set -eu; \
 	context=$$(mktemp -d); \
 	trap 'rm -rf "$$context"' EXIT HUP INT TERM; \
 	cp Dockerfile .dockerignore docker-entrypoint.sh "$$context/"; \
-	cargo run --release --locked --offline --quiet -p xtask -- package \
-	  --binary "./$(HOST_BINARY)" --output "$$context/installer-package"; \
+	cp -R "$(PACKAGE_DIR)" "$$context/installer-package"; \
 	docker build -t graphit-broker:dev "$$context"
 
 docker-check:

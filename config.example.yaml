@@ -1,6 +1,5 @@
-# Native Rust schema. Values below are operator choices, not implicit defaults.
-# Supply PostgreSQL CA, signing PKCS8 key and deployment secrets before use.
-# See docs/configuration.md and docs/rust-broker-server.md.
+# PostgreSQL deployment. Supply the PostgreSQL CA, the Ed25519 signing key and the
+# referenced secrets before use. See docs/configuration.md for every key and its default.
 server:
   address: 127.0.0.1:8080
   public_url: https://broker.example.test

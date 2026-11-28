@@ -171,4 +171,4 @@ done < "$tmp/entries"
 mv -f "$stage" "$install_dir/graphit-broker" || fail 'could not install executable'
 printf 'Installed Graphit Broker.\n  Version: %s\n  Executable: %s/graphit-broker\n' "$version" "$install_dir"
 case ":$PATH:" in *":$install_dir:"*) ;; *) printf 'Next: Add %s to PATH to run graphit-broker.\n' "$install_dir" ;; esac
-printf 'Next: Create your configuration; see docs/binary.md.\n'
+printf 'Next: Create your configuration; see docs/getting-started.md.\n'

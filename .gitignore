@@ -13,7 +13,6 @@
 /target/
 
 # Local execution output and generated state
-/docs/development/validation-rust/
 /crates/broker-control/evidence/
 /crates/broker-security/evidence/
 /crates/broker-store/evidence/

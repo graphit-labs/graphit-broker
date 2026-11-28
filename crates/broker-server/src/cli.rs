@@ -37,7 +37,7 @@ enum Command {
     CheckConfig,
     /// Create the first LOCAL administrator from protected stdin.
     #[command(
-        after_help = "Redirect a protected file or pipe into stdin. Never put the password in an argument\nor environment variable. Input must end at EOF; one trailing LF or CRLF is removed.\nThe LOCAL user catalog must be empty. See docs/administration.md."
+        after_help = "Redirect a protected file or pipe into stdin. Never put the password in an argument\nor environment variable. Input must end at EOF; one trailing LF or CRLF is removed.\nThe LOCAL user catalog must be empty. See docs/getting-started.md."
     )]
     BootstrapAdmin {
         /// Read the password from non-terminal stdin (required).

@@ -59,7 +59,7 @@ impl std::error::Error for BrokerPresenceAuthorizationError {}
 
 /// A signed identity and a current Presence ACL observation for one operation.
 /// Subsequent effects must authenticate and read their current grants again.
-/// See [the server contract](../../../docs/rust-broker-presence-authorization.md).
+/// See [the server contract](../../../docs/authorization.md#presence).
 /// ~~~compile_fail
 /// fn forge(principal: broker_control::VerifiedBrokerAccess<'_>) {
 ///     let _ = broker_control::AuthorizedBrokerPresence::new(

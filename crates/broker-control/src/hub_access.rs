@@ -1,5 +1,5 @@
 //! Current Hub selector observations; storage permission remains separate.
-//! See [the server contract](../../../docs/rust-hub-access.md).
+//! See [capabilities](../../../docs/authorization.md#capabilities).
 use crate::{
     BrokerAccessError, ControlError, LocalBearerVerificationError, ResourceGrantReadError,
     VerifiedBrokerAccess, VerifiedLocalBearer,

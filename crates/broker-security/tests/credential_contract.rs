@@ -49,7 +49,6 @@ fn three_public_families_match_independent_python_hmac_oracles() {
     // frame = prefix + bytes([domain,len(fields)]) +
     //         b''.join(struct.pack('>Q',len(f)) + f for f in fields)
     // hmac.new(bytes(range(32)),frame,'sha256').hexdigest()
-    // Source recipe and synthetic vectors are documented in rust-credentials.md.
     let digester = digester();
     assert_eq!(
         digester

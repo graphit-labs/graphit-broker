@@ -154,7 +154,7 @@ try {
     $label = if ($Archive) { 'local archive' } else { $Version }
     Write-Host "Installed Graphit Broker.`n  Version: $label`n  Executable: $(Join-Path $Dir 'graphit-broker.exe')"
     if (($env:PATH -split ';') -notcontains $Dir) { Write-Host "Next: Add $Dir to PATH to run graphit-broker." }
-    Write-Host 'Next: Create your configuration; see docs/binary.md.'
+    Write-Host 'Next: Create your configuration; see docs/getting-started.md.'
 } finally {
     Remove-Item -LiteralPath $temp -Recurse -Force
 }
