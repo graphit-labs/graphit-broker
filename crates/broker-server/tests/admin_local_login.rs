@@ -58,12 +58,9 @@ fn yaml(addr: SocketAddr, pg: u16, required: bool) -> String {
             "  username: graphit_owner",
             "  username: admin_cookie_owner",
         )
-        .replace(
-            "\"${BROKER_DATABASE_PASSWORD:?required}\"",
-            "ephemeral-owner",
-        )
+        .replace("${BROKER_DATABASE_PASSWORD:?required}", "ephemeral-owner")
         .replace("postgres-ca.pem", "ca.pem")
-        .replace("\"${BROKER_PEPPER:?required}\"", cookie::PEPPER)
+        .replace("${BROKER_PEPPER:?required}", cookie::PEPPER)
         .replace("operation_timeout: 8s", "operation_timeout: 20s");
     let local = include_str!("fixtures/admin-local-login.yaml")
         .strip_prefix("auth:\n")

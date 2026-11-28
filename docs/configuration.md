@@ -9,7 +9,8 @@ a read-only copy with secrets replaced by `[configured-secret]`.
 - **Location.** `--config FILE`, else `GRAPHIT_BROKER_CONFIG`, else
   `~/.graphit/broker/config.yaml`. `GRAPHIT_GLOBAL_DIR` replaces `~/.graphit`.
 - **Environment variables.** `${NAME}`, `${NAME:-fallback}` and `${NAME:?message}` are
-  expanded before parsing. An unset or empty variable without a fallback is an error; the
+  expanded inside unquoted values after the YAML is parsed, so a variable can never add keys.
+  Quoted values stay literal. An unset variable without a fallback is an error; the
   `?message` text is never printed, so it is safe to describe a secret there.
 - **Paths.** Key, CA, database and model paths are relative to the directory that holds the
   config file. Absolute paths and `~/` are also accepted.
@@ -39,7 +40,7 @@ database:
   port: 5432
   database: graphit
   username: graphit_broker
-  password: "${BROKER_DATABASE_PASSWORD:?required}"
+  password: ${BROKER_DATABASE_PASSWORD:?required}
   ca_file: postgres-ca.pem               # TLS is always verified against this CA
   text_bytes: 256
   ca_bytes: 8192
@@ -69,7 +70,7 @@ auth:
   kid: broker-2026-11
   pkcs8_file: signing.pk8                # Ed25519 PKCS#8 DER
   key_bytes: 8192
-  pepper: "${BROKER_PEPPER:?at least 32 random bytes}"
+  pepper: ${BROKER_PEPPER:?at least 32 random bytes}
   digest:
     pepper_bytes: 256
     token_bytes: 8192
@@ -114,7 +115,7 @@ auth:
       browser_clients:
         - display_name: Company account
           client_id: graphit-broker-web
-          client_secret: "${BROKER_CORP_CLIENT_SECRET:?required}"
+          client_secret: ${BROKER_CORP_CLIENT_SECRET:?required}
           redirect_url: https://broker.example.com/oauth/oidc/callback
           scopes: [profile, email]
 
@@ -212,7 +213,7 @@ services:
       model_revision: "2024-01"
       recipe: openai-document-query-v1
       url: https://api.openai.com/v1/embeddings
-      api_key: "${OPENAI_API_KEY:?required}"
+      api_key: ${OPENAI_API_KEY:?required}
       transport:
         request_body_bytes: 4194304
         response_body_bytes: 16777216

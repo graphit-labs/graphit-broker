@@ -7,7 +7,7 @@ database:
   port: 5432
   database: graphit
   username: graphit_owner
-  password: "${BROKER_DATABASE_PASSWORD:?required}"
+  password: ${BROKER_DATABASE_PASSWORD:?required}
   ca_file: postgres-ca.pem
   text_bytes: 256
   ca_bytes: 8192
@@ -36,7 +36,7 @@ auth:
   resource: https://broker.example.test/v1
   pkcs8_file: signing.pk8
   key_bytes: 8192
-  pepper: "${BROKER_PEPPER:?required}"
+  pepper: ${BROKER_PEPPER:?required}
   digest:
     pepper_bytes: 256
     token_bytes: 8192

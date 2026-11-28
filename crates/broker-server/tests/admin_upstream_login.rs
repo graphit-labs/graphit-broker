@@ -63,13 +63,10 @@ fn configuration(addr: SocketAddr, pg: u16, issuer: &BrowserIssuer) -> String {
             "  username: graphit_owner",
             "  username: browser_login_owner",
         )
-        .replace(
-            "\"${BROKER_DATABASE_PASSWORD:?required}\"",
-            "ephemeral-browser",
-        )
+        .replace("${BROKER_DATABASE_PASSWORD:?required}", "ephemeral-browser")
         .replace("postgres-ca.pem", "ca.pem")
         .replace(
-            "\"${BROKER_PEPPER:?required}\"",
+            "${BROKER_PEPPER:?required}",
             "fixture-browser-pepper-with-at-least-32-bytes",
         );
     let upstream = include_str!("fixtures/admin-upstream-login.yaml")
@@ -81,7 +78,7 @@ fn configuration(addr: SocketAddr, pg: u16, issuer: &BrowserIssuer) -> String {
             &format!("http://{addr}/oauth/oidc/callback"),
         )
         .replace(
-            "\"${BROKER_BROWSER_CLIENT_SECRET:?required}\"",
+            "${BROKER_BROWSER_CLIENT_SECRET:?required}",
             "fixture-confidential-secret",
         );
     let base = base.replace("storage:\n", &format!("{upstream}storage:\n"));

@@ -29,7 +29,7 @@ broker-presence = { path = "../broker-presence" }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 clap = { version = "=4.6.7", features = ["derive", "env", "wrap_help"] }
 dirs = "=6.0.0"
-serde-saphyr = { version = "=1.3.0", default-features = false, features = ["deserialize", "serialize"] }
+serde-saphyr = { version = "=1.3.0", default-features = false, features = ["deserialize", "serialize", "properties"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 sha2 = "=0.11.0"

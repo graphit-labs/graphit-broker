@@ -19,7 +19,7 @@ services:
       model_revision: deployment-2026-10-20
       recipe: openai-document-query-v1
       url: https://api.openai.com/v1/embeddings
-      api_key: "${OPENAI_API_KEY:?required}"
+      api_key: ${OPENAI_API_KEY:?required}
       send_dimensions: false
       transport:
         request_body_bytes: 4194304

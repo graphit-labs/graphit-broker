@@ -17,20 +17,17 @@ fn private(path: &Path, bytes: &[u8]) {
 fn sample(root: &Path, source: &str) -> String {
     source
         .replace(
-            "\"${BROKER_PEPPER:?required}\"",
+            "${BROKER_PEPPER:?required}",
             "ephemeral-asset-fixture-pepper-32bytes",
         )
-        .replace(
-            "\"${BROKER_DATABASE_PASSWORD:?required}\"",
-            "ephemeral-owner",
-        )
+        .replace("${BROKER_DATABASE_PASSWORD:?required}", "ephemeral-owner")
         .replace("postgres-ca.pem", "ca.pem")
         .replace(
-            "\"${BROKER_DATABASE_PATH:?supply a private SQLite file path}\"",
+            "${BROKER_DATABASE_PATH:?supply a private SQLite file path}",
             &format!("{:?}", root.join("private/broker.db")),
         )
         .replace(
-            "\"${BROKER_SIGNING_KEY:?supply an Ed25519 PKCS8 signing-key file}\"",
+            "${BROKER_SIGNING_KEY:?supply an Ed25519 PKCS8 signing-key file}",
             "signing.pk8",
         )
 }

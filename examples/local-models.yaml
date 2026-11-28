@@ -5,7 +5,7 @@ server:
   public_url: https://broker.example.test
 database:
   backend: sqlite
-  path: "${BROKER_DATABASE_PATH:?supply a private SQLite file path}"
+  path: ${BROKER_DATABASE_PATH:?supply a private SQLite file path}
   startup_timeout: 60s
   operation_timeout: 4s
   shutdown_timeout: 3s
@@ -18,9 +18,9 @@ auth:
   audience: storage-api
   kid: configured-key
   resource: https://broker.example.test/v1
-  pkcs8_file: "${BROKER_SIGNING_KEY:?supply an Ed25519 PKCS8 signing-key file}"
+  pkcs8_file: ${BROKER_SIGNING_KEY:?supply an Ed25519 PKCS8 signing-key file}
   key_bytes: 8192
-  pepper: "${BROKER_PEPPER:?required}"
+  pepper: ${BROKER_PEPPER:?required}
   digest:
     pepper_bytes: 256
     token_bytes: 8192
@@ -53,9 +53,9 @@ services:
     metadata_bytes: 65536
     upstream:
       protocol: gguf-embeddinggemma2
-      model: "${BROKER_EMBEDDING_MODEL:?supply the exact typed manifest ID}"
-      directory: "${BROKER_EMBEDDING_BUNDLE:?supply a provisioned bundle directory}"
-      manifest_file: "${BROKER_EMBEDDING_MANIFEST:?supply the typed manifest file}"
+      model: ${BROKER_EMBEDDING_MODEL:?supply the exact typed manifest ID}
+      directory: ${BROKER_EMBEDDING_BUNDLE:?supply a provisioned bundle directory}
+      manifest_file: ${BROKER_EMBEDDING_MANIFEST:?supply the typed manifest file}
       max_artifact_bytes: 1200000000
       threads: 2
       queue_capacity: 8
@@ -88,9 +88,9 @@ services:
       max_entries: 1000
     upstream:
       protocol: gguf-bge-reranker-v2-m3
-      model: "${BROKER_RERANK_MODEL:?supply the exact typed manifest ID}"
-      directory: "${BROKER_RERANK_BUNDLE:?supply a provisioned bundle directory}"
-      manifest_file: "${BROKER_RERANK_MANIFEST:?supply the typed manifest file}"
+      model: ${BROKER_RERANK_MODEL:?supply the exact typed manifest ID}
+      directory: ${BROKER_RERANK_BUNDLE:?supply a provisioned bundle directory}
+      manifest_file: ${BROKER_RERANK_MANIFEST:?supply the typed manifest file}
       max_artifact_bytes: 1200000000
       threads: 2
       queue_capacity: 8

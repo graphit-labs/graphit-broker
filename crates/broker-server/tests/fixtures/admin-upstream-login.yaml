@@ -39,7 +39,7 @@ auth:
           scopes: [profile, email]
         - display_name: Workforce confidential
           client_id: graphit-admin-confidential
-          client_secret: "${BROKER_BROWSER_CLIENT_SECRET:?required}"
+          client_secret: ${BROKER_BROWSER_CLIENT_SECRET:?required}
           redirect_url: https://broker.example.test/oauth/oidc/callback
           scopes: [profile, email]
           require_nonce: true

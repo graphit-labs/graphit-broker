@@ -1445,34 +1445,6 @@ fn read_bounded(
     }
     Ok(bytes)
 }
-fn expand(
-    raw: &str,
-    mut lookup: impl FnMut(&str) -> Option<Zeroizing<String>>,
-) -> Result<Zeroizing<String>, ServerError> {
-    let pattern = Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:\?)([^}]*)|(:-)([^}]*))?\}")
-        .map_err(|_| ServerError::Configuration)?;
-    let mut value = Zeroizing::new(String::new());
-    let mut previous = 0;
-    for capture in pattern.captures_iter(raw) {
-        let span = capture.get(0).expect("regex match");
-        value.push_str(&raw[previous..span.start()]);
-        let replacement = lookup(&capture[1]).filter(|s| !s.is_empty());
-        match replacement {
-            Some(replacement) => value.push_str(&replacement),
-            None if capture.get(2).is_some() => return Err(ServerError::Configuration),
-            None => value.push_str(capture.get(5).map_or("", |s| s.as_str())),
-        }
-        if value.len() > CONFIG_BYTES {
-            return Err(ServerError::Configuration);
-        }
-        previous = span.end();
-    }
-    value.push_str(&raw[previous..]);
-    if value.len() > CONFIG_BYTES {
-        return Err(ServerError::Configuration);
-    }
-    Ok(value)
-}
 fn secure_origin(s: &str) -> bool {
     let Ok(u) = Url::parse(s) else {
         return false;
@@ -1495,10 +1467,20 @@ fn secure_origin(s: &str) -> bool {
 pub async fn load_config(path: &Path) -> Result<PreparedConfig, ServerError> {
     let raw = read_bounded(path, CONFIG_BYTES, ServerError::ConfigurationIo)?;
     let raw = std::str::from_utf8(&raw).map_err(|_| ServerError::Configuration)?;
-    let expanded = expand(raw, |name| std::env::var(name).ok().map(Zeroizing::new))?;
-    let config: Config =
-        serde_saphyr::from_str(&expanded).map_err(|_| ServerError::Configuration)?;
+    let config = parse(raw, std::env::vars_os())?;
     prepare(config, path.parent().unwrap_or(Path::new("."))).await
+}
+/// Parses the YAML first, then expands `${VAR}`, `${VAR:-default}` and `${VAR:?message}`
+/// inside plain scalar values, so an environment value can never add YAML structure.
+fn parse(
+    raw: &str,
+    env: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Result<Config, ServerError> {
+    let properties = env
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
+    let options = serde_saphyr::Options::default().with_properties(properties);
+    serde_saphyr::from_str_with_options(raw, options).map_err(|_| ServerError::Configuration)
 }
 async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerError> {
     // Resolve infrastructure once, independently of the YAML and model bundle paths.
@@ -1947,22 +1929,31 @@ mod tests {
     }
 
     #[test]
-    fn expressions_and_secret_errors() {
-        let lookup = |name: &str| (name == "VALUE").then(|| Zeroizing::new("assigned".into()));
-        assert_eq!(
-            &*expand("${VALUE}/${ABSENT}/${ABSENT:-literal}", lookup).unwrap(),
-            "assigned//literal"
-        );
-        assert_eq!(
-            expand("${ABSENT:?secret message}", lookup).err(),
-            Some(ServerError::Configuration)
-        );
-        assert!(
-            !ServerError::Configuration
-                .to_string()
-                .contains("secret message")
-        );
-        assert!(expand(&"x".repeat(CONFIG_BYTES + 1), |_| None).is_err());
+    fn environment_expands_inside_parsed_values_only() {
+        let yaml = include_str!("../tests/fixtures/broker-server.yaml");
+        let env = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+        let injected = "pepper-value-with-32-plus-bytes!!\nunknown_key: injected";
+        let config = parse(
+            yaml,
+            env(&[
+                ("BROKER_DATABASE_PASSWORD", "owner"),
+                ("BROKER_PEPPER", injected),
+            ]),
+        )
+        .unwrap();
+        // The newline and `key:` stay part of one plain string instead of adding YAML structure.
+        assert_eq!(&*config.auth.pepper.0, injected);
+        assert!(matches!(
+            parse(yaml, env(&[("BROKER_PEPPER", "x".repeat(40).as_str())])),
+            Err(ServerError::Configuration)
+        ));
+        assert!(!ServerError::Configuration.to_string().contains("required"));
     }
     #[test]
     fn strict_yaml_and_active_defaults() {

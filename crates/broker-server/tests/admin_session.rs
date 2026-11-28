@@ -32,10 +32,7 @@ fn yaml(address: SocketAddr, pg: u16, issuer: &str) -> String {
         .replace("  port: 5432", &format!("  port: {pg}"))
         .replace("  database: graphit", "  database: postgres")
         .replace("  username: graphit_owner", "  username: exchange_owner")
-        .replace(
-            "\"${BROKER_DATABASE_PASSWORD:?required}\"",
-            "ephemeral-owner",
-        )
+        .replace("${BROKER_DATABASE_PASSWORD:?required}", "ephemeral-owner")
         .replace("postgres-ca.pem", "ca.pem")
         .replace(
             "  issuer: https://broker.example.test",
@@ -46,7 +43,7 @@ fn yaml(address: SocketAddr, pg: u16, issuer: &str) -> String {
             &format!("  audience: {AUDIENCE}"),
         )
         .replace("  resource: https://broker.example.test/v1\n", "")
-        .replace("\"${BROKER_PEPPER:?required}\"", PEPPER);
+        .replace("${BROKER_PEPPER:?required}", PEPPER);
     format!(
         "{base}{}{}",
         include_str!("fixtures/oidc.yaml")

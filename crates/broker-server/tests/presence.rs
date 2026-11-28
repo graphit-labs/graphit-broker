@@ -43,10 +43,7 @@ fn base(address: SocketAddr, port: u16) -> String {
         .replace("  port: 5432", &format!("  port: {port}"))
         .replace("  database: graphit", "  database: postgres")
         .replace("  username: graphit_owner", "  username: exchange_owner")
-        .replace(
-            "\"${BROKER_DATABASE_PASSWORD:?required}\"",
-            "ephemeral-owner",
-        )
+        .replace("${BROKER_DATABASE_PASSWORD:?required}", "ephemeral-owner")
         .replace("postgres-ca.pem", "ca.pem")
         .replace(
             "  issuer: https://broker.example.test",
@@ -60,7 +57,7 @@ fn base(address: SocketAddr, port: u16) -> String {
             "  resource: https://broker.example.test/v1",
             &format!("  resource: {RESOURCE}"),
         )
-        .replace("\"${BROKER_PEPPER:?required}\"", PEPPER);
+        .replace("${BROKER_PEPPER:?required}", PEPPER);
     format!(
         "{config}{}{}{}",
         include_str!("fixtures/oidc.yaml").replace(

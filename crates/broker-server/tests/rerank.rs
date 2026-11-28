@@ -80,13 +80,10 @@ fn config(
             "  username: graphit_owner",
             "  username: rerank_server_owner",
         )
-        .replace(
-            "\"${BROKER_DATABASE_PASSWORD:?required}\"",
-            "ephemeral-owner",
-        )
+        .replace("${BROKER_DATABASE_PASSWORD:?required}", "ephemeral-owner")
         .replace("postgres-ca.pem", "ca.pem")
         .replace(
-            "\"${BROKER_PEPPER:?required}\"",
+            "${BROKER_PEPPER:?required}",
             "ephemeral-rerank-fixture-pepper-32bytes",
         );
     let mut value: Value = serde_saphyr::from_str(&text).unwrap();

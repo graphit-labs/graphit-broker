@@ -73,17 +73,14 @@ fn yaml(address: SocketAddr, pg: u16, op: &upstream::UpstreamFixture) -> String 
             "  username: graphit_owner",
             "  username: admin_cookie_owner",
         )
-        .replace(
-            "\"${BROKER_DATABASE_PASSWORD:?required}\"",
-            "ephemeral-owner",
-        )
+        .replace("${BROKER_DATABASE_PASSWORD:?required}", "ephemeral-owner")
         .replace("postgres-ca.pem", "ca.pem")
         .replace(
             "  issuer: https://broker.example.test",
             &format!("  issuer: http://{address}"),
         )
         .replace("  resource: https://broker.example.test/v1\n", "")
-        .replace("\"${BROKER_PEPPER:?required}\"", cookie::PEPPER);
+        .replace("${BROKER_PEPPER:?required}", cookie::PEPPER);
     let federation = include_str!("fixtures/admin-upstream-session.yaml")
         .strip_prefix("auth:\n")
         .unwrap()
