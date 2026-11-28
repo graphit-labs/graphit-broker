@@ -1565,8 +1565,71 @@ fn parse(
     let properties = env
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect();
+    if let Some(key) = quoted_reference(raw) {
+        eprintln!(
+            "configuration key `{key}` quotes a ${{...}} reference, which is never expanded; remove the quotes"
+        );
+        return Err(ServerError::Configuration);
+    }
     let options = serde_saphyr::Options::default().with_properties(properties);
     serde_saphyr::from_str_with_options(raw, options).map_err(|_| ServerError::Configuration)
+}
+/// The key path of the first quoted value containing `${`. Only plain scalars expand, so a
+/// quoted reference would silently stay literal.
+fn quoted_reference(raw: &str) -> Option<String> {
+    use serde_saphyr::granit_parser::{Event, Parser, ScalarStyle};
+    enum Frame {
+        Map { key: Option<String> },
+        Seq { index: usize },
+    }
+    fn path(stack: &[Frame]) -> String {
+        let mut out = String::new();
+        for frame in stack {
+            match frame {
+                Frame::Map { key: Some(key) } => {
+                    if !out.is_empty() {
+                        out.push('.');
+                    }
+                    out.push_str(key);
+                }
+                Frame::Map { key: None } => {}
+                Frame::Seq { index } => out.push_str(&format!("[{index}]")),
+            }
+        }
+        out
+    }
+    // After a complete value, a mapping waits for its next key and a sequence moves on.
+    fn advance(stack: &mut [Frame]) {
+        match stack.last_mut() {
+            Some(Frame::Map { key }) => *key = None,
+            Some(Frame::Seq { index }) => *index += 1,
+            None => {}
+        }
+    }
+    let mut stack = Vec::new();
+    for event in Parser::new_from_str(raw) {
+        let (event, _) = event.ok()?;
+        match event {
+            Event::MappingStart(..) => stack.push(Frame::Map { key: None }),
+            Event::SequenceStart(..) => stack.push(Frame::Seq { index: 0 }),
+            Event::MappingEnd | Event::SequenceEnd => {
+                stack.pop();
+                advance(&mut stack);
+            }
+            Event::Scalar(value, style, ..) => match stack.last_mut() {
+                Some(Frame::Map { key: key @ None }) => *key = Some(value.into_owned()),
+                _ => {
+                    if style != ScalarStyle::Plain && value.contains("${") {
+                        return Some(path(&stack));
+                    }
+                    advance(&mut stack);
+                }
+            },
+            Event::Alias(_) => advance(&mut stack),
+            _ => {}
+        }
+    }
+    None
 }
 async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerError> {
     // Resolve infrastructure once, independently of the YAML and model bundle paths.
@@ -2043,6 +2106,27 @@ mod tests {
             Err(ServerError::Configuration)
         ));
         assert!(!ServerError::Configuration.to_string().contains("required"));
+    }
+    #[test]
+    fn quoted_environment_reference_is_a_startup_error() {
+        let yaml = include_str!("../tests/fixtures/broker-server.yaml");
+        let quoted = yaml.replace(
+            "pepper: ${BROKER_PEPPER:?required}",
+            "pepper: \"${BROKER_PEPPER:?required}\"",
+        );
+        assert_ne!(quoted, yaml);
+        assert_eq!(quoted_reference(&quoted).as_deref(), Some("auth.pepper"));
+        let env = [("BROKER_PEPPER".into(), "x".repeat(40).into())];
+        assert!(matches!(
+            parse(&quoted, env.into_iter()),
+            Err(ServerError::Configuration)
+        ));
+        assert_eq!(quoted_reference(yaml), None);
+        assert_eq!(
+            quoted_reference("a:\n  - plain\n  - b: 'x${Y}'\n"),
+            Some("a[1].b".into())
+        );
+        assert_eq!(quoted_reference("a: '$HOME'\nb: ${X}\n"), None);
     }
     #[test]
     fn strict_yaml_and_active_defaults() {

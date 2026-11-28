@@ -10,7 +10,8 @@ a read-only copy with secrets replaced by `[configured-secret]`.
   `~/.graphit/broker/config.yaml`. `GRAPHIT_GLOBAL_DIR` replaces `~/.graphit`.
 - **Environment variables.** `${NAME}`, `${NAME:-fallback}` and `${NAME:?message}` are
   expanded inside unquoted values after the YAML is parsed, so a variable can never add keys.
-  Quoted values stay literal. An unset variable without a fallback is an error; the
+  A quoted value containing `${` is a startup error naming the key; remove the quotes to
+  expand it. An unset variable without a fallback is an error; the
   `?message` text is never printed, so it is safe to describe a secret there.
 - **Paths.** Key, CA, database and model paths are relative to the directory that holds the
   config file. Absolute paths and `~/` are also accepted.
