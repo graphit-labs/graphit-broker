@@ -1,12 +1,6 @@
 //! PostgreSQL TLS and genuine native LOCAL login/MFA/OAuth/service consumers.
-#[path = "support/browser_upstream.rs"]
-#[allow(
-    dead_code,
-    reason = "shared genuine HTTPS issuer supports other protocol cases"
-)]
-mod browser;
-#[path = "../../broker-server/tests/support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::browser;
+use broker_test_support::commit;
 #[path = "support/admin_cookie.rs"]
 #[allow(
     dead_code,

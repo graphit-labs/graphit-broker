@@ -1,10 +1,5 @@
 //! Actual native Broker, owned PostgreSQL TLS and genuine administrative factors.
-#[path = "../../broker-control/tests/support/browser_upstream.rs"]
-#[allow(
-    dead_code,
-    reason = "shared genuine HTTPS issuer also supports protocol fault contracts"
-)]
-mod browser;
+use broker_test_support::browser;
 #[path = "../../broker-control/tests/support/admin_cookie.rs"]
 #[allow(
     dead_code,

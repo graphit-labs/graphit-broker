@@ -1,7 +1,6 @@
 use broker_test_support::native;
 const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
-#[path = "support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::commit;
 #[path = "../../broker-control/tests/support/admin_cookie.rs"]
 #[allow(
     dead_code,

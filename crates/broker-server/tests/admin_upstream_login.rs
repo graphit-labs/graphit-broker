@@ -5,8 +5,7 @@ const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
     dead_code,
     reason = "shared HTTPS producer also serves H1 fault contracts"
 )]
-#[path = "../../broker-control/tests/support/browser_upstream.rs"]
-mod browser;
+use broker_test_support::browser;
 #[allow(
     dead_code,
     reason = "shared SQL configuration also serves producer tests"

@@ -2,10 +2,8 @@
     dead_code,
     reason = "shared HTTPS issuer supports other protocol contracts"
 )]
-#[path = "support/browser_upstream.rs"]
-mod browser;
-#[path = "../../broker-server/tests/support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::browser;
+use broker_test_support::commit;
 #[path = "support/oidc_federated.rs"]
 mod federated;
 #[allow(

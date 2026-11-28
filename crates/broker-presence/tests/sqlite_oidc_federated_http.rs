@@ -1,5 +1,3 @@
-#[path = "../../broker-control/tests/support/browser_upstream.rs"]
-pub mod browser;
 use axum::{
     Router,
     http::{StatusCode, header},
@@ -13,6 +11,7 @@ use broker_presence::{
     OidcUserInfoHttpConfig, SqliteOidcUpstreamLoginHttpConfig, sqlite_oidc_browser_router,
     sqlite_oidc_token_router, sqlite_oidc_upstream_login_router, sqlite_oidc_userinfo_router,
 };
+pub use broker_test_support::browser;
 pub use broker_test_support::sqlite_oidc as fixture;
 use browser::{BrowserIssuer, ClientAuth, ClientRegistration};
 use fixture::*;

@@ -2,8 +2,7 @@
     dead_code,
     reason = "shared real HTTPS issuer serves multiple contracts"
 )]
-#[path = "support/browser_upstream.rs"]
-mod browser;
+use broker_test_support::browser;
 #[allow(dead_code, reason = "shared genuine H1 composition also serves HTTP")]
 #[path = "support/oidc_federated.rs"]
 mod federated;

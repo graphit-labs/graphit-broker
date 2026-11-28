@@ -1,5 +1,4 @@
-#[path = "../../broker-server/tests/support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::commit;
 #[allow(
     dead_code,
     reason = "reuse genuine LOCAL/SQL startup, not a fabricated login"

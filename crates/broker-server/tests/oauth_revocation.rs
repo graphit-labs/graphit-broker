@@ -1,5 +1,4 @@
-#[path = "support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::commit;
 #[path = "support/oidc_http.rs"]
 #[allow(
     dead_code,

@@ -1,10 +1,5 @@
 //! Actual Broker binary, PostgreSQL TLS and genuine native/federated factors.
-#[path = "../../broker-control/tests/support/browser_upstream.rs"]
-#[allow(
-    dead_code,
-    reason = "shared HTTPS issuer also exercises H1 protocol faults"
-)]
-mod browser;
+use broker_test_support::browser;
 #[path = "../../broker-control/tests/support/admin_cookie.rs"]
 #[allow(dead_code, reason = "shared genuine LOCAL fixture includes MFA cases")]
 mod cookie;

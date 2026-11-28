@@ -2,8 +2,7 @@
     dead_code,
     reason = "shared real HTTPS issuer supports other protocol contracts"
 )]
-#[path = "../../broker-control/tests/support/browser_upstream.rs"]
-mod browser;
+use broker_test_support::browser;
 #[allow(
     dead_code,
     reason = "shared H1 helper also registers clients through Control; HTTP uses the real endpoint"

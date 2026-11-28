@@ -1,6 +1,5 @@
 //! Grant CRUD against owned PostgreSQL TLS and a genuine LOCAL administrative cookie.
-#[path = "../../broker-server/tests/support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::commit;
 #[path = "support/admin_cookie.rs"]
 #[allow(
     dead_code,

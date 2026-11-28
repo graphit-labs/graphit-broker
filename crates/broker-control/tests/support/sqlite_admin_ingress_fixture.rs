@@ -1,5 +1,4 @@
-#[path = "browser_upstream.rs"]
-pub mod browser;
+pub use broker_test_support::browser;
 pub use broker_test_support::sqlite_oidc as fixture;
 #[path = "../../../broker-server/tests/support/upstream.rs"]
 pub mod upstream;

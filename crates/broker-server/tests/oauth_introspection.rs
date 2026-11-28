@@ -2,8 +2,7 @@
     dead_code,
     reason = "shared genuine HTTPS issuer supports independent contracts"
 )]
-#[path = "../../broker-control/tests/support/browser_upstream.rs"]
-mod browser;
+use broker_test_support::browser;
 #[allow(
     dead_code,
     reason = "shared H1 producer supports independent contracts"

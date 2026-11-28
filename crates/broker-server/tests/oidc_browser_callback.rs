@@ -3,10 +3,8 @@
     dead_code,
     reason = "shared HTTPS issuer also serves H1 fault contracts"
 )]
-#[path = "../../broker-control/tests/support/browser_upstream.rs"]
-mod browser;
-#[path = "support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::browser;
+use broker_test_support::commit;
 #[allow(dead_code, reason = "shared federated producer serves grant contracts")]
 #[path = "../../broker-control/tests/support/oidc_federated.rs"]
 mod federated;

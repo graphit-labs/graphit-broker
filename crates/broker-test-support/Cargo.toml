@@ -24,6 +24,10 @@ hyper = { version = "=1.12.0", default-features = false, features = ["client", "
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio", "service"] }
 jsonwebtoken = { version = "=11.1.0", default-features = false, features = ["aws_lc_rs"] }
 rcgen = "=0.14.10"
+oauth2 = { version = "=5.0.0", default-features = false }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+url = "=2.5.8"
+openidconnect = { version = "=4.1.0", default-features = false }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
 serde_json = "=1.0.151"

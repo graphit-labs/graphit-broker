@@ -3,8 +3,7 @@
     dead_code,
     reason = "shared real HTTPS browser issuer also serves H1 protocol fault contracts"
 )]
-#[path = "../../broker-control/tests/support/browser_upstream.rs"]
-mod browser;
+use broker_test_support::browser;
 #[path = "support/admin_read_commit.rs"]
 mod commit;
 #[allow(

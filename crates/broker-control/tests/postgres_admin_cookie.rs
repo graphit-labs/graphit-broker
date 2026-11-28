@@ -1,5 +1,4 @@
-#[path = "../../broker-server/tests/support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::commit;
 #[allow(dead_code, reason = "shared native cookie fixture also serves HTTP")]
 #[path = "support/admin_cookie.rs"]
 mod cookie;

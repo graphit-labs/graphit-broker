@@ -1,12 +1,6 @@
 //! Native public browser journeys over HTTP, TLS PostgreSQL and genuine producers.
-#[path = "../../broker-control/tests/support/browser_upstream.rs"]
-#[allow(
-    dead_code,
-    reason = "HTTPS fixture also covers upstream fault contracts"
-)]
-mod browser;
-#[path = "support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::browser;
+use broker_test_support::commit;
 #[path = "../../broker-control/tests/support/oidc_federated.rs"]
 #[allow(
     dead_code,

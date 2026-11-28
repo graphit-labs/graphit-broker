@@ -1,6 +1,5 @@
 //! Real owned PostgreSQL + genuine LOCAL login/cookie, never a seeded cookie proof.
-#[path = "../../broker-server/tests/support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::commit;
 #[path = "support/admin_cookie.rs"]
 #[allow(
     dead_code,

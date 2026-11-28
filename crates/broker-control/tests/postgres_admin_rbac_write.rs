@@ -1,6 +1,5 @@
 //! Real PostgreSQL, current authorization and genuine LOCAL administrative cookies.
-#[path = "../../broker-server/tests/support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::commit;
 #[path = "support/admin_cookie.rs"]
 #[allow(
     dead_code,

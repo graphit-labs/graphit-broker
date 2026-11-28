@@ -1,11 +1,5 @@
-#[path = "support/browser_upstream.rs"]
-#[allow(
-    dead_code,
-    reason = "shared real issuer exercises additional key and protocol faults in H1/F1 contracts"
-)]
-mod browser;
-#[path = "../../broker-server/tests/support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::browser;
+use broker_test_support::commit;
 #[path = "support/browser_sql.rs"]
 mod sql;
 use broker_control::{

@@ -1,7 +1,6 @@
 use broker_test_support::native;
 const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
-#[path = "support/upstream_commit.rs"]
-mod commit;
+use broker_test_support::commit;
 #[allow(
     dead_code,
     reason = "shared genuine cookie fixture also serves SQL contracts"

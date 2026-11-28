@@ -5,9 +5,8 @@ mod oidc;
 use broker_test_support::postgres as support;
 #[path = "support/upstream.rs"]
 mod upstream;
-#[path = "support/upstream_commit.rs"]
-mod upstream_commit;
 use broker_control::{BrokerAccessIssuer, BrokerAccessVerifier};
+use broker_test_support::commit as upstream_commit;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use oidc::{AUDIENCE, ISSUER, OidcFixture, PEPPER, RESOURCE, VERIFIER};
 use rcgen::KeyPair;

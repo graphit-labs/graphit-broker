@@ -606,8 +606,7 @@ async fn broker_oidc_refresh_http_contract() {
     f.close().await;
 }
 
-#[path = "support/upstream_commit.rs"]
-mod registration_commit;
+use broker_test_support::commit as registration_commit;
 
 async fn registration_count(c: &mut sqlx_postgres::PgConnection) -> i64 {
     sqlx_core::query_scalar::query_scalar("SELECT count(*) FROM public.oauth_dynamic_clients")
