@@ -26,7 +26,8 @@ broker-server ── config, CLI, runtime composition
 | `broker-security` | Argon2id password hashing with the pepper, TOTP secret encryption, keyed digests for tokens and codes |
 | `broker-store` | The SQL schema as data, for all three dialects, and the schema version check |
 | `broker-now-wire` | Strict codec for realtime snapshots |
-| `xtask` | Developer runner: `build`, `package`, `hook`, `qualify` |
+| `broker-test-support` | Dev-only fixtures shared by the test suites: PostgreSQL, MinIO and STS stand-ins, the in-process server and native binary helpers |
+| `xtask` | Developer runner: `build`, `package`, `hook`, `qualify` (contracts via cargo-nextest) |
 
 ## Request flow
 

@@ -214,14 +214,22 @@ fn aws_hub_storage_sts_s3_contract() {
     );
     assert!(stderr.contains("Error: check failed: cargo"), "{stderr}");
 
+    // Qualification runs only the ignored contracts the nextest profile selects.
+    fs::create_dir(root.join(".config")).unwrap();
+    fs::write(
+        root.join(".config/nextest.toml"),
+        "[profile.qualify]\ntest-threads = 1\ndefault-filter = \"binary(aws_hub_storage)\"\n",
+    )
+    .unwrap();
     let output = failed(runner(root).arg("qualify"));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stdout.contains("aws_hub_storage_sts_s3_contract ... FAILED"),
-        "{stdout}"
+        stderr
+            .lines()
+            .any(|line| line.contains("FAIL") && line.contains("aws_hub_storage_sts_s3_contract")),
+        "{stderr}"
     );
-    assert!(!stdout.contains("ordinary_contract ... FAILED"), "{stdout}");
+    assert!(!stderr.contains("ordinary_contract"), "{stderr}");
     assert!(stderr.contains("Error: check failed: cargo"), "{stderr}");
     assert_eq!(stderr.matches("Checking: ").count(), 1, "{stderr}");
 }

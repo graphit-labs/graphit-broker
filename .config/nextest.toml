@@ -1,0 +1,66 @@
+# `xtask qualify` runs `cargo nextest run --profile qualify --run-ignored only`.
+# The filter below is the qualification table: every ignored contract that needs a real
+# PostgreSQL, MySQL, MinIO, OIDC peer or installer, one test at a time because each one
+# owns containers, ports and child processes.
+[profile.qualify]
+test-threads = 1
+fail-fast = true
+slow-timeout = { period = "120s" }
+default-filter = """
+  (package(broker-storage) & binary(aws_hub_storage) & test(=aws_hub_storage_sts_s3_contract))
+| (package(broker-presence) & (
+      test(=project_corpus_storage_credentials_http_contract)
+    | test(=user_memory_storage_credentials_http_contract)
+    | test(=global_hub_storage_credentials_http_contract)
+    | test(=project_hub_metadata_events_storage_contract)))
+| (package(broker-control) & (
+      binary(postgres) | binary(local_admin_bootstrap) | binary(postgres_identity)
+    | binary(postgres_roles) | binary(storage_admission)
+    | binary(project_corpus_storage_admission) | binary(user_memory_storage_admission)
+    | binary(global_hub_storage_admission) | binary(postgres_oidc_token_exchange)
+    | binary(postgres_oidc_refresh) | binary(postgres_admin_broker_session)
+    | binary(postgres_admin_local_bearer_session) | binary(embedding_cache)
+    | binary(postgres_sessions) | binary(postgres_oidc_federated)
+    | binary(postgres_oidc_revocation) | binary(postgres_device)
+    | binary(postgres_oidc_authorization) | binary(postgres_admin_read)
+    | binary(rerank_admission) | binary(mysql_control)
+    | (binary(postgres_admin_cookie) & test(=postgres_admin_cookie_contract))
+    | (binary(postgres_admin_federated_cookie) & (
+          test(=postgres_admin_federated_cookie_contract)
+        | test(=postgres_admin_federated_cookie_uncertainty_contract)))
+    | (binary(postgres_upstream_login) & (
+          test(=postgres_upstream_login_contract) | test(=postgres_upstream_login_uncertainty_contract)))
+    | (binary(local_password_admission) & (
+          test(=postgres_local_password_admission_contract)
+        | test(=postgres_admission_commit_uncertainty_contract)))
+    | (binary(postgres_local_auth) & test(=postgres_local_invalidation_preserves_federated_grants))
+    | (kind(lib) & (
+          test(/_https_local_password_admission_contract$/)
+        | test(=local_password_admission::tests::postgres_admission_capacity_preserves_active_entries)))))
+| (package(broker-server) & (
+      binary(local_admin_bootstrap) | binary(oidc_federated) | binary(oidc_browser_callback)
+    | binary(oauth_revocation) | binary(oauth_userinfo) | binary(oauth_introspection)
+    | binary(oauth_end_session) | binary(admin_read) | binary(local_login_runtime)
+    | binary(oidc_browser_authorization) | binary(oidc_discovery)
+    | (binary(oauth_token) & (
+          test(=broker_oidc_authorization_code_http_contract) | test(=broker_oidc_refresh_http_contract)
+        | test(=broker_oidc_registration_http_contract) | test(=broker_oidc_registration_uncertainty_contract)))
+    | (binary(admin_session) & (
+          test(=broker_admin_session_http_contract) | test(=broker_admin_local_bearer_http_contract)
+        | test(=broker_admin_upstream_bearer_http_contract)))
+    | (binary(admin_cookie) & test(=broker_admin_cookie_http_contract))
+    | (binary(project_access) & test(=broker_project_access_http_contract))
+    | (binary(presence) & test(=broker_presence_server_http_ws_contract))
+    | (binary(startup) & test(=broker_storage_server_startup_contract))
+    | (binary(admin_local_login) & (
+          test(=broker_admin_local_login_http_contract) | test(=broker_admin_local_login_failure_contract)
+        | test(=broker_admin_local_login_uncertainty_contract)
+        | test(=broker_admin_local_login_configuration_contract)))
+    | (binary(admin_upstream_login) & test(/^broker_admin_upstream_login_(http|uncertainty|configuration)_contract$/))
+    | (binary(embeddings) & test(=compiled_server_embeddings_authorizes_batches_persists_and_reopens))
+    | (binary(rerank) & test(=compiled_rerank_postgres_discovery_private_cache_sdk_and_shutdown))
+    | (binary(server_assets) & test(=unix_installer_checks_real_archive_and_preserves_previous_binary))))
+| (package(broker-store) & binary(sql_servers))
+| (package(xtask) & binary(native_package))
+| binary(/^sqlite_/)
+"""

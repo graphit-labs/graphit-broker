@@ -65,10 +65,15 @@ server.
 Tests marked `#[ignore]` need external services: PostgreSQL with TLS in Docker, S3 test tools
 (`GOBIN=DIR sh scripts/prepare-s3-test-tools.sh`, needs Go), Docker for the container test,
 and GGUF model bundles (`GRAPHIT_TEST_GEMMA_BUNDLE`, `GRAPHIT_TEST_RERANK_BUNDLE`) for the
-local model tests. `make qualify` (`xtask qualify`) runs them, plus `cargo audit`, actionlint
-and installer checks. `make docker-check` runs only the container test.
+local model tests. `make qualify` (`xtask qualify`) runs them through
+[cargo-nextest](https://nexte.st) (`cargo install --locked cargo-nextest`), one at a time,
+with the `qualify` profile in `.config/nextest.toml` choosing which ones; it then builds the
+Hub storage fixture, runs `cargo audit`, builds the binary and runs the container test.
+`make docker-check` runs only the container test.
 
-Test configuration fixtures live in `crates/broker-server/tests/fixtures/`.
+Shared fixtures (PostgreSQL and MinIO processes, the in-process server, native binary
+helpers) live in the dev-only `crates/broker-test-support` crate. Test configuration fixtures
+live in `crates/broker-server/tests/fixtures/`.
 
 ## Git hooks
 

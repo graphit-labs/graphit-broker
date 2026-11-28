@@ -169,13 +169,14 @@ jobs:
           key: broker-qualification-tests-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-context.outputs.host }}-${{ steps.build-context.outputs.abi }}-${{ hashFiles('graphit-broker/Cargo.lock', 'graphit-broker/Cargo.toml', 'graphit-broker/crates/*/Cargo.toml', 'graphit-broker/xtask/Cargo.toml', 'graphit-broker/.cargo/config.toml', 'graphit-broker/.github/workflows/qualification.yml') }}-${{ github.sha }}
           # Cargo checks changed source inputs within this ABI/configuration boundary.
           restore-keys: broker-qualification-tests-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-context.outputs.host }}-${{ steps.build-context.outputs.abi }}-${{ hashFiles('graphit-broker/Cargo.lock', 'graphit-broker/Cargo.toml', 'graphit-broker/crates/*/Cargo.toml', 'graphit-broker/xtask/Cargo.toml', 'graphit-broker/.cargo/config.toml', 'graphit-broker/.github/workflows/qualification.yml') }}-
-      - name: Install workflow and dependency auditors
+      - name: Install workflow and dependency auditors and the contract runner
         run: |
           mkdir -p .build/tools
           curl --fail --location --silent --show-error https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o .build/tools/actionlint.tar.gz
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  .build/tools/actionlint.tar.gz" | sha256sum --check
           tar -xzf .build/tools/actionlint.tar.gz -C .build/tools actionlint
           cargo install --locked cargo-audit --version 0.22.2
+          cargo install --locked cargo-nextest --version 0.9.151
       - name: Validate workflows and installers
         run: |
           .build/tools/actionlint
