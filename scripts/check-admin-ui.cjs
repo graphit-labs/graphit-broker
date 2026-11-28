@@ -21,6 +21,38 @@ console.log("Administration UI JavaScript syntax is valid.");
 // editor state against the actual shipped controller, without browser downloads.
 require("./test-admin-instructions.cjs");
 
+// A minimal DOM: elements keep attributes and children; strings stay text nodes.
+class Element {
+  constructor(tag) { this.tag = tag; this.attributes = {}; this.children = []; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  all() { return this.children.flatMap((c) => typeof c === "string" ? [] : [c, ...c.all()]); }
+  text() { return this.children.map((c) => typeof c === "string" ? c : c.text()).join(""); }
+}
+function domContext(globals) {
+  const context = vm.createContext({ document: { createElement: (tag) => new Element(tag) }, ...globals });
+  const start = scripts[0].indexOf("      function h(");
+  const end = scripts[0].indexOf("      const split =", start);
+  assert.ok(start >= 0 && end > start, "use the actual element builder");
+  vm.runInContext(scripts[0].slice(start, end) + "\nthis.builders = { h, tags, emptyRow };", context);
+  return context;
+}
+
+test("Rendered data stays text and attribute values instead of markup", () => {
+  const { h, tags: tagList, emptyRow } = domContext({}).builders;
+  const hostile = '<img src=x onerror=alert(1)>"';
+  const row = emptyRow(2, hostile);
+  assert.equal(row.text(), hostile);
+  assert.deepEqual(row.all().map((node) => node.tag), ["td"]);
+  const tags = tagList([hostile, ""]);
+  assert.equal(tags.length, 2);
+  assert.equal(tags[0].text(), hostile);
+  const button = h("button", { "data-x": hostile, disabled: true, hidden: false }, null, false, [hostile]);
+  assert.deepEqual(button.attributes, { "data-x": hostile, disabled: "" });
+  assert.equal(button.text(), hostile);
+});
+
 test("Project access finds specific and all-project rules by ID, and matches permission codes", () => {
   const project = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
   const otherProject = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
@@ -31,9 +63,8 @@ test("Project access finds specific and all-project rules by ID, and matches per
     { name: "All by empty scope", access: "authenticated", projects: [], capabilities: ["hub"] },
     { name: "All by omitted scope", access: "authenticated", capabilities: ["hub"] },
   ];
-  const elements = { "grant-search": {}, "grant-count": {}, rules: {} };
-  const context = vm.createContext({ $: (id) => elements[id], policy: { rules },
-    escapeHTML: (value) => value, canAction: () => false });
+  const elements = { "grant-search": {}, "grant-count": {}, rules: new Element("tbody") };
+  const context = domContext({ $: (id) => elements[id], policy: { rules }, canAction: () => false });
   const start = scripts[0].indexOf("const grantPresets =");
   const end = scripts[0].indexOf("function syncGrantFields()", start);
   assert.ok(start >= 0 && end > start, "test the actual grant renderer");
@@ -42,7 +73,8 @@ test("Project access finds specific and all-project rules by ID, and matches per
   const search = (query) => {
     elements["grant-search"].value = query;
     context.renderRules();
-    const indexes = [...elements.rules.innerHTML.matchAll(/data-inspect-grant="(\d+)"/g)].map((match) => Number(match[1]));
+    const indexes = elements.rules.all().filter((node) => node.attributes["data-inspect-grant"] !== undefined)
+      .map((node) => Number(node.attributes["data-inspect-grant"]));
     assert.equal(elements["grant-count"].textContent, indexes.length + " of " + rules.length + " rules");
     return indexes;
   };

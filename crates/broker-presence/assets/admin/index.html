@@ -2453,22 +2453,18 @@
         });
       }
 
-      const escapeHTML = (s) =>
-        String(s ?? "").replace(
-          /[&<>"']/g,
-          (c) =>
-            ({
-              "&": "&amp;",
-              "<": "&lt;",
-              ">": "&gt;",
-              '"': "&quot;",
-              "'": "&#39;",
-            })[c],
-        );
-      const tags = (xs) =>
-        (xs || [])
-          .map((x) => `<span class="tag">${escapeHTML(x)}</span>`)
-          .join("");
+      // Builds an element. Strings become text nodes, so data is never parsed as HTML.
+      function h(tag, attrs, ...children) {
+        const node = document.createElement(tag);
+        for (const [name, value] of Object.entries(attrs || {}))
+          if (value !== false && value != null)
+            node.setAttribute(name, value === true ? "" : String(value));
+        node.append(...children.flat(Infinity).filter((c) => c != null && c !== false && c !== ""));
+        return node;
+      }
+      const tags = (xs) => (xs || []).map((x) => h("span", { class: "tag" }, x));
+      const emptyRow = (colspan, text, className = "empty-state") =>
+        h("tr", { role: "row" }, h("td", { role: "cell", colspan, class: className }, text));
       const split = (id) =>
         $(id)
           .value.split(",")
@@ -3337,12 +3333,11 @@
         const headings = [
           ...$("config-yaml").value.matchAll(/^([a-zA-Z_][\w-]*):/gm),
         ];
-        $("config-sections").innerHTML = headings
-          .map(
-            (x) =>
-              `<button data-config-offset="${x.index}">${escapeHTML(x[1])}</button>`,
-          )
-          .join("") || '<p class="muted">No configuration sections available.</p>';
+        $("config-sections").replaceChildren(
+          ...(headings.length
+            ? headings.map((x) => h("button", { "data-config-offset": x.index }, x[1]))
+            : [h("p", { class: "muted" }, "No configuration sections available.")]),
+        );
         findConfig();
       }
       $("reload-config").onclick = () =>
@@ -3440,14 +3435,20 @@
             ...(r.capabilities || []), ...(r.s3_operations || [])].join(" ").toLowerCase().includes(q);
         });
         $("grant-count").textContent = `${rows.length} of ${rules.length} rules`;
-        $("rules").innerHTML = rows.map(({ r, i }) =>
-          `<tr role="row"><td role="cell"><strong>${escapeHTML(grantAudienceText(r))}</strong>${r.name === `${grantAudienceNames[r.access]} · ${grantCapabilityText(r)}` ? "" : `<br><small>${escapeHTML(r.name)}</small>`}</td>` +
-          `<td role="cell" data-label="Projects">${escapeHTML(grantProjectText(r))}</td><td role="cell" data-label="Can do">${escapeHTML(grantCapabilityText(r))}</td>` +
-          `<td role="cell" class="actions"><button data-inspect-grant="${i}">Details</button>` +
-          (canAction("grants.write") ? `<button data-edit-grant="${i}">Change</button><button class="danger" data-remove-grant="${i}">Remove access</button>` : "") +
-          `</td></tr>`
-        ).join("") || `<tr role="row"><td role="cell" colspan="4" class="empty-state">${q
-          ? "No access rules match your search." : "No access rules yet. Give access to let people use projects."}</td></tr>`;
+        $("rules").replaceChildren(...(rows.length ? rows.map(({ r, i }) =>
+          h("tr", { role: "row" },
+            h("td", { role: "cell" }, h("strong", null, grantAudienceText(r)),
+              r.name !== `${grantAudienceNames[r.access]} · ${grantCapabilityText(r)}` &&
+                [h("br"), h("small", null, r.name)]),
+            h("td", { role: "cell", "data-label": "Projects" }, grantProjectText(r)),
+            h("td", { role: "cell", "data-label": "Can do" }, grantCapabilityText(r)),
+            h("td", { role: "cell", class: "actions" },
+              h("button", { "data-inspect-grant": i }, "Details"),
+              canAction("grants.write") && [
+                h("button", { "data-edit-grant": i }, "Change"),
+                h("button", { class: "danger", "data-remove-grant": i }, "Remove access"),
+              ]))) : [emptyRow(4, q
+          ? "No access rules match your search." : "No access rules yet. Give access to let people use projects.")]));
       }
       function syncGrantFields() {
         const audience = currentGrantAudience();
@@ -3549,11 +3550,11 @@
         const principal = grantPrincipalLabels[access] ? $("rule-principal").value.trim() : "";
         const preset = selectedGrantValue("grant-preset");
         const projects = selectedGrantValue("grant-scope") === "selected" ? grantValues("rule-projects") : [];
-        $("grant-summary").innerHTML = facts([
+        $("grant-summary").replaceChildren(facts([
           ["Who", (grantAudienceNames[access] || access) + (principal ? `: ${principal}` : grantPrincipalLabels[access] ? " · choose a name or ID" : "")],
           ["Projects", projects.length ? projects.join(", ") : selectedGrantValue("grant-scope") === "all" ? "All current and future projects" : "Choose project IDs"],
           ["Can do", preset === "custom" ? grantValues("rule-capabilities").join(", ") || "Choose capabilities" : grantPresetNames[preset]],
-        ]);
+        ]));
       }
       window.editRule = (i) => {
         const r = policy.rules[i];
@@ -3674,12 +3675,16 @@
         if (button.dataset.removeGrant !== undefined) return removeRule(Number(button.dataset.removeGrant));
         if (button.dataset.inspectGrant === undefined) return;
         const r = policy.rules[Number(button.dataset.inspectGrant)];
-        $("grant-inspector").innerHTML = `<div class="section-heading"><h2 id="grant-detail-title" tabindex="-1">${escapeHTML(r.name)}</h2><button id="close-grant-inspector">Close details</button></div>` + facts([
-          ["Who", grantAudienceText(r)], ["Projects", grantProjectText(r)],
-          ["Can do", grantCapabilityText(r)], ["Rule ID", r.id],
-          ...(r.s3_route ? [["Storage route", r.s3_route]] : []),
-          ...(r.s3_prefixes?.length ? [["Storage prefixes", r.s3_prefixes.join(", ")]] : []),
-        ]);
+        $("grant-inspector").replaceChildren(
+          h("div", { class: "section-heading" },
+            h("h2", { id: "grant-detail-title", tabindex: "-1" }, r.name),
+            h("button", { id: "close-grant-inspector" }, "Close details")),
+          facts([
+            ["Who", grantAudienceText(r)], ["Projects", grantProjectText(r)],
+            ["Can do", grantCapabilityText(r)], ["Rule ID", r.id],
+            ...(r.s3_route ? [["Storage route", r.s3_route]] : []),
+            ...(r.s3_prefixes?.length ? [["Storage prefixes", r.s3_prefixes.join(", ")]] : []),
+          ]));
         $("grant-inspector").classList.remove("hidden");
         $("close-grant-inspector").onclick = () => { $("grant-inspector").classList.add("hidden"); button.focus(); };
         $("grant-detail-title").focus({ preventScroll: true });
@@ -3712,20 +3717,27 @@
           );
         $("user-count").textContent =
           `${rows.length} of ${localUsers.length} identities`;
-        $("users").innerHTML =
-          rows
-            .map(
-              (u) =>
-                `<tr role="row"><td role="cell"><button class="link-button" data-inspect-user="${escapeHTML(u.username)}"><strong>${escapeHTML(u.name || u.username)}</strong><br><code>${escapeHTML(u.username)}</code></button><br><span class="tag">${u.kind === "service" ? "Service" : "Person"}</span></td><td role="cell" data-label="Membership">${escapeHTML(u.organization || "—")}${tags(u.teams)}</td><td role="cell" data-label="Roles">${tags(u.roles)}</td><td role="cell" data-label="Authentication"><span class="tag">${u.enabled ? "Enabled" : "Disabled"}</span>${u.kind === "human" ? `<br>${u.mfa_enabled ? "MFA configured" : "MFA pending"}${u.password_change_required ? "<br>Password change required" : ""}` : "Revocable credentials"}</td><td role="cell"><button data-inspect-user="${escapeHTML(u.username)}">Open profile</button></td></tr>`,
-            )
-            .join("") ||
-          '<tr role="row"><td role="cell" colspan="5" class="empty-state">' +
-            (q || filter !== "all"
+        $("users").replaceChildren(...(rows.length
+          ? rows.map((u) =>
+              h("tr", { role: "row" },
+                h("td", { role: "cell" },
+                  h("button", { class: "link-button", "data-inspect-user": u.username },
+                    h("strong", null, u.name || u.username), h("br"), h("code", null, u.username)),
+                  h("br"), h("span", { class: "tag" }, u.kind === "service" ? "Service" : "Person")),
+                h("td", { role: "cell", "data-label": "Membership" }, u.organization || "—", tags(u.teams)),
+                h("td", { role: "cell", "data-label": "Roles" }, tags(u.roles)),
+                h("td", { role: "cell", "data-label": "Authentication" },
+                  h("span", { class: "tag" }, u.enabled ? "Enabled" : "Disabled"),
+                  u.kind === "human"
+                    ? [h("br"), u.mfa_enabled ? "MFA configured" : "MFA pending",
+                        u.password_change_required && [h("br"), "Password change required"]]
+                    : "Revocable credentials"),
+                h("td", { role: "cell" }, h("button", { "data-inspect-user": u.username }, "Open profile"))))
+          : [emptyRow(5, q || filter !== "all"
               ? "No identities match these filters."
               : canAction("users.write")
                 ? "No local users yet. Add a person or service to get started."
-                : "No local users yet. Ask an administrator to add one.") +
-            "</td></tr>";
+                : "No local users yet. Ask an administrator to add one.")]));
         if (selectedIdentity) inspectIdentity(selectedIdentity, false);
       }
       function syncUserKind() {
@@ -3852,14 +3864,18 @@
           "/admin/api/v1/local-users/" + encodeURIComponent(username) + "/credentials",
         );
         if (request !== credentialRequest || selectedService !== username) return false;
-        $("credentials").innerHTML =
-          (body.credentials || [])
-            .map(
-              (item) =>
-                `<tr role="row"><td role="cell"><code>${escapeHTML(item.id)}</code>${item.revoked_at ? '<br><span class="tag">revoked</span>' : ""}</td><td role="cell" data-label="Scopes">${tags(item.scopes)}</td><td role="cell" data-label="Expires">${escapeHTML(item.expires_at)}</td><td role="cell" class="actions">${item.revoked_at || !canAction("users.write") ? "" : `<button class="danger" data-revoke-credential="${escapeHTML(item.id)}">Revoke</button>`}</td></tr>`,
-            )
-            .join("") ||
-          '<tr role="row"><td role="cell" colspan="4" class="muted">No service credentials.</td></tr>';
+        const credentials = body.credentials || [];
+        $("credentials").replaceChildren(...(credentials.length
+          ? credentials.map((item) =>
+              h("tr", { role: "row" },
+                h("td", { role: "cell" }, h("code", null, item.id),
+                  item.revoked_at && [h("br"), h("span", { class: "tag" }, "revoked")]),
+                h("td", { role: "cell", "data-label": "Scopes" }, tags(item.scopes)),
+                h("td", { role: "cell", "data-label": "Expires" }, item.expires_at),
+                h("td", { role: "cell", class: "actions" },
+                  !item.revoked_at && canAction("users.write") &&
+                    h("button", { class: "danger", "data-revoke-credential": item.id }, "Revoke"))))
+          : [emptyRow(4, "No service credentials.", "muted")]));
         return true;
       }
       async function showCredentials(username) {
@@ -4016,7 +4032,7 @@
         return actionNames[action] || action.replaceAll(".", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
       }
       function actionDetail(action) {
-        return `<span class="permission-action"><strong>${escapeHTML(actionName(action))}</strong><small>${escapeHTML(action)}</small></span>`;
+        return h("span", { class: "permission-action" }, h("strong", null, actionName(action)), h("small", null, action));
       }
       function renderAssignmentPeople() {
         const selectedPerson = $("assignment-local").value;
@@ -4025,8 +4041,10 @@
           : [];
         const localChoice = document.querySelector('input[name="assignment-kind"][value="local"]');
         localChoice.disabled = !local.length;
-        $("assignment-local").innerHTML = '<option value="">Choose a person or service</option>' +
-          local.map((user) => `<option value="${escapeHTML("local|" + user.subject)}">${escapeHTML(user.name || user.username)} (${escapeHTML(user.username)}${user.enabled ? "" : ", disabled"})</option>`).join("");
+        $("assignment-local").replaceChildren(
+          h("option", { value: "" }, "Choose a person or service"),
+          ...local.map((user) => h("option", { value: "local|" + user.subject },
+            `${user.name || user.username} (${user.username}${user.enabled ? "" : ", disabled"})`)));
         if (local.some((user) => "local|" + user.subject === selectedPerson))
           $("assignment-local").value = selectedPerson;
         if (!local.length) chooseGrantValue("assignment-kind", "external");
@@ -4048,13 +4066,18 @@
         return user ? `${user.name || user.username} (${user.username})` : subject;
       }
       function renderAssignments() {
-        $("assignments").innerHTML =
-          (assignmentState.assignments || []).map((assignment) =>
-            `<tr role="row"><td role="cell"><strong>${escapeHTML(assignmentIdentity(assignment.subject))}</strong><br><code>${escapeHTML(assignment.subject)}</code></td>` +
-            `<td role="cell" data-label="Role">${escapeHTML(assignment.role)}</td><td role="cell" class="actions">${canAction("roles.write")
-              ? `<button class="danger" data-revoke-subject="${escapeHTML(assignment.subject)}" data-revoke-role="${escapeHTML(assignment.role)}">Remove role</button>`
-              : "Read only"}</td></tr>`
-          ).join("") || '<tr role="row"><td role="cell" colspan="3" class="empty-state">No extra administration roles. Signed-in people still have the built-in user role.</td></tr>';
+        const assignments = assignmentState.assignments || [];
+        $("assignments").replaceChildren(...(assignments.length
+          ? assignments.map((assignment) =>
+              h("tr", { role: "row" },
+                h("td", { role: "cell" }, h("strong", null, assignmentIdentity(assignment.subject)),
+                  h("br"), h("code", null, assignment.subject)),
+                h("td", { role: "cell", "data-label": "Role" }, assignment.role),
+                h("td", { role: "cell", class: "actions" }, canAction("roles.write")
+                  ? h("button", { class: "danger", "data-revoke-subject": assignment.subject,
+                      "data-revoke-role": assignment.role }, "Remove role")
+                  : "Read only")))
+          : [emptyRow(3, "No extra administration roles. Signed-in people still have the built-in user role.")]));
       }
       function renderRoles(assignmentsBody) {
         const selectedRoleName = $("assignment-role").value;
@@ -4064,9 +4087,9 @@
         assignmentState = assignmentsBody;
         renderRoleDirectory();
         renderAssignmentPeople();
-        $("assignment-role").innerHTML =
-          '<option value="" disabled selected>Choose a role</option>' +
-          roles.map((r) => `<option>${escapeHTML(r.name)}</option>`).join("");
+        $("assignment-role").replaceChildren(
+          h("option", { value: "", disabled: true, selected: true }, "Choose a role"),
+          ...roles.map((r) => h("option", null, r.name)));
         if (roles.some((role) => role.name === selectedRoleName))
           $("assignment-role").value = selectedRoleName;
         const groups = Object.groupBy
@@ -4075,12 +4098,9 @@
               (g[a.split(".")[0]] ??= []).push(a);
               return g;
             }, {});
-        $("role-permissions").innerHTML = Object.entries(groups)
-          .map(
-            ([group, items]) =>
-              `<fieldset class="permission-group"><legend>${escapeHTML(actionGroups[group] || group)}</legend>${items.map((a) => `<label><input type="checkbox" value="${escapeHTML(a)}">${actionDetail(a)}</label>`).join("")}</fieldset>`,
-          )
-          .join("");
+        $("role-permissions").replaceChildren(...Object.entries(groups).map(([group, items]) =>
+          h("fieldset", { class: "permission-group" }, h("legend", null, actionGroups[group] || group),
+            items.map((a) => h("label", null, h("input", { type: "checkbox", value: a }), actionDetail(a))))));
         for (const input of $("role-permissions").querySelectorAll("input"))
           input.checked = selectedPermissions.has(input.value);
         $("permission-search").oninput();
@@ -4239,16 +4259,11 @@
       };
 
       function facts(items) {
-        return (
-          '<dl class="fact-list">' +
-          items
-            .map(
-              ([key, value]) =>
-                `<div><dt>${escapeHTML(key)}</dt><dd>${escapeHTML(value || "—")}</dd></div>`,
-            )
-            .join("") +
-          "</dl>"
-        );
+        return h("dl", { class: "fact-list" },
+          items.map(([key, value]) => h("div", null, h("dt", null, key), h("dd", null, value || "—"))));
+      }
+      function emptyState(text) {
+        return h("div", { class: "empty-state" }, text);
       }
       function clearCredentials() {
         credentialRequest++;
@@ -4264,10 +4279,8 @@
         selectedIdentity = "";
         $("grant-inspector").classList.add("hidden");
         $("grant-inspector").replaceChildren();
-        $("project-detail").innerHTML =
-          '<div class="empty-state">Select a project to inspect its capabilities.</div>';
-        $("role-detail").innerHTML =
-          '<div class="empty-state">Select a role to inspect its allowed actions.</div>';
+        $("project-detail").replaceChildren(emptyState("Select a project to inspect its capabilities."));
+        $("role-detail").replaceChildren(emptyState("Select a role to inspect its allowed actions."));
         $("identity-profile").classList.add("hidden");
         clearCredentials();
       }
@@ -4320,36 +4333,34 @@
         $("project-count").textContent = allProjectsAccess
           ? `${rows.length} listed · all projects available`
           : `${rows.length} listed`;
-        $("projects").innerHTML =
-          rows
-            .map(
-              (p) =>
-                `<button class="directory-row" data-project="${escapeHTML(p.id)}" aria-pressed="${p.id === selectedProject}"><span><code>${escapeHTML(p.id)}</code><small>${(p.capabilities || []).length} capabilities</small></span><span aria-hidden="true">↗</span></button>`,
-            )
-            .join("") ||
-          `<div class="empty-state">${q
+        $("projects").replaceChildren(...(rows.length
+          ? rows.map((p) =>
+              h("button", { class: "directory-row", "data-project": p.id, "aria-pressed": String(p.id === selectedProject) },
+                h("span", null, h("code", null, p.id), h("small", null, `${(p.capabilities || []).length} capabilities`)),
+                h("span", { "aria-hidden": "true" }, "↗")))
+          : [emptyState(q
             ? "No listed project matches this search. Clear the search to see the list."
             : allProjectsAccess
               ? "You can access all projects. Connect your CLI to find their names and details in Graphit Hub."
-              : "No projects are available to your account yet. Ask an administrator for project access."}</div>`;
+              : "No projects are available to your account yet. Ask an administrator for project access.")]));
         const project = authorizedProjects.find(
           (p) => p.id === selectedProject,
         );
         if (project)
-          $("project-detail").innerHTML =
-            `<h2 id="project-detail-title" tabindex="-1"><code>${escapeHTML(project.id)}</code></h2><p class="muted">Capabilities granted to your current identity</p>${tags(project.capabilities)}${facts(
-              [
-                ["Source", "Broker resource policy"],
-                ["Project metadata", "Resolved by Graphit Hub"],
-              ],
-            )}`;
+          $("project-detail").replaceChildren(
+            h("h2", { id: "project-detail-title", tabindex: "-1" }, h("code", null, project.id)),
+            h("p", { class: "muted" }, "Capabilities granted to your current identity"),
+            ...tags(project.capabilities),
+            facts([
+              ["Source", "Broker resource policy"],
+              ["Project metadata", "Resolved by Graphit Hub"],
+            ]));
         else
-          $("project-detail").innerHTML =
-            `<div class="empty-state">${authorizedProjects.length
-              ? "Select a listed project to see what you can use."
-              : allProjectsAccess
-                ? "Project details are available in Graphit Hub after you connect your CLI."
-                : "Your project access will appear here when it is granted."}</div>`;
+          $("project-detail").replaceChildren(emptyState(authorizedProjects.length
+            ? "Select a listed project to see what you can use."
+            : allProjectsAccess
+              ? "Project details are available in Graphit Hub after you connect your CLI."
+              : "Your project access will appear here when it is granted."));
       }
       $("project-search").oninput = renderProjects;
       $("projects").onclick = (e) => {
@@ -4414,19 +4425,21 @@
         selectedIdentity = username;
         $("identity-profile").classList.remove("hidden");
         $("profile-title").textContent = u.name || u.username;
-        $("profile-body").innerHTML =
-          `<div class="profile-layout"><div><h3>Stable identity</h3>${facts([
+        $("profile-body").replaceChildren(h("div", { class: "profile-layout" },
+          h("div", null, h("h3", null, "Stable identity"), facts([
             ["Username", u.username],
             ["Subject", u.subject],
             ["Canonical identity", "local|" + u.subject],
             ["Account type", u.kind === "service" ? "Service" : "Person"],
             ["Revision", String(u.revision)],
-          ])}</div><div><h3>Membership</h3>${facts([
+          ])),
+          h("div", null, h("h3", null, "Membership"), facts([
             ["Email", u.email],
             ["Organization", u.organization],
             ["Teams", (u.teams || []).join(", ")],
             ["Roles", (u.roles || []).join(", ")],
-          ])}</div><div><h3>Authentication</h3>${facts([
+          ])),
+          h("div", null, h("h3", null, "Authentication"), facts([
             ["Access", u.enabled ? "Enabled" : "Disabled"],
             [
               "Sign-in",
@@ -4443,7 +4456,16 @@
                   ],
                 ]
               : []),
-           ])}<div class="profile-actions">${canAction("users.write") ? `<button data-edit-user="${escapeHTML(username)}">Edit account</button>${u.kind === "human" && u.mfa_enabled ? `<button class="danger" data-reset-mfa="${escapeHTML(username)}">Reset MFA</button>` : ""}<button class="danger" data-delete-user="${escapeHTML(username)}">Delete account</button>` : ""}${u.kind === "service" ? `<button data-service-credentials="${escapeHTML(username)}">${canAction("users.write") ? "Manage" : "View"} credentials</button>` : ""}</div></div></div>`;
+          ]),
+            h("div", { class: "profile-actions" },
+              canAction("users.write") && [
+                h("button", { "data-edit-user": username }, "Edit account"),
+                u.kind === "human" && u.mfa_enabled &&
+                  h("button", { class: "danger", "data-reset-mfa": username }, "Reset MFA"),
+                h("button", { class: "danger", "data-delete-user": username }, "Delete account"),
+              ],
+              u.kind === "service" && h("button", { "data-service-credentials": username },
+                `${canAction("users.write") ? "Manage" : "View"} credentials`)))));
         if (scroll) {
           $("profile-title").focus({ preventScroll: true });
           $("identity-profile").scrollIntoView({
@@ -4505,28 +4527,36 @@
           rows = roles.filter((r) =>
             `${r.name} ${(r.permissions || []).map((action) => `${action} ${actionName(action)}`).join(" ")}`.toLowerCase().includes(q),
           );
-        $("role-list").innerHTML =
-          rows
-            .map(
-              (r) =>
-                `<button class="directory-row" data-inspect-role="${escapeHTML(r.name)}" aria-pressed="${r.name === selectedRole}"><span><strong>${escapeHTML(r.name)}</strong><small>${["admin", "user"].includes(r.name) ? "Built in · read only" : "Custom role"} · ${(r.permissions || []).length} permissions</small></span><span aria-hidden="true">↗</span></button>`,
-            )
-            .join("") ||
-          '<p class="empty-state">No matching role definitions.</p>';
+        $("role-list").replaceChildren(...(rows.length
+          ? rows.map((r) =>
+              h("button", { class: "directory-row", "data-inspect-role": r.name, "aria-pressed": String(r.name === selectedRole) },
+                h("span", null, h("strong", null, r.name),
+                  h("small", null, `${["admin", "user"].includes(r.name) ? "Built in · read only" : "Custom role"} · ${(r.permissions || []).length} permissions`)),
+                h("span", { "aria-hidden": "true" }, "↗")))
+          : [h("p", { class: "empty-state" }, "No matching role definitions.")]));
         if (selectedRole) inspectRole(selectedRole);
       }
       function inspectRole(name) {
         const r = roles.find((x) => x.name === name);
         if (!r) {
           selectedRole = "";
-          $("role-detail").innerHTML =
-            '<div class="empty-state">Select a role to inspect its allowed actions.</div>';
+          $("role-detail").replaceChildren(emptyState("Select a role to inspect its allowed actions."));
           return;
         }
         selectedRole = name;
         const builtIn = ["admin", "user"].includes(name);
-        $("role-detail").innerHTML =
-          `<div class="eyebrow">Permission bundle</div><h2 id="role-detail-title" tabindex="-1">${escapeHTML(name)}</h2><p class="muted">${builtIn ? "Built-in definition · read only" : "Custom administration role"}</p><h3>Allowed actions</h3><div class="permission-summary">${(r.permissions || []).map(actionDetail).join("")}</div><div class="inspector-divider"><div class="profile-actions">${!builtIn && canAction("roles.write") ? `<button data-edit-role="${escapeHTML(name)}">Edit permissions</button><button class="danger" data-delete-role="${escapeHTML(name)}">Delete role</button>` : ""}${canAction("roles.write") ? `<button id="assign-inspected-role">Assign this role</button>` : ""}</div></div>`;
+        $("role-detail").replaceChildren(
+          h("div", { class: "eyebrow" }, "Permission bundle"),
+          h("h2", { id: "role-detail-title", tabindex: "-1" }, name),
+          h("p", { class: "muted" }, builtIn ? "Built-in definition · read only" : "Custom administration role"),
+          h("h3", null, "Allowed actions"),
+          h("div", { class: "permission-summary" }, (r.permissions || []).map(actionDetail)),
+          h("div", { class: "inspector-divider" }, h("div", { class: "profile-actions" },
+            !builtIn && canAction("roles.write") && [
+              h("button", { "data-edit-role": name }, "Edit permissions"),
+              h("button", { class: "danger", "data-delete-role": name }, "Delete role"),
+            ],
+            canAction("roles.write") && h("button", { id: "assign-inspected-role" }, "Assign this role"))));
         if ($("assign-inspected-role"))
           $("assign-inspected-role").onclick = () => {
             setRoleView("assignments");
