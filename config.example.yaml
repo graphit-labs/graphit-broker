@@ -13,47 +13,13 @@ database:
   username: graphit_owner
   password: ${BROKER_DATABASE_PASSWORD:?required}
   ca_file: postgres-ca.pem
-  text_bytes: 256
-  ca_bytes: 8192
-  pool:
-    max_connections: 2
-    min_connections: 0
-    connect_timeout: 8s
-    acquire_timeout: 5s
-    operation_timeout: 8s
-    startup_timeout: 15s
-    shutdown_timeout: 2s
-    max_lifetime: 60s
-    idle_timeout: 30s
-    statement_timeout: 10s
-    lock_timeout: 10s
-    idle_transaction_timeout: 15s
-  flows:
-    provider_bytes: 128
-    request_bytes: 128
-    continuation_bytes: 512
 auth:
-  issuer: https://broker.example.test
   audience: storage-api
   kid: configured-key
   resource: https://broker.example.test/v1
   pkcs8_file: signing.pk8
-  key_bytes: 8192
   pepper: ${BROKER_PEPPER:?required}
-  digest:
-    pepper_bytes: 256
-    token_bytes: 8192
-    binding_bytes: 256
-    subject_bytes: 256
-    recovery_bytes: 256
 storage:
-  enabled: true
-  required_scopes: []
-  request_timeout: 10s
-  sts_timeout: 5s
-  identity_json_bytes: 8192
-  grants_json_bytes: 65536
-  head_bytes: 16384
   routes:
     primary:
       bucket: native-storage

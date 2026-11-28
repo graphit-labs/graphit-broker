@@ -144,6 +144,8 @@ struct Config {
     server: Server,
     database: Database,
     auth: Auth,
+    /// Without a `storage` block no storage credentials are issued.
+    #[serde(default = "storage_off")]
     storage: Storage,
     oidc: Option<Oidc>,
     administration: Option<Administration>,
@@ -154,6 +156,7 @@ struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Presence {
+    #[serde(default = "enabled")]
     enabled: bool,
     authentication: Option<PresenceAuthentication>,
     publish: Option<PresencePublish>,
@@ -341,6 +344,7 @@ impl Presence {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectAccess {
+    #[serde(default = "enabled")]
     enabled: bool,
     required_scopes: Option<Vec<String>>,
     grants_json_bytes: Option<NonZeroUsize>,
@@ -372,6 +376,7 @@ impl ProjectAccess {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Administration {
+    #[serde(default = "enabled")]
     enabled: bool,
     request_timeout: Option<Budget>,
     username_bytes: Option<NonZeroUsize>,
@@ -397,6 +402,7 @@ struct AdminCli {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AdminCookie {
+    #[serde(default = "enabled")]
     enabled: bool,
     text_bytes: Option<NonZeroUsize>,
     csrf_bytes: Option<NonZeroUsize>,
@@ -452,6 +458,7 @@ impl AdminCookie {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AdminLocalBearer {
+    #[serde(default = "enabled")]
     enabled: bool,
     audience: Option<String>,
     identity_json_bytes: Option<NonZeroUsize>,
@@ -570,6 +577,7 @@ fn token_body_bytes() -> NonZeroUsize {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Oidc {
+    #[serde(default = "enabled")]
     enabled: bool,
     cli_client_id: Option<String>,
     cli_redirect_path: Option<String>,
@@ -771,9 +779,13 @@ enum Database {
         username: String,
         password: Secret,
         ca_file: PathBuf,
+        #[serde(default = "bytes::<256>")]
         text_bytes: NonZeroUsize,
+        #[serde(default = "bytes::<8192>")]
         ca_bytes: NonZeroUsize,
+        #[serde(default)]
         pool: Box<Pool>,
+        #[serde(default)]
         flows: Flows,
     },
     Sqlite {
@@ -781,49 +793,94 @@ enum Database {
         startup_timeout: Budget,
         operation_timeout: Budget,
         shutdown_timeout: Budget,
+        #[serde(default)]
         flows: Flows,
     },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pool {
+    #[serde(default = "max_connections")]
     max_connections: NonZeroU32,
+    #[serde(default)]
     min_connections: u32,
     #[serde(default = "statement_cache_capacity")]
     statement_cache_capacity: usize,
+    #[serde(default = "seconds::<8>")]
     connect_timeout: Budget,
+    #[serde(default = "seconds::<5>")]
     acquire_timeout: Budget,
+    #[serde(default = "seconds::<8>")]
     operation_timeout: Budget,
+    #[serde(default = "seconds::<15>")]
     startup_timeout: Budget,
+    #[serde(default = "seconds::<5>")]
     shutdown_timeout: Budget,
+    #[serde(default = "seconds::<1800>")]
     max_lifetime: Budget,
+    #[serde(default = "seconds::<300>")]
     idle_timeout: Budget,
+    #[serde(default = "seconds::<10>")]
     statement_timeout: Budget,
+    #[serde(default = "seconds::<10>")]
     lock_timeout: Budget,
+    #[serde(default = "seconds::<15>")]
     idle_transaction_timeout: Budget,
+}
+fn max_connections() -> NonZeroU32 {
+    NonZeroU32::new(8).expect("non-zero default")
+}
+impl Default for Pool {
+    fn default() -> Self {
+        serde_saphyr::from_str("{}").expect("every pool field has a default")
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Flows {
+    #[serde(default = "bytes::<128>")]
     provider_bytes: NonZeroUsize,
+    #[serde(default = "bytes::<1024>")]
     request_bytes: NonZeroUsize,
+    #[serde(default = "bytes::<4096>")]
     continuation_bytes: NonZeroUsize,
+}
+impl Default for Flows {
+    fn default() -> Self {
+        serde_saphyr::from_str("{}").expect("every flow cap has a default")
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Auth {
+    /// Defaults to `server.public_url`.
+    #[serde(default)]
     issuer: String,
     audience: String,
     #[serde(default = "service_credential_max_ttl")]
     service_credential_max_ttl: Budget,
     kid: String,
+    /// An extra accepted token audience.
     resource: Option<String>,
     pkcs8_file: PathBuf,
+    #[serde(default = "bytes::<8192>")]
     key_bytes: NonZeroUsize,
     pepper: Secret,
+    #[serde(default)]
     digest: Digests,
     oidc: Option<Vec<UpstreamOidc>>,
     local: Option<LocalAuthentication>,
+}
+/// An optional block that is present is on unless it says `enabled: false`.
+fn enabled() -> bool {
+    true
+}
+/// Size caps that operators rarely change default to `N` bytes.
+fn bytes<const N: usize>() -> NonZeroUsize {
+    NonZeroUsize::new(N).expect("non-zero default")
+}
+fn seconds<const N: u64>() -> Budget {
+    Budget(Duration::from_secs(N))
 }
 /// Prepared statements kept per Postgres connection.
 fn statement_cache_capacity() -> usize {
@@ -843,6 +900,7 @@ struct LocalAuthentication {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LocalLogin {
+    #[serde(default = "enabled")]
     enabled: bool,
 }
 #[derive(Deserialize)]
@@ -857,6 +915,7 @@ struct LocalRateLimit {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LocalCaptchaInput {
+    #[serde(default = "enabled")]
     enabled: bool,
     provider: Option<String>,
     site_key: Option<String>,
@@ -1087,6 +1146,7 @@ impl LocalAuthentication {
 #[serde(deny_unknown_fields)]
 struct UpstreamOidc {
     id: String,
+    #[serde(default = "enabled")]
     enabled: bool,
     issuer: Option<String>,
     audiences: Option<Vec<String>>,
@@ -1168,23 +1228,44 @@ impl UpstreamOidc {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Digests {
+    #[serde(default = "bytes::<256>")]
     pepper_bytes: NonZeroUsize,
+    #[serde(default = "bytes::<8192>")]
     token_bytes: NonZeroUsize,
+    #[serde(default = "bytes::<256>")]
     binding_bytes: NonZeroUsize,
+    #[serde(default = "bytes::<256>")]
     subject_bytes: NonZeroUsize,
+    #[serde(default = "bytes::<256>")]
     recovery_bytes: NonZeroUsize,
+}
+impl Default for Digests {
+    fn default() -> Self {
+        serde_saphyr::from_str("{}").expect("every digest cap has a default")
+    }
+}
+fn storage_off() -> Storage {
+    serde_saphyr::from_str("enabled: false").expect("storage defaults")
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Storage {
+    #[serde(default = "enabled")]
     pub enabled: bool,
     default_route: Option<String>,
+    #[serde(default)]
     routes: BTreeMap<String, Route>,
+    #[serde(default)]
     required_scopes: Vec<String>,
+    #[serde(default = "seconds::<10>")]
     request_timeout: Budget,
+    #[serde(default = "seconds::<5>")]
     sts_timeout: Budget,
+    #[serde(default = "bytes::<8192>")]
     pub identity_json_bytes: NonZeroUsize,
+    #[serde(default = "bytes::<262144>")]
     pub grants_json_bytes: NonZeroUsize,
+    #[serde(default = "bytes::<16384>")]
     pub head_bytes: NonZeroUsize,
 }
 #[derive(Deserialize)]
@@ -1498,7 +1579,7 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
     let Config {
         server,
         database: db,
-        auth,
+        mut auth,
         mut storage,
         oidc,
         administration,
@@ -1506,6 +1587,9 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
         presence,
         services,
     } = config;
+    if auth.issuer.is_empty() {
+        auth.issuer = server.public_url.clone();
+    }
     if !secure_origin(&server.public_url)
         || auth.audience.trim().is_empty()
         || !(Duration::from_secs(3600)..=Duration::from_secs(5 * 365 * 24 * 3600))
@@ -2019,6 +2103,37 @@ mod database_config_tests {
         serde_json::json!({"backend":"sqlite","path":"private/broker.db","startup_timeout":"10s","operation_timeout":"4s","shutdown_timeout":"3s","flows":{"provider_bytes":128,"request_bytes":1024,"continuation_bytes":4096}})
     }
     #[test]
+    fn minimal_documents_fill_internal_limits_and_issuer() {
+        let config: Config = serde_saphyr::from_str(
+            include_str!("../../../examples/health-only.yaml")
+                .replace(
+                    "${BROKER_DATABASE_PATH:?supply a private SQLite file path}",
+                    "broker.db",
+                )
+                .replace(
+                    "${BROKER_SIGNING_KEY:?supply an Ed25519 PKCS8 signing-key file}",
+                    "k.pk8",
+                )
+                .replace("${BROKER_PEPPER:?required}", "p")
+                .as_str(),
+        )
+        .unwrap();
+        assert!(!config.storage.enabled);
+        assert_eq!(config.auth.key_bytes.get(), 8192);
+        assert_eq!(config.auth.digest.token_bytes.get(), 8192);
+        assert!(
+            config.auth.issuer.is_empty(),
+            "derived from public_url in prepare"
+        );
+        let Database::Sqlite { flows, .. } = config.database else {
+            panic!("sqlite example");
+        };
+        assert_eq!(flows.continuation_bytes.get(), 4096);
+        let pool: Pool = serde_saphyr::from_str("{}").unwrap();
+        assert_eq!(pool.max_connections.get(), 8);
+        assert_eq!(pool.statement_cache_capacity, 100);
+    }
+    #[test]
     fn sqlite_requires_its_own_explicit_shape_and_valid_path_budgets() {
         let good = value();
         let db: Database = serde_json::from_value(good.clone()).unwrap();
@@ -2031,7 +2146,6 @@ mod database_config_tests {
             "startup_timeout",
             "operation_timeout",
             "shutdown_timeout",
-            "flows",
         ] {
             let mut v = good.clone();
             v.as_object_mut().unwrap().remove(field);

@@ -17,9 +17,9 @@ a read-only copy with secrets replaced by `[configured-secret]`.
 - **Durations** use human units: `500ms`, `10s`, `5m`, `8h`, `30d`. Zero is rejected.
 - **Strict schema.** Unknown keys, duplicate keys, several YAML documents, and a file over
   4 MiB are rejected.
-- **Optional sections.** `oidc`, `administration`, `project_access`, `presence` and
-  `services` are off when absent. Each also has an `enabled` flag; while it is `false` its
-  routes return 404.
+- **Optional sections.** `storage`, `oidc`, `administration`, `project_access`, `presence`
+  and `services` are off when absent and on when present. Add `enabled: false` to keep a
+  section in the file but turn it off; its routes then return 404.
 
 Run `graphit-broker check-config --config config.yaml` after every change.
 
@@ -42,41 +42,15 @@ database:
   username: graphit_broker
   password: ${BROKER_DATABASE_PASSWORD:?required}
   ca_file: postgres-ca.pem               # TLS is always verified against this CA
-  text_bytes: 256
-  ca_bytes: 8192
   pool:
-    max_connections: 8
-    min_connections: 0
-    statement_cache_capacity: 100
-    connect_timeout: 8s
-    acquire_timeout: 5s
-    operation_timeout: 8s
-    startup_timeout: 15s
-    shutdown_timeout: 5s
-    max_lifetime: 30m
-    idle_timeout: 5m
-    statement_timeout: 10s
-    lock_timeout: 10s
-    idle_transaction_timeout: 15s
-  flows:                                  # size caps for stored login-flow fields
-    provider_bytes: 128
-    request_bytes: 1024
-    continuation_bytes: 4096
+    max_connections: 8                    # every pool key has a default; see below
 
 auth:
-  issuer: https://broker.example.com     # must equal server.public_url when oidc is enabled
   audience: graphit-broker               # audience of Broker access tokens
   resource: https://broker.example.com/v1 # optional extra accepted audience
   kid: broker-2026-11
   pkcs8_file: signing.pk8                # Ed25519 PKCS#8 DER
-  key_bytes: 8192
   pepper: ${BROKER_PEPPER:?at least 32 random bytes}
-  digest:
-    pepper_bytes: 256
-    token_bytes: 8192
-    binding_bytes: 256
-    subject_bytes: 256
-    recovery_bytes: 256
   local:                                  # local users (passwords + TOTP)
     login:
       enabled: true
@@ -150,13 +124,6 @@ administration:
     roles_json_bytes: 8192
 
 storage:
-  enabled: true
-  required_scopes: []
-  request_timeout: 10s
-  sts_timeout: 5s
-  identity_json_bytes: 8192
-  grants_json_bytes: 262144
-  head_bytes: 16384
   routes:
     primary:
       bucket: graphit-projects
@@ -255,15 +222,15 @@ be omitted. Keys marked "optional" turn a feature on when present.
 
 | Backend | Keys |
 |---|---|
-| `postgres` | `host`, `port`, `database`, `username`, `password`, `ca_file`, `text_bytes`, `ca_bytes`, `pool`, `flows`, all required |
-| `sqlite` | `path`, `startup_timeout`, `operation_timeout`, `shutdown_timeout`, `flows`, all required |
+| `postgres` | `host`, `port`, `database`, `username`, `password`, `ca_file` required; `text_bytes` (256), `ca_bytes` (8192), `pool`, `flows` optional |
+| `sqlite` | `path`, `startup_timeout`, `operation_timeout`, `shutdown_timeout` required; `flows` optional |
 
-`pool` (PostgreSQL) requires every key: `max_connections`, `min_connections`,
-`statement_cache_capacity`, `connect_timeout`, `acquire_timeout`, `operation_timeout`,
-`startup_timeout`, `shutdown_timeout`, `max_lifetime`, `idle_timeout`, `statement_timeout`,
-`lock_timeout`, `idle_transaction_timeout`.
+`pool` (PostgreSQL) defaults: `max_connections` 8, `min_connections` 0,
+`statement_cache_capacity` 100, `connect_timeout` 8s, `acquire_timeout` 5s,
+`operation_timeout` 8s, `startup_timeout` 15s, `shutdown_timeout` 5s, `max_lifetime` 30m,
+`idle_timeout` 5m, `statement_timeout` 10s, `lock_timeout` 10s, `idle_transaction_timeout` 15s.
 
-`flows` requires `provider_bytes`, `request_bytes` and `continuation_bytes`.
+`flows` defaults: `provider_bytes` 128, `request_bytes` 1024, `continuation_bytes` 4096.
 
 Connection URIs and in-memory SQLite paths are rejected. MySQL is not accepted yet; see
 [operations](operations.md#databases).
@@ -272,13 +239,14 @@ Connection URIs and in-memory SQLite paths are rejected. MySQL is not accepted y
 
 | Key | Default | Meaning |
 |---|---|---|
-| `issuer` | required | Issuer of Broker tokens. Must equal `server.public_url` exactly when `oidc.enabled` |
+| `issuer` | `server.public_url` | Issuer of Broker tokens. Must equal `server.public_url` exactly when `oidc.enabled` |
 | `audience` | required | Audience of Broker access tokens |
 | `resource` | optional | Additional accepted audience, for example an MCP resource URL |
 | `kid` | required | Key ID published in the JWKS |
-| `pkcs8_file`, `key_bytes` | required | Signing key file and its size cap |
+| `pkcs8_file` | required | Signing key file |
+| `key_bytes` | `8192` | Size cap of the signing key file |
 | `pepper` | required | Secret of at least 32 bytes used for every credential digest |
-| `digest.*` | required | Size caps: `pepper_bytes`, `token_bytes`, `binding_bytes`, `subject_bytes`, `recovery_bytes` |
+| `digest.*` | 256 / 8192 / 256 / 256 / 256 | Size caps: `pepper_bytes`, `token_bytes`, `binding_bytes`, `subject_bytes`, `recovery_bytes` |
 | `service_credential_max_ttl` | `365d` | Longest lifetime of a service credential (1 hour to 5 years) |
 | `local` | optional | Local users; see below |
 | `oidc` | optional | List of upstream identity providers; see below |
@@ -287,7 +255,7 @@ Connection URIs and in-memory SQLite paths are rejected. MySQL is not accepted y
 
 | Key | Default | Meaning |
 |---|---|---|
-| `login.enabled` | required in `login` | Enables password sign-in |
+| `login.enabled` | `true` in `login` | Enables password sign-in |
 | `rate_limit.max_failures` | `5` | Failed attempts per username before lockout |
 | `rate_limit.window` | `1m` | Window for counting failures |
 | `rate_limit.lockout` | `5m` | Lockout duration |
@@ -296,7 +264,7 @@ Connection URIs and in-memory SQLite paths are rejected. MySQL is not accepted y
 | `mfa.required` | `true` | Require TOTP for human users |
 | `mfa.issuer_label` | `Graphit Broker` | Label shown in authenticator apps |
 | `mfa.challenge_ttl` | `10m` | Time to finish a password change or MFA step |
-| `captcha.enabled` | required in `captcha` | Adaptive CAPTCHA on password sign-in |
+| `captcha.enabled` | `true` in `captcha` | Adaptive CAPTCHA on password sign-in |
 | `captcha.provider` | required when enabled | `turnstile` or `recaptcha` |
 | `captcha.site_key`, `captcha.secret_key` | required when enabled | Provider keys |
 | `captcha.trigger_multiplier` | `1.5` | Show the CAPTCHA once in-flight sign-ins reach `max_concurrent * multiplier`; `0` always shows it |
@@ -309,7 +277,8 @@ and, when `browser_clients` is set, for browser sign-in.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `id`, `enabled` | required | Stable provider ID and on/off switch |
+| `id` | required | Stable provider ID |
+| `enabled` | `true` | On/off switch |
 | `issuer`, `audiences`, `required_scopes`, `allowed_algorithms` | required | Token checks |
 | `access_policy` | required | `{type: resource_audience, id_token_audiences: [...]}` or `{type: signed_marker, typ: ..., claim: {selector, value}}`: how an access token is told apart from an ID token |
 | `predicates` | `[]` | Extra `{selector, value}` claims a token must carry |
@@ -334,7 +303,7 @@ The Broker's own OpenID Provider, used by Graphit Code to sign people in.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | required | |
+| `enabled` | `true` | |
 | `cli_client_id`, `cli_redirect_path` | required | Public client ID and loopback callback path that Graphit Code uses |
 | `accepted_resources` | required | Resource indicators clients may request (may be `[]`) |
 | `dynamic_registration` | required | Serve `POST /oauth/register` |
@@ -351,7 +320,7 @@ The Broker's own OpenID Provider, used by Graphit Code to sign people in.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | required | Mounts the console and admin API |
+| `enabled` | `true` | Mounts the console and admin API |
 | `request_timeout`, `username_bytes`, `subject_bytes`, `role_bytes`, `roles`, `rows`, `profile_json_bytes`, `grants_json_bytes`, `response_json_bytes` | required | Limits for admin reads and writes |
 | `session_ttl` | `8h` | Console session lifetime |
 | `cookie_secure` | `true` | `false` is accepted only with an `http://` loopback `public_url` |
@@ -364,10 +333,12 @@ The Broker's own OpenID Provider, used by Graphit Code to sign people in.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | required | Serves `/v1/s3/credentials` and the Hub catalog |
-| `routes` | required | Map of route name to S3 route |
+| `enabled` | `true` | Serves `/v1/s3/credentials` and the Hub catalog |
+| `routes` | none | Map of route name to S3 route |
 | `default_route` | the only route | Route used by grants that name none. Required with two or more routes |
-| `required_scopes`, `request_timeout`, `sts_timeout`, `identity_json_bytes`, `grants_json_bytes`, `head_bytes` | required | Limits |
+| `required_scopes` | `[]` | Scopes a Broker token must carry |
+| `request_timeout`, `sts_timeout` | `10s`, `5s` | Request and STS call budgets |
+| `identity_json_bytes`, `grants_json_bytes`, `head_bytes` | 8192, 262144, 16384 | Size caps |
 
 Route keys:
 
@@ -392,7 +363,7 @@ required when enabled. Serves `POST /v1/project/access/authorize`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | required | Serves instance inventory and `/v1/realtime` |
+| `enabled` | `true` | Serves instance inventory and `/v1/realtime` |
 | `authentication.type` | required | `broker_jwt` (Broker access tokens) or `local_opaque` (local access and service credentials) |
 | `authentication.audience`, `.identity_json_bytes`, `.list` | required for `local_opaque` | `list` configures `GET /v1/instances`: `required_scopes`, `grants_json_bytes`, `inventory_json_bytes`, `query_bytes`, `request_timeout` |
 | `heartbeat_timeout`, `broadcast_capacity` | required | Publisher liveness and per-channel buffer |
@@ -404,7 +375,7 @@ required when enabled. Serves `POST /v1/project/access/authorize`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | required | |
+| `enabled` | `true` | |
 | `revision` | required for remote providers | Name of the vector space. Change it whenever vectors stop being comparable. Local models default to the model ID; the Broker appends the manifest digest |
 | `dimensions` | required | Vector length. For a local model it must match the manifest |
 | `max_batch` | `256` | Inputs per request |
@@ -417,7 +388,7 @@ required when enabled. Serves `POST /v1/project/access/authorize`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | required | |
+| `enabled` | `true` | |
 | `revision` | required for remote providers | Name of the scoring configuration. Local models default to the model ID plus the manifest digest |
 | `max_documents` | `1000` | Documents per request |
 | `max_document_bytes` | 1 MiB | Bytes per document |

@@ -1326,7 +1326,6 @@ async fn sqlite_cli_validates_explicit_backend_without_side_effects() {
         "startup_timeout",
         "operation_timeout",
         "shutdown_timeout",
-        "flows",
     ] {
         let mut v = good.clone();
         v["database"].as_object_mut().unwrap().remove(field);

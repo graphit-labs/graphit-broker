@@ -21,6 +21,7 @@ use graphit_core::file_lock::Cancellation;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Rerank {
+    #[serde(default = "super::enabled")]
     pub(super) enabled: bool,
     #[serde(default)]
     revision: String,

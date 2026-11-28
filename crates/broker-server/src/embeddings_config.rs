@@ -29,6 +29,7 @@ pub(super) struct Services {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Embeddings {
+    #[serde(default = "super::enabled")]
     enabled: bool,
     #[serde(default)]
     revision: String,
