@@ -1,13 +1,11 @@
 use broker_control::{
     BrokerAccessIssuer, CompletedLocalLogin, ControlError, DeviceAuthorizationPolicy, DeviceError,
-    FlowLimits, LocalAuthPolicy, LocalAuthStep, LocalPasswordEngine,
-    OidcAuthorizationConfiguration, OidcAuthorizationLimits, OidcAuthorizationPolicy,
-    OidcTokenExchangeError as Protocol, SqliteControlConfig, SqliteControlStore,
-    SqliteDeviceAuthorizations,
+    FlowLimits, LocalAuthStep, LocalLogin, LocalPasswordEngine, OidcAuthorizationConfiguration,
+    OidcAuthorizationLimits, OidcAuthorizationPolicy, OidcTokenExchangeError as Protocol,
+    SqliteControlConfig, SqliteControlStore, SqliteDeviceAuthorizations,
 };
 use broker_security::{
-    CredentialDigester, DigestLimits, LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher,
-    TokenKind,
+    CredentialDigester, DigestLimits, LocalAuthBinding, LocalPasswordHasher, TokenKind,
 };
 use rusqlite::{Connection, params};
 use std::{
@@ -131,29 +129,15 @@ impl Fixture {
     async fn close(self) {
         self.store.shutdown(end()).await.unwrap();
     }
-    async fn login(&self, engine: &LocalPasswordEngine, code: &str) -> CompletedLocalLogin {
-        let proof = self
-            .store
-            .local_password_verifier(engine)
-            .verify("alice", PASSWORD, end())
-            .await
-            .unwrap();
-        let auth = self.store.local_auth_service(
-            Arc::new(digester()),
-            Arc::new(
-                LocalMfaProtector::new(Zeroizing::new(vec![47; 32].into_boxed_slice())).unwrap(),
-            ),
-            Arc::new(
-                LocalAuthPolicy::new(false, "Graphit Broker".into(), Duration::from_secs(120))
-                    .unwrap(),
-            ),
-        );
+    async fn login(&self, login: &LocalLogin, code: &str) -> CompletedLocalLogin {
         let code = broker_control::normalize_device_user_code(code).unwrap();
-        let LocalAuthStep::Complete(login) = auth
-            .begin(
-                proof,
+        let LocalAuthStep::Complete(login) = login
+            .password(
+                &self.store.control(None),
+                "alice",
+                PASSWORD,
+                None,
                 LocalAuthBinding::DeviceApprove(code.as_bytes()),
-                end(),
             )
             .await
             .unwrap()
@@ -350,14 +334,17 @@ async fn sqlite_device_malformed_and_original_lock() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sqlite_device_genuine_consent_two_owner_redemption() {
     let f = Fixture::new().await;
-    let engine = LocalPasswordEngine::new(
-        LocalPasswordHasher::new(Zeroizing::new(vec![43; 32].into_boxed_slice())).unwrap(),
-        n(1),
-        end(),
-    )
-    .await
-    .unwrap();
+    let engine = Arc::new(
+        LocalPasswordEngine::new(
+            LocalPasswordHasher::new(Zeroizing::new(vec![43; 32].into_boxed_slice())).unwrap(),
+            n(1),
+            end(),
+        )
+        .await
+        .unwrap(),
+    );
     let hash = engine.hash(PASSWORD, end()).await.unwrap();
+    let engine = broker_test_support::control::local_login_with(engine, false);
     f.db.execute("INSERT INTO local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES('alice','alice-subject','human',?1,'Alice','','','[]',1,0,1,?2,?2)",params![hash.as_str(),utc()]).unwrap();
     let codes = f.service().issue("graphit-cli", "", end()).await.unwrap();
     let mut consent = f

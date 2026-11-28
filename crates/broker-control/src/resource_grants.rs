@@ -1,40 +1,10 @@
 //! The resource grant rules as stored: plain rows assembled into one snapshot in Rust.
 use crate::{
-    ControlError,
     db::{self, Row, Sql, Tx},
     error::Error,
 };
 use broker_store::time::TimestampMicros;
-use std::{collections::BTreeMap, fmt};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ResourceGrantReadError {
-    MalformedStored,
-    Control(ControlError),
-}
-impl From<ControlError> for ResourceGrantReadError {
-    fn from(value: ControlError) -> Self {
-        Self::Control(value)
-    }
-}
-impl From<Error> for ResourceGrantReadError {
-    fn from(value: Error) -> Self {
-        if value.code == "corrupt_row" {
-            Self::MalformedStored
-        } else {
-            Self::Control(value.into())
-        }
-    }
-}
-impl fmt::Display for ResourceGrantReadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MalformedStored => f.write_str("malformed resource grant snapshot"),
-            Self::Control(error) => fmt::Display::fmt(error, f),
-        }
-    }
-}
-impl std::error::Error for ResourceGrantReadError {}
+use std::collections::BTreeMap;
 
 /// One stored rule. Raw selectors and capabilities only mean something once compiled.
 pub struct ResourceGrantRule {
@@ -104,22 +74,15 @@ impl ResourceGrantSnapshot {
 }
 broker_security::redacted!(ResourceGrantRule, ResourceGrantSnapshot);
 
-const STATE: &str = "SELECT revision,updated_at FROM resource_acl_state WHERE id=1";
-const RULES: &str =
-    "SELECT id,name,access_kind,principal,s3_route,created_at,updated_at FROM resource_grants";
-const CHILDREN: [&str; 4] = [
-    "SELECT grant_id,value FROM grant_capabilities",
-    "SELECT grant_id,value FROM grant_projects",
-    "SELECT grant_id,value FROM grant_s3_operations",
-    "SELECT grant_id,value FROM grant_s3_prefixes",
-];
-static STATE_SQL: Sql = Sql::new(STATE);
-static RULES_SQL: Sql = Sql::new(RULES);
+static STATE_SQL: Sql = Sql::new("SELECT revision,updated_at FROM resource_acl_state WHERE id=1");
+static RULES_SQL: Sql = Sql::new(
+    "SELECT id,name,access_kind,principal,s3_route,created_at,updated_at FROM resource_grants",
+);
 static CHILDREN_SQL: [Sql; 4] = [
-    Sql::new(CHILDREN[0]),
-    Sql::new(CHILDREN[1]),
-    Sql::new(CHILDREN[2]),
-    Sql::new(CHILDREN[3]),
+    Sql::new("SELECT grant_id,value FROM grant_capabilities"),
+    Sql::new("SELECT grant_id,value FROM grant_projects"),
+    Sql::new("SELECT grant_id,value FROM grant_s3_operations"),
+    Sql::new("SELECT grant_id,value FROM grant_s3_prefixes"),
 ];
 
 /// The current grants revision; every grant write increments it.
@@ -143,49 +106,6 @@ pub(crate) async fn read(tx: &mut Tx) -> Result<ResourceGrantSnapshot, Error> {
     }
     assemble(state, rules, children)
 }
-/// Every rule, in a read transaction of its own.
-pub(crate) async fn read_db(
-    db: &db::Db,
-    deadline: std::time::Instant,
-) -> Result<ResourceGrantSnapshot, ResourceGrantReadError> {
-    let mut tx = db.read(deadline).await?;
-    let snapshot = read(&mut tx).await?;
-    tx.commit().await?;
-    Ok(snapshot)
-}
-/// Reads the grants on a PostgreSQL connection held by a flow not yet on [`Tx`].
-pub(crate) async fn read_pg(
-    conn: &mut sqlx_postgres::PgConnection,
-) -> Result<ResourceGrantSnapshot, ResourceGrantReadError> {
-    let state = db::pg_select(conn, STATE).await?.into_iter().next();
-    let rules = db::pg_select(conn, RULES).await?;
-    let mut children: [Vec<Row>; 4] = Default::default();
-    for (rows, sql) in children.iter_mut().zip(CHILDREN) {
-        *rows = db::pg_select(conn, sql).await?;
-    }
-    Ok(assemble(
-        state.ok_or(ResourceGrantReadError::MalformedStored)?,
-        rules,
-        children,
-    )?)
-}
-/// Reads the grants on a SQLite connection held by a flow not yet on [`Tx`].
-pub(crate) fn read_sqlite(
-    conn: &rusqlite::Connection,
-) -> Result<ResourceGrantSnapshot, ResourceGrantReadError> {
-    let state = db::sqlite_select(conn, STATE)?.into_iter().next();
-    let rules = db::sqlite_select(conn, RULES)?;
-    let mut children: [Vec<Row>; 4] = Default::default();
-    for (rows, sql) in children.iter_mut().zip(CHILDREN) {
-        *rows = db::sqlite_select(conn, sql)?;
-    }
-    Ok(assemble(
-        state.ok_or(ResourceGrantReadError::MalformedStored)?,
-        rules,
-        children,
-    )?)
-}
-
 fn timestamp(value: i64) -> Result<TimestampMicros, Error> {
     TimestampMicros::new(value).map_err(db::corrupt)
 }

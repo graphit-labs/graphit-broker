@@ -100,9 +100,10 @@ async fn proof(
     request: &str,
     original: Instant,
 ) -> VerifiedUpstreamLogin {
-    let login = f.store.upstream_logins(verifier);
+    let login = f.store.control(None);
     let issued = login
-        .begin(
+        .begin_upstream_login(
+            verifier,
             FlowContinuation::OAuth {
                 provider_id: verifier.browser_options(end()).unwrap()[0].id.clone(),
                 request_id: request.into(),
@@ -113,7 +114,8 @@ async fn proof(
         .unwrap();
     let code = op.authorize(&issued).await;
     login
-        .complete(
+        .complete_upstream_login(
+            verifier,
             issued.state(),
             issued.browser_binding(),
             UpstreamLoginCallback::Code(&code),
@@ -319,15 +321,16 @@ async fn sqlite_h1_binding_owner_purpose_and_original() {
     };
     let issued = f
         .store
-        .upstream_logins(&v)
-        .begin(continuation(), end())
+        .control(None)
+        .begin_upstream_login(&v, continuation(), end())
         .await
         .unwrap();
     let code = op.authorize(&issued).await;
     let error = f
         .store
-        .upstream_logins(&v)
-        .complete(
+        .control(None)
+        .complete_upstream_login(
+            &v,
             issued.state(),
             &"A".repeat(43),
             UpstreamLoginCallback::Code(&code),
@@ -343,8 +346,9 @@ async fn sqlite_h1_binding_owner_purpose_and_original() {
     assert_eq!(op.token_hits(), 0);
     let login = f
         .store
-        .upstream_logins(&v)
-        .complete(
+        .control(None)
+        .complete_upstream_login(
+            &v,
             issued.state(),
             issued.browser_binding(),
             UpstreamLoginCallback::Code(&code),
@@ -362,8 +366,9 @@ async fn sqlite_h1_binding_owner_purpose_and_original() {
     assert!(auth.load(pending.request(), end()).await.unwrap().is_some());
     let admin = f
         .store
-        .upstream_logins(&v)
-        .begin(
+        .control(None)
+        .begin_upstream_login(
+            &v,
             FlowContinuation::Admin {
                 provider_id: v.browser_options(end()).unwrap()[0].id.clone(),
             },
@@ -374,8 +379,9 @@ async fn sqlite_h1_binding_owner_purpose_and_original() {
     let code = op.authorize(&admin).await;
     let admin = f
         .store
-        .upstream_logins(&v)
-        .complete(
+        .control(None)
+        .complete_upstream_login(
+            &v,
             admin.state(),
             admin.browser_binding(),
             UpstreamLoginCallback::Code(&code),
@@ -548,26 +554,8 @@ async fn sqlite_federated_current_trust_precedes_effects() {
     assert_eq!((op.token_hits(), op.userinfo_hits(), op.jwks_hits()), hits);
     f.close().await;
 }
-fn local_auth(f: &Fixture, required: bool) -> broker_control::SqliteLocalAuthService<'_> {
-    f.store.local_auth_service(
-        Arc::new(digester()),
-        Arc::new(LocalMfaProtector::new(Zeroizing::new(vec![47; 32].into_boxed_slice())).unwrap()),
-        Arc::new(
-            LocalAuthPolicy::new(required, "Graphit Broker".into(), Duration::from_secs(120))
-                .unwrap(),
-        ),
-    )
-}
-fn mfa_limiter() -> Arc<broker_control::LocalMfaAttemptLimiter> {
-    Arc::new(broker_control::LocalMfaAttemptLimiter::new(
-        broker_control::LocalMfaAttemptPolicy::new(
-            std::num::NonZeroU32::new(5).unwrap(),
-            Duration::from_secs(60),
-            Duration::from_secs(60),
-            n(16),
-        )
-        .unwrap(),
-    ))
+fn local_auth(f: &Fixture, required: bool) -> Arc<broker_control::LocalLogin> {
+    broker_test_support::control::local_login_with(f.engine.clone(), required)
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "genuine H1 and LOCAL same raw subject, native password change and enrollment with rollback"]
@@ -616,15 +604,16 @@ async fn sqlite_local_mutations_preserve_real_federated_grants() {
         [],
     )
     .unwrap();
-    let proof = f
-        .store
-        .local_password_verifier(&f.engine)
-        .verify("alice", PASSWORD, end())
-        .await
-        .unwrap();
+    let proof = PASSWORD;
     let auth = local_auth(&f, false);
     let LocalAuthStep::Pending(change) = auth
-        .begin(proof, LocalAuthBinding::AdminLogin, end())
+        .password(
+            &f.store.control(None),
+            "alice",
+            proof,
+            None,
+            LocalAuthBinding::AdminLogin,
+        )
         .await
         .unwrap()
     else {
@@ -656,17 +645,9 @@ async fn sqlite_local_mutations_preserve_real_federated_grants() {
     let before = unrevoked(&f);
     let next = "different synthetic native SQLite password";
     assert!(matches!(
-        auth.complete_password_change(
-            &f.engine,
-            change.challenge(),
-            LocalAuthBinding::AdminLogin,
-            next,
-            end()
-        )
+        auth.change_password(&f.store.control(None), change.challenge(), LocalAuthBinding::AdminLogin, next)
         .await,
-        Err(broker_control::LocalAuthError::Control(
-            ControlError::Storage
-        ))
+        Err(broker_control::LoginError::Failed(ref e)) if e.code == "storage"
     ));
     assert_eq!(
         f.db.query_row(
@@ -686,12 +667,11 @@ async fn sqlite_local_mutations_preserve_real_federated_grants() {
     )
     .unwrap();
     let LocalAuthStep::Complete(_) = auth
-        .complete_password_change(
-            &f.engine,
+        .change_password(
+            &f.store.control(None),
             change.challenge(),
             LocalAuthBinding::AdminLogin,
             next,
-            end(),
         )
         .await
         .unwrap()
@@ -729,14 +709,15 @@ async fn sqlite_local_mutations_preserve_real_federated_grants() {
         fed.oidc_subject()
     );
     let required = local_auth(&f, true);
-    let proof = f
-        .store
-        .local_password_verifier(&f.engine)
-        .verify("alice", next, end())
-        .await
-        .unwrap();
+    let proof = next;
     let LocalAuthStep::Pending(enroll) = required
-        .begin(proof, LocalAuthBinding::AdminLogin, end())
+        .password(
+            &f.store.control(None),
+            "alice",
+            proof,
+            None,
+            LocalAuthBinding::AdminLogin,
+        )
         .await
         .unwrap()
     else {
@@ -766,20 +747,17 @@ async fn sqlite_local_mutations_preserve_real_federated_grants() {
     .unwrap();
     let before = unrevoked(&f);
     let failed = required
-        .complete_mfa(
-            mfa_limiter(),
+        .mfa(
+            &f.store.control(None),
             enroll.challenge(),
             LocalAuthBinding::AdminLogin,
             &otp,
-            end(),
         )
         .await;
     assert!(
         matches!(
             failed,
-            Err(broker_control::LocalAuthError::Control(
-                ControlError::Storage
-            ))
+            Err(broker_control::LoginError::Failed(ref e)) if e.code == "storage"
         ),
         "invalid principal enrollment result: {failed:?}"
     );
@@ -808,7 +786,11 @@ async fn sqlite_local_mutations_preserve_real_federated_grants() {
     assert_eq!(unrevoked(&f), before);
     assert!(
         required
-            .load(enroll.challenge(), LocalAuthBinding::AdminLogin, end())
+            .load(
+                &f.store.control(None),
+                enroll.challenge(),
+                LocalAuthBinding::AdminLogin
+            )
             .await
             .is_ok()
     );
@@ -818,12 +800,11 @@ async fn sqlite_local_mutations_preserve_real_federated_grants() {
     )
     .unwrap();
     let LocalAuthStep::Complete(mut login) = required
-        .complete_mfa(
-            mfa_limiter(),
+        .mfa(
+            &f.store.control(None),
             enroll.challenge(),
             LocalAuthBinding::AdminLogin,
             &otp,
-            end(),
         )
         .await
         .unwrap()
@@ -973,8 +954,9 @@ async fn sqlite_federated_two_owners_and_userinfo_guards() {
 
     let bad = f
         .store
-        .upstream_logins(&v)
-        .begin(
+        .control(None)
+        .begin_upstream_login(
+            &v,
             FlowContinuation::OAuth {
                 provider_id: "missing".into(),
                 request_id: "x".repeat(43),
@@ -989,8 +971,9 @@ async fn sqlite_federated_two_owners_and_userinfo_guards() {
     ));
     let expired = f
         .store
-        .upstream_logins(&v)
-        .begin(
+        .control(None)
+        .begin_upstream_login(
+            &v,
             FlowContinuation::OAuth {
                 provider_id: v.browser_options(end()).unwrap()[0].id.clone(),
                 request_id: "x".repeat(43),
@@ -1004,8 +987,9 @@ async fn sqlite_federated_two_owners_and_userinfo_guards() {
     let hits = op.token_hits();
     let error = f
         .store
-        .upstream_logins(&v)
-        .complete(
+        .control(None)
+        .complete_upstream_login(
+            &v,
             expired.state(),
             expired.browser_binding(),
             UpstreamLoginCallback::Code("unused"),

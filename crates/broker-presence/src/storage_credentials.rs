@@ -75,6 +75,7 @@ pub fn storage_credentials_router(
         accept: Accept {
             native: true,
             local: Some(config.audience.clone()),
+            upstream: false,
             scopes: config.required_scopes.clone(),
         },
         issuer: issuer.ok_or(StorageCredentialsHttpConfigError)?,

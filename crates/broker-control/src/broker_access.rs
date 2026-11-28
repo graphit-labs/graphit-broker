@@ -402,9 +402,6 @@ impl VerifiedBrokerAccess<'_> {
     pub(crate) fn jti(&self) -> &str {
         &self.jti
     }
-    pub(crate) fn owned_by(&self, verifier: &BrokerAccessVerifier) -> bool {
-        std::ptr::eq(self.verifier, verifier)
-    }
     pub fn issuer(&self) -> &str {
         &self.verifier.issuer
     }

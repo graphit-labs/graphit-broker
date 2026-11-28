@@ -62,6 +62,7 @@ fn route<C>(
         accept: Accept {
             native: local_audience.is_none(),
             local: local_audience.clone(),
+            upstream: false,
             scopes,
         },
         config,

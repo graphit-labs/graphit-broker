@@ -1,6 +1,6 @@
 //! Browser authentication uses the configured resource owner's discovery and transport.
 use super::*;
-use crate::service::upstream_login::ConsumedUpstreamFlow;
+use crate::login_flow::ConsumedUpstreamFlow;
 use crate::{FlowContinuation, FlowPurpose};
 use oauth2::TokenResponse as _;
 use oauth2::{
@@ -262,9 +262,6 @@ impl VerifiedUpstreamLogin {
     }
     pub fn original(&self) -> Instant {
         self.original
-    }
-    pub(crate) fn expires_mono(&self) -> Instant {
-        self.expires_mono
     }
     pub fn check(&self, verifier: &UpstreamBearerVerifier) -> Result<(), ControlError> {
         if !Arc::ptr_eq(&self.owner, &verifier.browser_owner) || self.binding.len() != 43 {

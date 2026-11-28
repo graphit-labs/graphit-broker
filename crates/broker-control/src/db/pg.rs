@@ -118,17 +118,6 @@ pub(super) async fn raw(conn: &mut Conn, sql: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) async fn select(
-    conn: &mut sqlx_postgres::PgConnection,
-    sql: &'static str,
-) -> Result<Vec<Row>, Error> {
-    let rows = sqlx_core::query::query(sql)
-        .fetch_all(conn)
-        .await
-        .map_err(error)?;
-    rows.iter().map(row).collect()
-}
-
 fn row(row: &PgRow) -> Result<Row, Error> {
     (0..row.len())
         .map(|i| {

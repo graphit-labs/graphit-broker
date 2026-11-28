@@ -10,9 +10,9 @@ mod commit;
     dead_code,
     reason = "shared genuine cookie/MFA fixture also serves other suites"
 )]
-#[path = "../../broker-control/tests/support/admin_cookie.rs"]
+#[path = "support/admin_cookie.rs"]
 mod cookie;
-#[path = "../../broker-control/tests/support/admin_federated_read.rs"]
+#[path = "support/admin_federated_read.rs"]
 mod federated;
 #[path = "support/admin_native.rs"]
 mod native;
@@ -114,42 +114,7 @@ async fn broker_admin_projects_http_contract() {
         n(8192),
     )
     .unwrap();
-    let other = broker_control::BrokerAccessVerifier::new(
-        &broker_issuer,
-        AUDIENCE,
-        None,
-        signer.jwks(),
-        n(8192),
-    )
-    .unwrap();
-    let proof = configured.verify(&jwt, &[], deadline()).unwrap();
-    let reader =
-        h.f.store
-            .admin_reads(broker_control::AdminReadLimits {
-                authorization: cookie::limits().authorization,
-                grants_json_bytes: n(65536),
-                response_json_bytes: n(65536),
-            })
-            .unwrap();
-    assert!(matches!(
-        reader
-            .read(
-                broker_control::AdminReadAuthentication::Broker {
-                    verifier: &other,
-                    proof
-                },
-                broker_control::AdminReadRequest::Projects {
-                    provider_command: "literal"
-                },
-                deadline()
-            )
-            .await,
-        Err(broker_control::AdminReadError::Authorization(
-            broker_control::AdminBrokerSessionError::Authentication(
-                broker_control::BrokerAccessError::InvalidToken
-            )
-        ))
-    ));
+    configured.verify(&jwt, &[], deadline()).unwrap();
     // Current SQL attributes replace stale LOCAL JWT profile fields.
     h.f.admin.execute("UPDATE public.local_users SET organization='current' WHERE username='alice'; INSERT INTO public.resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at) VALUES('current','current','organization','current','',0,0); INSERT INTO public.grant_capabilities(grant_id,value) VALUES('current','hub'); INSERT INTO public.grant_projects(grant_id,value) VALUES('current','01M1YEAE1WYMWG9KJKV1XQC4T5')").await.unwrap();
     let value = document(h.request("projects", Method::GET, None, Some(&jwt)).await).await;
@@ -556,12 +521,14 @@ async fn broker_admin_federated_read_http_contract() {
         )
     })
     .await;
-    let verifier = broker_control::UpstreamBearerVerifier::new(
-        &format!("http://{}", h.addr),
-        n(16384),
-        vec![federated::provider(&issuer)],
-    )
-    .unwrap();
+    let verifier = std::sync::Arc::new(
+        broker_control::UpstreamBearerVerifier::new(
+            &format!("http://{}", h.addr),
+            n(16384),
+            vec![federated::provider(&issuer)],
+        )
+        .unwrap(),
+    );
     let cookie = federated::issue(&h.f.store, &verifier, &issuer).await;
     // Existing SessionRead still uses its own action through the same current
     // cookie observer; this is consumer coverage, not an H1/H2 producer replay.

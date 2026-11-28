@@ -107,22 +107,9 @@ oidc:                                     # the Broker's own OpenID Provider
 administration:
   enabled: true
   request_timeout: 5s
-  username_bytes: 128
-  subject_bytes: 512
-  role_bytes: 128
-  roles: 16
-  rows: 500
-  profile_json_bytes: 8192
-  grants_json_bytes: 262144
   response_json_bytes: 1048576
   cookie:
     enabled: true
-    text_bytes: 2048
-    csrf_bytes: 43
-    team_bytes: 512
-    max_teams: 64
-    teams_json_bytes: 16384
-    roles_json_bytes: 8192
 
 storage:
   routes:
@@ -322,11 +309,14 @@ The Broker's own OpenID Provider, used by Graphit Code to sign people in.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Mounts the console and admin API |
-| `request_timeout`, `username_bytes`, `subject_bytes`, `role_bytes`, `roles`, `rows`, `profile_json_bytes`, `grants_json_bytes`, `response_json_bytes` | required | Limits for admin reads and writes |
+| `request_timeout` | required | Time limit of each admin request |
+| `response_json_bytes` | required | Largest admin response document |
 | `session_ttl` | `8h` | Console session lifetime |
 | `cookie_secure` | `true` | `false` is accepted only with an `http://` loopback `public_url` |
-| `cookie` | optional | Browser cookie sessions for the console: `enabled`, `text_bytes`, `csrf_bytes`, `team_bytes`, `max_teams`, `teams_json_bytes`, `roles_json_bytes` |
-| `local_bearer` | optional | Accept local access and service credentials on the admin API: `enabled`, `audience`, `identity_json_bytes`, `required_scopes` |
+| `cookie` | optional | Browser cookie sessions for the console: `enabled` |
+| `local_bearer` | optional | Accept local access and service credentials on the admin API: `enabled`, `audience`, `required_scopes` |
+
+Older per-field limits (`username_bytes`, `subject_bytes`, `role_bytes`, `roles`, `rows`, `profile_json_bytes`, `grants_json_bytes`, the cookie's `*_bytes` and `max_teams`, and `local_bearer.identity_json_bytes`) are still accepted and ignored.
 | `cli.provider_name` | `organization-broker` | Name used in the Graphit CLI commands that the console shows |
 | `cli.profile_name` | same as `provider_name` | Profile name in those commands |
 

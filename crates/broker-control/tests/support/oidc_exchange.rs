@@ -1,14 +1,12 @@
 //! Genuinely admitted P2a → password → LOCAL completion → P2b code for P3 fixtures.
 use crate::support::{self, Fixture, deadline, n};
 use broker_control::{
-    AuthorizedOidcAuthorization, ConnectionLimits, LocalAuthPolicy, LocalAuthStep,
-    LocalPasswordEngine, OidcAuthorizationConfiguration, OidcAuthorizationInput,
-    OidcAuthorizationLimits, OidcAuthorizationPolicy, PostgresConfig, PostgresControlStore,
-    PostgresCredentials, PostgresEndpoint, PreparedOidcLogin,
+    AuthorizedOidcAuthorization, ConnectionLimits, LocalAuthStep, LocalLogin, LocalPasswordEngine,
+    OidcAuthorizationConfiguration, OidcAuthorizationInput, OidcAuthorizationLimits,
+    OidcAuthorizationPolicy, PostgresConfig, PostgresControlStore, PostgresCredentials,
+    PostgresEndpoint, PreparedOidcLogin,
 };
-use broker_security::{
-    CredentialDigester, DigestLimits, LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher,
-};
+use broker_security::{CredentialDigester, DigestLimits, LocalAuthBinding, LocalPasswordHasher};
 use sqlx_core::{connection::Connection, executor::Executor};
 use sqlx_postgres::PgConnection;
 use std::{
@@ -82,10 +80,14 @@ pub struct OidcFixture {
     pub store: Arc<PostgresControlStore>,
     pub admin: PgConnection,
     pub policy: Arc<OidcAuthorizationPolicy>,
-    pub engine: LocalPasswordEngine,
+    #[allow(
+        dead_code,
+        reason = "device consumers build an MFA login over the same engine"
+    )]
+    pub engine: Arc<LocalPasswordEngine>,
     digester: CredentialDigester,
-    protector: LocalMfaProtector,
-    login_policy: LocalAuthPolicy,
+    /// Local sign-in without MFA over `engine`.
+    pub login: Arc<LocalLogin>,
 }
 impl OidcFixture {
     pub async fn new() -> Self {
@@ -104,13 +106,15 @@ impl OidcFixture {
         .await
         .unwrap();
         assert!(ordinary);
-        let engine = LocalPasswordEngine::new(
-            LocalPasswordHasher::new(Zeroizing::new(vec![29; 32].into_boxed_slice())).unwrap(),
-            n(1),
-            deadline(),
-        )
-        .await
-        .unwrap();
+        let engine = Arc::new(
+            LocalPasswordEngine::new(
+                LocalPasswordHasher::new(Zeroizing::new(vec![29; 32].into_boxed_slice())).unwrap(),
+                n(1),
+                deadline(),
+            )
+            .await
+            .unwrap(),
+        );
         let hash = engine.hash(PASSWORD, deadline()).await.unwrap();
         sqlx_core::query::query("INSERT INTO public.local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES('alice','alice-subject','human',$1,'Alice','alice@example.invalid','org','[\"engineering\"]',1,0,1,$2,$2)")
             .bind(hash.as_str()).bind(micros()).execute(&mut admin).await.unwrap();
@@ -121,16 +125,9 @@ impl OidcFixture {
             store,
             admin,
             policy: Arc::new(policy()),
-            engine,
             digester: digester(),
-            protector: LocalMfaProtector::new(Zeroizing::new(vec![51; 32].into_boxed_slice()))
-                .unwrap(),
-            login_policy: LocalAuthPolicy::new(
-                false,
-                "Graphit Broker".into(),
-                Duration::from_secs(600),
-            )
-            .unwrap(),
+            login: broker_test_support::control::local_login_with(engine.clone(), false),
+            engine,
         }
     }
     pub async fn code(&self, dynamic: bool, offline: bool) -> AuthorizedOidcAuthorization {
@@ -174,19 +171,14 @@ impl OidcFixture {
             )
             .await
             .unwrap();
-        let proof = self
-            .store
-            .local_password_verifier(&self.engine)
-            .verify(username, PASSWORD, deadline())
-            .await
-            .unwrap();
         let step = self
-            .store
-            .local_auth_service(&self.digester, &self.protector, &self.login_policy)
-            .begin(
-                proof,
+            .login
+            .password(
+                &self.store.control(None),
+                username,
+                PASSWORD,
+                None,
                 LocalAuthBinding::OauthAuthorize(pending.request().as_bytes()),
-                deadline(),
             )
             .await
             .unwrap();

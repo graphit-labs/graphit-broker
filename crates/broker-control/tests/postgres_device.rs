@@ -8,17 +8,15 @@ mod oidc;
 use broker_control::{
     BrokerAccessIssuer, BrokerAccessVerifier, CompletedLocalLogin, ControlError,
     DeviceAuthorizationCodes, DeviceAuthorizationPolicy, DeviceConsent, DeviceError as Error,
-    LocalAuthPolicy, LocalAuthStep, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy,
-    OidcTokenExchangeError as Protocol, PostgresControlStore,
+    LocalAuthStep, OidcTokenExchangeError as Protocol, PostgresControlStore,
 };
-use broker_security::{LocalAuthBinding, LocalMfaProtector, TokenKind};
+use broker_security::{LocalAuthBinding, TokenKind};
 use broker_test_support::postgres as support;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use oidc::{AUDIENCE, ISSUER, OidcFixture, PASSWORD};
 use serde_json::Value;
 use sqlx_core::{connection::Connection, executor::Executor, row::Row};
 use std::{
-    num::NonZeroU32,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -52,19 +50,9 @@ fn complete(step: LocalAuthStep) -> CompletedLocalLogin {
     }
 }
 async fn login(f: &OidcFixture, context: LocalAuthBinding<'_>) -> CompletedLocalLogin {
-    let proof = f
-        .store
-        .local_password_verifier(&f.engine)
-        .verify("alice", PASSWORD, deadline())
-        .await
-        .unwrap();
-    let d = oidc::digester();
-    let m = LocalMfaProtector::new(Zeroizing::new(vec![51; 32].into_boxed_slice())).unwrap();
-    let p = LocalAuthPolicy::new(false, "Graphit Broker".into(), Duration::from_secs(600)).unwrap();
     complete(
-        f.store
-            .local_auth_service(&d, &m, &p)
-            .begin(proof, context, deadline())
+        f.login
+            .password(&f.store.control(None), "alice", PASSWORD, None, context)
             .await
             .unwrap(),
     )
@@ -477,22 +465,15 @@ async fn postgres_device_recovery_consent_contract() {
     let s = store.device_authorizations(&authorization, &p, &i).unwrap();
     let c = s.issue("graphit-cli", "", deadline()).await.unwrap();
     let normalized = broker_control::normalize_device_user_code(c.user_code()).unwrap();
-    let d = oidc::digester();
-    let m = LocalMfaProtector::new(Zeroizing::new(vec![51; 32].into_boxed_slice())).unwrap();
-    let local =
-        LocalAuthPolicy::new(true, "Graphit Broker".into(), Duration::from_secs(600)).unwrap();
-    let auth = store.local_auth_service(&d, &m, &local);
-    let proof = f
-        .store
-        .local_password_verifier(&f.engine)
-        .verify("alice", PASSWORD, deadline())
-        .await
-        .unwrap();
+    let auth = broker_test_support::control::local_login_with(f.engine.clone(), true);
+    let control = store.control(None);
     let LocalAuthStep::Pending(pending) = auth
-        .begin(
-            proof,
+        .password(
+            &control,
+            "alice",
+            PASSWORD,
+            None,
             LocalAuthBinding::DeviceApprove(normalized.as_bytes()),
-            deadline(),
         )
         .await
         .unwrap()
@@ -500,23 +481,13 @@ async fn postgres_device_recovery_consent_contract() {
         panic!("real enrollment required");
     };
     let sdk = totp_rs::Totp::from_url(pending.enrollment().unwrap().otpauth_uri()).unwrap();
-    let limiter = LocalMfaAttemptLimiter::new(
-        LocalMfaAttemptPolicy::new(
-            NonZeroU32::new(5).unwrap(),
-            Duration::from_secs(60),
-            Duration::from_secs(60),
-            n(2),
-        )
-        .unwrap(),
-    );
     let code = sdk.generate(oidc::micros() as u64 / 1_000_000).to_string();
     let login = complete(
-        auth.complete_mfa(
-            &limiter,
+        auth.mfa(
+            &control,
             pending.challenge(),
             LocalAuthBinding::DeviceApprove(normalized.as_bytes()),
             &code,
-            deadline(),
         )
         .await
         .unwrap(),
@@ -551,9 +522,9 @@ async fn postgres_device_recovery_consent_contract() {
     assert!(consent.take_recovery_codes().is_none());
     assert!(
         auth.load(
+            &control,
             consent.secret(deadline()).unwrap(),
             LocalAuthBinding::DeviceApprove(normalized.as_bytes()),
-            deadline()
         )
         .await
         .is_err(),

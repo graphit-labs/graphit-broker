@@ -111,8 +111,12 @@ async fn issued(
     request: &str,
 ) -> IssuedUpstreamAuthorization {
     f.store
-        .upstream_logins(verifier)
-        .begin(federated::continuation(verifier, request), deadline())
+        .control(None)
+        .begin_upstream_login(
+            verifier,
+            federated::continuation(verifier, request),
+            deadline(),
+        )
         .await
         .unwrap()
 }
@@ -461,8 +465,9 @@ async fn broker_oidc_browser_callback_uncertainty_contract() {
     let oauth = issued(&f, &verifier, oauth_pending.request()).await;
     let admin = f
         .store
-        .upstream_logins(&verifier)
-        .begin(
+        .control(None)
+        .begin_upstream_login(
+            &verifier,
             FlowContinuation::Admin {
                 provider_id: verifier.browser_options(deadline()).unwrap()[0].id.clone(),
             },
@@ -718,8 +723,9 @@ async fn rp_issue(state: &BrowserRp, literal_state: &str) -> IssuedUpstreamAutho
         .unwrap();
     state
         .store
-        .upstream_logins(&state.verifier)
-        .begin(
+        .control(None)
+        .begin_upstream_login(
+            &state.verifier,
             federated::continuation(&state.verifier, pending.request()),
             original,
         )

@@ -1,5 +1,5 @@
 //! Fixed-provider HTTPS CAPTCHA admission. Provider data never authenticates a user.
-use crate::ControlError;
+use crate::error::Error;
 use broker_security::LocalAuthPurpose;
 use reqwest::{Client, redirect::Policy};
 use serde::Serialize;
@@ -98,14 +98,15 @@ impl fmt::Debug for LocalCaptcha {
 }
 pub(crate) enum CaptchaFailure {
     Required,
-    Control(ControlError),
+    Failed(Error),
 }
 impl LocalCaptcha {
     pub fn new(
         configuration: LocalCaptchaConfiguration,
         workers: NonZeroUsize,
         saturation_multiplier: NonZeroUsize,
-    ) -> Result<Self, ControlError> {
+    ) -> Result<Self, Error> {
+        let invalid = || Error::invalid("configuration", "invalid CAPTCHA configuration");
         let enabled = match configuration {
             LocalCaptchaConfiguration::Disabled => None,
             LocalCaptchaConfiguration::Enabled {
@@ -116,11 +117,11 @@ impl LocalCaptcha {
                 trigger_multiplier,
                 verification_timeout,
             } => {
-                let hostname = public_url.host_str().ok_or(ControlError::Configuration)?;
+                let hostname = public_url.host_str().ok_or_else(invalid)?;
                 let maximum = workers
                     .get()
                     .checked_mul(saturation_multiplier.get())
-                    .ok_or(ControlError::Configuration)?;
+                    .ok_or_else(invalid)?;
                 if site_key.trim().is_empty()
                     || secret_key.trim().is_empty()
                     || !matches!(public_url.scheme(), "http" | "https")
@@ -132,12 +133,12 @@ impl LocalCaptcha {
                     || !(Duration::from_millis(500)..=Duration::from_secs(10))
                         .contains(&verification_timeout)
                 {
-                    return Err(ControlError::Configuration);
+                    return Err(invalid());
                 }
                 let threshold =
                     ((workers.get() as f64 * trigger_multiplier).ceil() as usize).max(1);
                 if threshold > maximum {
-                    return Err(ControlError::Configuration);
+                    return Err(invalid());
                 }
                 Some(EnabledCaptcha {
                     provider,
@@ -151,7 +152,7 @@ impl LocalCaptcha {
                     client: Client::builder()
                         .redirect(Policy::none())
                         .build()
-                        .map_err(|_| ControlError::Configuration)?,
+                        .map_err(|_| invalid())?,
                 })
             }
         };
@@ -181,7 +182,7 @@ impl LocalCaptcha {
         original: Instant,
     ) -> Result<(), CaptchaFailure> {
         if Instant::now() >= original {
-            return Err(CaptchaFailure::Control(ControlError::Deadline));
+            return Err(CaptchaFailure::Failed(Error::deadline()));
         }
         let Some(enabled) = &self.enabled else {
             return Ok(());
@@ -193,7 +194,7 @@ impl LocalCaptcha {
         let proof = Zeroizing::new(proof.to_owned());
         let end = Instant::now()
             .checked_add(enabled.timeout)
-            .ok_or(CaptchaFailure::Control(ControlError::Configuration))?
+            .ok_or_else(|| CaptchaFailure::Failed(Error::deadline()))?
             .min(original);
         let operation = async {
             let mut response = enabled
@@ -244,7 +245,7 @@ impl LocalCaptcha {
             .map_err(|_| CaptchaFailure::Required)
             .and_then(|result| result);
         if Instant::now() >= original {
-            return Err(CaptchaFailure::Control(ControlError::Deadline));
+            return Err(CaptchaFailure::Failed(Error::deadline()));
         }
         if Instant::now() >= end {
             return Err(CaptchaFailure::Required);

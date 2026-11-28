@@ -23,7 +23,7 @@ pub(super) struct Decoded {
 pub(super) fn decode(
     bytes: &[u8],
     config: &EmbeddingsHttpConfig,
-    proof: &mut ModelAdmission<'_>,
+    proof: &mut ModelAdmission,
     cancel: &Cancellation,
 ) -> Result<Decoded, WireError> {
     check(proof, cancel)?;
@@ -60,13 +60,13 @@ pub(super) fn decode(
     }
     Ok(Decoded { inputs, input_type })
 }
-struct Inputs<'a, 'p> {
+struct Inputs<'a> {
     config: &'a EmbeddingsHttpConfig,
-    proof: &'a mut ModelAdmission<'p>,
+    proof: &'a mut ModelAdmission,
     cancel: &'a Cancellation,
     first: &'a mut Option<WireError>,
 }
-impl<'de> DeserializeSeed<'de> for Inputs<'_, '_> {
+impl<'de> DeserializeSeed<'de> for Inputs<'_> {
     type Value = Vec<String>;
     fn deserialize<D: serde::Deserializer<'de>>(
         self,
@@ -75,7 +75,7 @@ impl<'de> DeserializeSeed<'de> for Inputs<'_, '_> {
         deserializer.deserialize_any(self)
     }
 }
-impl Inputs<'_, '_> {
+impl Inputs<'_> {
     fn text<E: de::Error>(&mut self, value: String, total: &mut usize) -> Result<String, E> {
         if let Err(error) = check(self.proof, self.cancel) {
             *self.first = Some(error);
@@ -94,7 +94,7 @@ impl Inputs<'_, '_> {
         Ok(value)
     }
 }
-impl<'de> Visitor<'de> for Inputs<'_, '_> {
+impl<'de> Visitor<'de> for Inputs<'_> {
     type Value = Vec<String>;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a string or bounded list of strings")

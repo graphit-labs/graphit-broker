@@ -1,5 +1,4 @@
 //! Broker-wide instruction drafts and the authenticated sync projection.
-use crate::{HttpFailure, authentication_failure, bearer};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Request, State},
@@ -8,8 +7,8 @@ use axum::{
     routing::get,
 };
 use broker_control::{
-    BrokerAccessError, BrokerAccessVerifier, PostgresControlStore, SqliteControlStore,
-    SystemAction, SystemPermission, UpstreamBearerVerifier,
+    Accept, AdminAccess, AdminCredential, AdminSession, Control, Error, ErrorKind, SystemAction,
+    SystemPermission,
 };
 use graphit_core::{
     file_lock::Cancellation,
@@ -18,13 +17,49 @@ use graphit_core::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
 const MAX_BYTES: usize = 512 * 1024;
+
+/// A `{"error":{"code"}}` failure of these routes.
+struct HttpFailure {
+    status: StatusCode,
+    code: &'static str,
+}
+impl HttpFailure {
+    const fn new(status: StatusCode, code: &'static str) -> Self {
+        Self { status, code }
+    }
+    const fn unauthenticated() -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "unauthenticated")
+    }
+}
+impl IntoResponse for HttpFailure {
+    fn into_response(self) -> Response {
+        let message = match self.status {
+            StatusCode::UNAUTHORIZED => "authentication required",
+            StatusCode::FORBIDDEN => "access denied",
+            _ => "the instructions are unavailable",
+        };
+        let mut error = Error::new(ErrorKind::Invalid, self.code, message);
+        error.status = Some(self.status);
+        error.into_response()
+    }
+}
+/// Generic authentication failures as these routes report them.
+fn failed(error: Error) -> HttpFailure {
+    match (error.kind, error.code) {
+        (_, "deadline") => HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"),
+        (ErrorKind::Unauthenticated, _) => HttpFailure::unauthenticated(),
+        (_, "insufficient_scope") => HttpFailure::new(StatusCode::FORBIDDEN, "insufficient_scope"),
+        (_, "forbidden") => HttpFailure::new(StatusCode::FORBIDDEN, "instructions_forbidden"),
+        (_, "csrf_failed") => HttpFailure::new(StatusCode::FORBIDDEN, "csrf_failed"),
+        _ => unavailable(),
+    }
+}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,29 +139,20 @@ fn save(path: &Path, mut next: Document) -> Result<Document, HttpFailure> {
     Ok(next)
 }
 
-#[derive(Clone)]
-pub enum InstructionStore {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
 pub struct InstructionHttpConfig {
     pub file: PathBuf,
     pub timeout: Duration,
+    /// Local opaque bearers for this audience may read the enabled templates.
     pub audience: String,
-    pub identity_json_bytes: NonZeroUsize,
-    pub cookie: crate::AdminCookieHttpConfig,
 }
 struct Shared {
-    store: InstructionStore,
-    verifier: Arc<BrokerAccessVerifier>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
+    control: Arc<Control>,
     config: InstructionHttpConfig,
 }
 
+/// `/v1/agent-instructions` for clients; the admin read/write routes take admin cookies.
 pub fn instruction_overrides_router(
-    store: InstructionStore,
-    verifier: Arc<BrokerAccessVerifier>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
+    control: Arc<Control>,
     config: InstructionHttpConfig,
 ) -> Router {
     Router::new()
@@ -137,12 +163,7 @@ pub fn instruction_overrides_router(
         )
         .layer(DefaultBodyLimit::max(MAX_BYTES))
         .layer(crate::http::no_store_layer())
-        .with_state(Arc::new(Shared {
-            store,
-            verifier,
-            upstream,
-            config,
-        }))
+        .with_state(Arc::new(Shared { control, config }))
 }
 
 async fn read_document(state: &Shared, end: std::time::Instant) -> Result<Document, HttpFailure> {
@@ -157,45 +178,22 @@ async fn sync(
     State(state): State<Arc<Shared>>,
     headers: HeaderMap,
 ) -> Result<Response, HttpFailure> {
-    let bearer = bearer(&headers).map_err(|_| HttpFailure::unauthenticated())?;
-    let raw = bearer.token();
+    let bearer = crate::http::optional_bearer(&headers)
+        .ok()
+        .flatten()
+        .ok_or_else(HttpFailure::unauthenticated)?;
     let end = deadline(state.config.timeout)?;
-    let config = &state.config;
-    if raw.starts_with("gb_at_") || raw.starts_with("gb_sc_") {
-        let result = match &state.store {
-            InstructionStore::Postgres(store) => {
-                store
-                    .local_bearer_verifier(&config.audience, config.identity_json_bytes)
-                    .map_err(authentication_failure)?
-                    .verify(raw, &[], end)
-                    .await
-            }
-            InstructionStore::Sqlite(store) => {
-                store
-                    .local_bearer_verifier(&config.audience, config.identity_json_bytes)
-                    .map_err(authentication_failure)?
-                    .verify(raw, &[], end)
-                    .await
-            }
-        };
-        result.map_err(authentication_failure)?;
-    } else {
-        state
-            .verifier
-            .verify(raw, &[], end)
-            .map_err(|error| match error {
-                BrokerAccessError::InvalidToken | BrokerAccessError::Expired => {
-                    HttpFailure::unauthenticated()
-                }
-                BrokerAccessError::InsufficientScope => {
-                    HttpFailure::new(StatusCode::FORBIDDEN, "insufficient_scope")
-                }
-                BrokerAccessError::InvalidConfiguration => unavailable(),
-                BrokerAccessError::Deadline => {
-                    HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline")
-                }
-            })?;
-    }
+    let accept = Accept {
+        native: true,
+        local: Some(state.config.audience.clone()),
+        ..Accept::default()
+    };
+    crate::http::within(
+        state.config.timeout,
+        state.control.authenticate(bearer.token(), &accept),
+    )
+    .await
+    .map_err(failed)?;
     let document = read_document(&state, end).await?;
     let templates = document
         .templates
@@ -209,52 +207,27 @@ async fn admin_session(
     state: &Shared,
     headers: &HeaderMap,
     write: bool,
-) -> Result<(broker_control::AdminCookieReadSession, std::time::Instant), HttpFailure> {
-    let raw = crate::admin_session::cookie_credential(headers)
+) -> Result<(AdminSession, std::time::Instant), HttpFailure> {
+    let raw = crate::admin::cookie_credential(headers)
         .map_err(|_| HttpFailure::unauthenticated())?
         .ok_or_else(HttpFailure::unauthenticated)?;
     let end = deadline(state.config.timeout)?;
-    let cookie = state.config.cookie;
-    let session = match &state.store {
-        InstructionStore::Postgres(store) => {
-            store
-                .admin_cookie_sessions(cookie.limits, cookie.policy, state.upstream.as_deref())
-                .map_err(|_| unavailable())?
-                .read(&raw, end)
-                .await
-        }
-        InstructionStore::Sqlite(store) => {
-            store
-                .admin_cookie_sessions(cookie.limits, cookie.policy, state.upstream.clone())
-                .map_err(|_| unavailable())?
-                .read(&raw, end)
-                .await
-        }
-    }
-    .map_err(|error| match error {
-        broker_control::AdminCookieSessionError::Control(
-            broker_control::ControlError::Deadline,
-        ) => HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"),
-        broker_control::AdminCookieSessionError::MalformedCookie
-        | broker_control::AdminCookieSessionError::Unauthorized
-        | broker_control::AdminCookieSessionError::Control(
-            broker_control::ControlError::SessionExpired,
-        ) => HttpFailure::unauthenticated(),
-        broker_control::AdminCookieSessionError::Forbidden => {
-            HttpFailure::new(StatusCode::FORBIDDEN, "instructions_forbidden")
-        }
-        _ => unavailable(),
-    })?;
-    let all = session.permissions().contains(&SystemPermission::All);
-    let admin = all || session.roles().iter().any(|role| role == "admin");
-    let allowed = if write {
-        admin
-    } else {
-        admin
-            || session
-                .permissions()
-                .contains(&SystemPermission::Action(SystemAction::ConfigurationRead))
+    let access = AdminAccess {
+        cookies: true,
+        ..AdminAccess::default()
     };
+    let session = crate::http::within(
+        state.config.timeout,
+        state
+            .control
+            .admin_session(AdminCredential::Cookie(&raw), &access),
+    )
+    .await
+    .map_err(failed)?;
+    let admin = session.permissions.contains(&SystemPermission::All)
+        || session.roles.iter().any(|role| role == "admin");
+    let allowed = admin
+        || (!write && session.allows(SystemPermission::Action(SystemAction::ConfigurationRead)));
     if !allowed {
         return Err(HttpFailure::new(
             StatusCode::FORBIDDEN,
@@ -262,11 +235,9 @@ async fn admin_session(
         ));
     }
     if write {
-        let mut values = headers.get_all("x-csrf-token").iter();
-        let value = values.next().and_then(|v| v.to_str().ok());
-        if values.next().is_some() || !session.csrf_matches(value) {
-            return Err(HttpFailure::new(StatusCode::FORBIDDEN, "csrf_failed"));
-        }
+        session
+            .check_csrf(crate::admin::csrf_header(headers))
+            .map_err(failed)?;
     }
     Ok((session, end))
 }
@@ -275,18 +246,14 @@ async fn admin_read(
     State(state): State<Arc<Shared>>,
     headers: HeaderMap,
 ) -> Result<Json<Document>, HttpFailure> {
-    let (session, end) = admin_session(&state, &headers, false).await?;
-    let document = read_document(&state, end).await?;
-    session
-        .check()
-        .map_err(|_| HttpFailure::unauthenticated())?;
-    Ok(Json(document))
+    let (_, end) = admin_session(&state, &headers, false).await?;
+    Ok(Json(read_document(&state, end).await?))
 }
 async fn admin_write(
     State(state): State<Arc<Shared>>,
     mut request: Request,
 ) -> Result<Json<Document>, HttpFailure> {
-    let (session, end) = admin_session(&state, request.headers(), true).await?;
+    let (_, end) = admin_session(&state, request.headers(), true).await?;
     DefaultBodyLimit::max(MAX_BYTES).apply(&mut request);
     let Json(input) =
         tokio::time::timeout_at(end.into(), Json::<Document>::from_request(request, &state))
@@ -295,7 +262,7 @@ async fn admin_write(
             .map_err(|error| HttpFailure::new(error.status(), "invalid_instruction_document"))?;
     let file = state.config.file.clone();
     tokio::task::spawn_blocking(move || {
-        if std::time::Instant::now() >= end || session.check().is_err() {
+        if std::time::Instant::now() >= end {
             return Err(HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"));
         }
         save(&file, input).map(Json)

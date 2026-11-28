@@ -25,7 +25,7 @@ pub(super) struct Decoded {
 pub(super) fn decode(
     bytes: &[u8],
     config: &RerankHttpConfig,
-    proof: &mut ModelAdmission<'_>,
+    proof: &mut ModelAdmission,
     cancel: &Cancellation,
 ) -> Result<Decoded, WireError> {
     check(proof, cancel)?;
@@ -73,19 +73,19 @@ pub(super) fn decode(
         top_n,
     })
 }
-struct Documents<'a, 'p> {
+struct Documents<'a> {
     config: &'a RerankHttpConfig,
-    proof: &'a mut ModelAdmission<'p>,
+    proof: &'a mut ModelAdmission,
     cancel: &'a Cancellation,
     first: &'a mut Option<WireError>,
 }
-impl<'de> DeserializeSeed<'de> for Documents<'_, '_> {
+impl<'de> DeserializeSeed<'de> for Documents<'_> {
     type Value = Vec<String>;
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
         d.deserialize_seq(self)
     }
 }
-impl<'de> Visitor<'de> for Documents<'_, '_> {
+impl<'de> Visitor<'de> for Documents<'_> {
     type Value = Vec<String>;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a bounded document list")

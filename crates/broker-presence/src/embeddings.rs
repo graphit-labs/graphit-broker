@@ -12,10 +12,9 @@ use axum::{
     routing::post,
 };
 use broker_control::{
-    BrokerAccessVerifier, ControlError, EmbeddingCacheEntry, EmbeddingCacheError,
-    EmbeddingCacheKey, EmbeddingCacheLimits, EmbeddingCacheProvenance, ModelAdmission,
-    ModelAdmissionError, ModelAdmissionLimits, PostgresControlStore, SqliteControlStore,
-    UpstreamBearerVerifier, new_admin_request_id,
+    Control, ControlError, EmbeddingCacheEntry, EmbeddingCacheError, EmbeddingCacheKey,
+    EmbeddingCacheLimits, EmbeddingCacheProvenance, Error, ErrorKind, ModelAdmission, ModelKind,
+    PostgresControlStore, SqliteControlStore, new_admin_request_id,
 };
 use graphit_core::file_lock::Cancellation;
 use serde::Serialize;
@@ -56,7 +55,6 @@ pub struct EmbeddingsHttpConfig {
     pub request_timeout: Duration,
     pub local_audience: String,
     pub required_scopes: Vec<String>,
-    pub admission_limits: ModelAdmissionLimits,
     pub cache_limits: EmbeddingCacheLimits,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -77,36 +75,32 @@ enum Store {
     Sqlite(Arc<SqliteControlStore>),
 }
 struct EmbeddingsState {
+    control: Arc<Control>,
     store: Store,
-    verifier: Arc<BrokerAccessVerifier>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
     config: EmbeddingsHttpConfig,
     backend: Arc<EmbeddingBackend>,
     revision_header: HeaderValue,
     dimensions_header: HeaderValue,
 }
 pub fn postgres_embeddings_router(
+    control: Arc<Control>,
     store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
     config: EmbeddingsHttpConfig,
     backend: Arc<EmbeddingBackend>,
 ) -> Result<Router, EmbeddingsError> {
-    router(Store::Postgres(store), verifier, upstream, config, backend)
+    router(control, Store::Postgres(store), config, backend)
 }
 pub fn sqlite_embeddings_router(
+    control: Arc<Control>,
     store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
     config: EmbeddingsHttpConfig,
     backend: Arc<EmbeddingBackend>,
 ) -> Result<Router, EmbeddingsError> {
-    router(Store::Sqlite(store), verifier, upstream, config, backend)
+    router(control, Store::Sqlite(store), config, backend)
 }
 fn router(
+    control: Arc<Control>,
     store: Store,
-    verifier: Arc<BrokerAccessVerifier>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
     config: EmbeddingsHttpConfig,
     backend: Arc<EmbeddingBackend>,
 ) -> Result<Router, EmbeddingsError> {
@@ -154,9 +148,8 @@ fn router(
     let dimensions_header = HeaderValue::from_str(&config.dimensions.to_string())
         .map_err(|_| EmbeddingsError::Configuration)?;
     let state = EmbeddingsState {
+        control,
         store,
-        verifier,
-        upstream,
         config,
         backend,
         revision_header,
@@ -168,30 +161,10 @@ fn router(
             store
                 .embedding_cache(state.config.cache_limits)
                 .map_err(|_| EmbeddingsError::Configuration)?;
-            store
-                .model_admissions(
-                    broker_control::ModelKind::Embeddings,
-                    &state.verifier,
-                    state.upstream.as_deref(),
-                    &state.config.local_audience,
-                    &state.config.required_scopes,
-                    state.config.admission_limits,
-                )
-                .map_err(|_| EmbeddingsError::Configuration)?;
         }
         Store::Sqlite(store) => {
             store
                 .embedding_cache(state.config.cache_limits)
-                .map_err(|_| EmbeddingsError::Configuration)?;
-            store
-                .model_admissions(
-                    broker_control::ModelKind::Embeddings,
-                    &state.verifier,
-                    state.upstream.as_deref(),
-                    &state.config.local_audience,
-                    &state.config.required_scopes,
-                    state.config.admission_limits,
-                )
                 .map_err(|_| EmbeddingsError::Configuration)?;
         }
     }
@@ -267,20 +240,11 @@ fn error_response(error: WireError, request_id: Option<&str>) -> Response {
     let (status, code, message) = error.fields();
     crate::http::model_error(status, code, message, request_id)
 }
-fn admission_error(error: ModelAdmissionError) -> WireError {
-    use broker_control::{AdminBrokerSessionError, LocalBearerVerificationError};
-    match error {
-        ModelAdmissionError::Forbidden => WireError::Forbidden,
-        ModelAdmissionError::Control(_)
-        | ModelAdmissionError::Grants(_)
-        | ModelAdmissionError::InvalidPolicy => WireError::AuthorizationUnavailable,
-        ModelAdmissionError::LocalAuthentication(LocalBearerVerificationError::Control(_)) => {
-            WireError::AuthorizationUnavailable
-        }
-        ModelAdmissionError::Upstream(AdminBrokerSessionError::Control(_)) => {
-            WireError::AuthorizationUnavailable
-        }
-        _ => WireError::Authentication,
+fn admission_error(error: Error) -> WireError {
+    match (error.kind, error.code) {
+        (_, "forbidden") => WireError::Forbidden,
+        (ErrorKind::Unauthenticated, _) | (_, "insufficient_scope") => WireError::Authentication,
+        _ => WireError::AuthorizationUnavailable,
     }
 }
 async fn handle(State(state): State<Arc<EmbeddingsState>>, request: Request) -> Response {
@@ -302,34 +266,17 @@ async fn serve(
     let authorization =
         crate::http::optional_bearer(request.headers()).map_err(|()| WireError::Authentication)?;
     let raw = authorization.as_ref().map(|value| value.token());
-    let mut proof = match &state.store {
-        Store::Postgres(store) => store
-            .model_admissions(
-                broker_control::ModelKind::Embeddings,
-                &state.verifier,
-                state.upstream.as_deref(),
-                &state.config.local_audience,
-                &state.config.required_scopes,
-                state.config.admission_limits,
-            )
-            .map_err(admission_error)?
-            .authorize(raw, original)
-            .await
-            .map_err(admission_error)?,
-        Store::Sqlite(store) => store
-            .model_admissions(
-                broker_control::ModelKind::Embeddings,
-                &state.verifier,
-                state.upstream.as_deref(),
-                &state.config.local_audience,
-                &state.config.required_scopes,
-                state.config.admission_limits,
-            )
-            .map_err(admission_error)?
-            .authorize(raw, original)
-            .await
-            .map_err(admission_error)?,
-    };
+    let mut proof = state
+        .control
+        .admit_model(
+            ModelKind::Embeddings,
+            raw,
+            &state.config.local_audience,
+            &state.config.required_scopes,
+            original,
+        )
+        .await
+        .map_err(admission_error)?;
     check_owner(&state.backend, &mut proof, cancel)?;
     if state.backend.closed() {
         return Err(WireError::Upstream);
@@ -346,7 +293,7 @@ async fn serve(
     let request = request::decode(&bytes, &state.config, &mut proof, cancel)?;
     pipeline(state, request, proof, cancel).await
 }
-fn check(proof: &mut ModelAdmission<'_>, cancel: &Cancellation) -> Result<(), WireError> {
+fn check(proof: &mut ModelAdmission, cancel: &Cancellation) -> Result<(), WireError> {
     proof.check().map_err(admission_error)?;
     if cancel.is_cancelled() {
         return Err(WireError::Upstream);
@@ -355,7 +302,7 @@ fn check(proof: &mut ModelAdmission<'_>, cancel: &Cancellation) -> Result<(), Wi
 }
 fn check_owner(
     backend: &EmbeddingBackend,
-    proof: &mut ModelAdmission<'_>,
+    proof: &mut ModelAdmission,
     cancel: &Cancellation,
 ) -> Result<(), WireError> {
     check(proof, cancel)?;
@@ -391,7 +338,7 @@ fn namespace(state: &EmbeddingsState, input: InputType) -> [u8; 32] {
 async fn pipeline(
     state: &EmbeddingsState,
     request: request::Decoded,
-    mut proof: ModelAdmission<'_>,
+    mut proof: ModelAdmission,
     cancel: &Cancellation,
 ) -> Result<Response, WireError> {
     let mut unique = Vec::new();
@@ -580,13 +527,13 @@ async fn pipeline(
 }
 fn failure_wire(failure: &provider::Failure) -> WireError {
     match failure {
-        provider::Failure::Admission(error, _) => admission_error(*error),
+        provider::Failure::Admission(error, _) => admission_error(error.clone()),
         _ => WireError::Upstream,
     }
 }
 fn cache_result<T>(
     result: Result<T, EmbeddingCacheError>,
-    proof: &mut ModelAdmission<'_>,
+    proof: &mut ModelAdmission,
     cancel: &Cancellation,
 ) -> Result<T, WireError> {
     match result {
@@ -629,15 +576,15 @@ struct Metadata<'a> {
     recipe: &'a str,
     dimensions: usize,
 }
-struct BoundedWriter<'a, 'p> {
+struct BoundedWriter<'a> {
     bytes: Vec<u8>,
     maximum: usize,
-    proof: &'a mut ModelAdmission<'p>,
+    proof: &'a mut ModelAdmission,
     cancel: &'a Cancellation,
     backend: &'a EmbeddingBackend,
     failure: Option<WireError>,
 }
-impl Write for BoundedWriter<'_, '_> {
+impl Write for BoundedWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if let Err(error) = check_owner(self.backend, self.proof, self.cancel) {
             self.failure.get_or_insert(error);

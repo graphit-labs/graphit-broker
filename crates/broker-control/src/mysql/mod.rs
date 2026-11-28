@@ -1,17 +1,12 @@
-//! MySQL control persistence. Native proofs stay private on the connection that uses them.
-mod bootstrap;
-mod capability;
-mod catalog;
+//! MySQL/MariaDB connection configuration.
 mod config;
 mod executor;
 pub(crate) use executor::{SQL_MODES, options};
-mod flow;
 
 pub use config::{
     MySqlControlConfig, MysqlAdmissionLimits, MysqlBudgets, MysqlCatalogLimits,
     MysqlConnectionLimits, MysqlCredentials, MysqlEndpoint,
 };
-pub use flow::{MySqlAdminSessions, MySqlControlStore, MySqlLocalIdentities};
 use std::fmt;
 pub(crate) type Result<T> = std::result::Result<T, MySqlControlError>;
 

@@ -5,11 +5,9 @@ use axum::{
     response::Response,
 };
 use broker_control::{
-    ControlError, DeviceConsent, DeviceError, LocalAuthError, LocalAuthStage,
-    LocalCaptchaChallenge, LocalCaptchaProvider, LocalPasswordAdmissionError,
-    OidcTokenExchangeError as Protocol, PendingLocalAuth,
+    ControlError, DeviceConsent, DeviceError, LocalAuthStage, LocalCaptchaChallenge,
+    LocalCaptchaProvider, LoginError, OidcTokenExchangeError as Protocol, PendingLocalAuth,
 };
-use broker_security::LocalPasswordError;
 use minijinja::{AutoEscape, Environment, context};
 use std::time::{Duration, Instant};
 const DEVICE: &str = concat!(
@@ -175,37 +173,26 @@ fn detail(e: &Error) -> (StatusCode, &'static str, Option<Duration>) {
             "Check the device code and sign-in fields, then try again.",
             None,
         ),
-        Error::Control(c)
-        | Error::Auth(LocalAuthError::Control(c))
-        | Error::Admission(LocalPasswordAdmissionError::Control(c))
-        | Error::Device(DeviceError::Protocol(Protocol::Control(c))) => control(*c),
-        Error::Admission(LocalPasswordAdmissionError::RateLimited(d))
-        | Error::Auth(LocalAuthError::MfaRateLimited(d)) => limited(*d),
-        Error::Auth(LocalAuthError::MfaBusy) => limited(Duration::from_secs(1)),
-        Error::Admission(LocalPasswordAdmissionError::CaptchaRequired(_)) => (
+        Error::Control(c) | Error::Device(DeviceError::Protocol(Protocol::Control(c))) => {
+            control(*c)
+        }
+        Error::Login(LoginError::Failed(e)) => control(ControlError::from(e.clone())),
+        Error::Login(LoginError::RateLimited(d)) => limited(*d),
+        Error::Login(LoginError::CaptchaRequired(_)) => (
             StatusCode::FORBIDDEN,
             "Complete the verification below and try signing in again.",
             None,
         ),
-        Error::Auth(
-            LocalAuthError::Unauthenticated
-            | LocalAuthError::InvalidChallenge
-            | LocalAuthError::InvalidMfaCode,
-        )
-        | Error::Admission(LocalPasswordAdmissionError::Unauthenticated) => (
+        Error::Login(LoginError::Denied) => (
             StatusCode::UNAUTHORIZED,
             "The credentials or verification code are invalid. Try again or restart sign-in.",
             None,
         ),
-        Error::Auth(
-            LocalAuthError::PasswordUnchanged
-            | LocalAuthError::Password(LocalPasswordError::InvalidPassword),
-        ) => (
+        Error::Login(LoginError::InvalidPassword) => (
             StatusCode::BAD_REQUEST,
             "Choose a different password with at least 15 characters and confirm it exactly.",
             None,
         ),
-        Error::Admission(LocalPasswordAdmissionError::LocalAuth(e)) => auth_detail(e),
         Error::Device(DeviceError::Protocol(Protocol::InvalidClient)) => (
             StatusCode::UNAUTHORIZED,
             "This device request does not match the application. Start again from your device.",
@@ -227,7 +214,6 @@ fn detail(e: &Error) -> (StatusCode, &'static str, Option<Duration>) {
             "Device sign-in could not continue. Start again from your device.",
             None,
         ),
-        _ => control(ControlError::Unavailable),
     }
 }
 fn apply_error(r: &mut Response, e: &Error) {
@@ -241,28 +227,6 @@ fn apply_error(r: &mut Response, e: &Error) {
         if let Ok(v) = HeaderValue::from_str(&s.to_string()) {
             r.headers_mut().insert(header::RETRY_AFTER, v);
         }
-    }
-}
-
-fn auth_detail(e: &LocalAuthError) -> (StatusCode, &'static str, Option<Duration>) {
-    match e {
-        LocalAuthError::Control(c) => control(*c),
-        LocalAuthError::MfaRateLimited(d) => limited(*d),
-        LocalAuthError::MfaBusy => limited(Duration::from_secs(1)),
-        LocalAuthError::Unauthenticated
-        | LocalAuthError::InvalidChallenge
-        | LocalAuthError::InvalidMfaCode => (
-            StatusCode::UNAUTHORIZED,
-            "The credentials or verification code are invalid. Try again or restart sign-in.",
-            None,
-        ),
-        LocalAuthError::PasswordUnchanged
-        | LocalAuthError::Password(LocalPasswordError::InvalidPassword) => (
-            StatusCode::BAD_REQUEST,
-            "Choose a different password with at least 15 characters and confirm it exactly.",
-            None,
-        ),
-        _ => control(ControlError::Unavailable),
     }
 }
 

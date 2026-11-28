@@ -59,6 +59,7 @@ pub fn broker_project_authorization_router(
         accept: Accept {
             native: true,
             local: None,
+            upstream: false,
             scopes: config.required_scopes.clone(),
         },
         config,

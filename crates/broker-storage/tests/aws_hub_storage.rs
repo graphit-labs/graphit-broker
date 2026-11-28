@@ -81,6 +81,7 @@ fn admission(store: &PostgresControlStore, native: Option<&Arc<BrokerAccessVerif
         accept: Accept {
             native: native.is_some(),
             local: native.is_none().then(|| "explicit-audience".to_owned()),
+            upstream: false,
             scopes: vec![],
         },
     }

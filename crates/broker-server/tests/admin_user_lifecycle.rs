@@ -1,12 +1,12 @@
 //! Actual native Broker, owned PostgreSQL TLS and genuine administrative factors.
 use broker_test_support::browser;
-#[path = "../../broker-control/tests/support/admin_cookie.rs"]
+#[path = "support/admin_cookie.rs"]
 #[allow(
     dead_code,
     reason = "shared genuine LOCAL fixture also supports MFA contracts"
 )]
 mod cookie;
-#[path = "../../broker-control/tests/support/admin_federated_read.rs"]
+#[path = "support/admin_federated_read.rs"]
 mod federated;
 #[path = "support/admin_native.rs"]
 #[allow(
@@ -26,7 +26,7 @@ use native::{Native, access, denied, private_file};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
 use sqlx_core::executor::Executor;
-use support::{deadline, n};
+use support::n;
 use zeroize::Zeroizing;
 const PASSWORD: &str = "native administrative fixture password";
 async fn request(
@@ -115,12 +115,14 @@ async fn broker_admin_user_lifecycle_http_contract() {
     let local_csrf = local_session["csrf_token"].as_str().unwrap().to_owned();
     let jwt = access(&h.f, &h.client, h.addr).await;
     let fed = h.op.sign(&h.op.claims(), "upstream-key", "at+jwt");
-    let verifier = UpstreamBearerVerifier::new(
-        &format!("http://{}", h.addr),
-        n(16384),
-        vec![federated::provider(&issuer)],
-    )
-    .unwrap();
+    let verifier = std::sync::Arc::new(
+        UpstreamBearerVerifier::new(
+            &format!("http://{}", h.addr),
+            n(16384),
+            vec![federated::provider(&issuer)],
+        )
+        .unwrap(),
+    );
     let external = federated::issue(&h.f.store, &verifier, &issuer).await;
     let external_session = h.get("session", external.secret()).await;
     let external_csrf = external_session["csrf_token"].as_str().unwrap().to_owned();
@@ -172,9 +174,14 @@ async fn broker_admin_user_lifecycle_http_contract() {
     )
     .await;
     assert!(
-        h.f.store
-            .local_password_verifier(&h.f.engine)
-            .verify("bob", PASSWORD, deadline())
+        h.f.local
+            .password(
+                &h.f.store.control(None),
+                "bob",
+                PASSWORD,
+                None,
+                broker_security::LocalAuthBinding::AdminLogin
+            )
             .await
             .is_ok()
     );
@@ -510,9 +517,14 @@ async fn broker_admin_user_lifecycle_http_contract() {
     )
     .await;
     assert!(
-        h.f.store
-            .local_password_verifier(&h.f.engine)
-            .verify("robert", PASSWORD, deadline())
+        h.f.local
+            .password(
+                &h.f.store.control(None),
+                "robert",
+                PASSWORD,
+                None,
+                broker_security::LocalAuthBinding::AdminLogin
+            )
             .await
             .is_ok()
     );

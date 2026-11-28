@@ -142,19 +142,6 @@ async fn timed<T>(
         .unwrap_or_else(|_| Err(Error::deadline()))
 }
 
-/// Runs a parameterless statement on a PostgreSQL connection that a flow not yet on this
-/// layer already holds, decoding rows the same way [`Tx::all`] does.
-pub(crate) async fn pg_select(
-    conn: &mut sqlx_postgres::PgConnection,
-    sql: &'static str,
-) -> Result<Vec<Row>, Error> {
-    pg::select(conn, sql).await
-}
-/// The SQLite counterpart of [`pg_select`], on a borrowed `rusqlite` connection.
-pub(crate) fn sqlite_select(conn: &rusqlite::Connection, sql: &str) -> Result<Vec<Row>, Error> {
-    sqlite::select(conn, sql)
-}
-
 enum Conn {
     Pg(Option<pg::Conn>),
     My(Option<mysql::Conn>),

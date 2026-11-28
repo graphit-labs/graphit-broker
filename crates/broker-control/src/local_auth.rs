@@ -1,8 +1,9 @@
-//! Current LOCAL login stages. These values do not issue sessions or consent.
-use crate::{ControlError, LocalPasswordVerificationError};
+//! Local login stages and the values they produce. Logging in issues no session or consent
+//! by itself; administration and OAuth turn a completed login into one.
+use crate::{LocalCaptchaChallenge, error::Error};
 use broker_security::{
-    CredentialDigest, CredentialDigester, CredentialError, LocalAuthBinding, LocalAuthPurpose,
-    LocalMfaEnrollment, LocalMfaError, LocalPasswordError, LocalRecoveryCodes,
+    CredentialDigest, CredentialDigester, LocalAuthBinding, LocalAuthPurpose, LocalMfaEnrollment,
+    LocalRecoveryCodes,
 };
 use broker_store::time::TimestampMicros;
 use std::{
@@ -14,68 +15,45 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[derive(Debug, Eq, PartialEq)]
-pub enum LocalAuthError {
-    Unauthenticated,
-    InvalidChallenge,
-    InvalidPolicy,
-    PasswordUnchanged,
-    InvalidMfaCode,
-    MfaRateLimited(Duration),
-    MfaBusy,
-    MfaCapacity,
-    MfaUnavailable,
-    Password(LocalPasswordError),
-    Credential(CredentialError),
-    Mfa(LocalMfaError),
-    Control(ControlError),
+/// Why a local login step failed.
+#[derive(Debug)]
+pub enum LoginError {
+    /// Wrong credentials or code, or an invalid, expired or stale challenge.
+    Denied,
+    /// Too many attempts; retry after this long.
+    RateLimited(Duration),
+    /// The next attempt must carry a solved CAPTCHA.
+    CaptchaRequired(LocalCaptchaChallenge),
+    /// The new password breaks the password policy or equals the current one.
+    InvalidPassword,
+    Failed(Error),
 }
-impl From<ControlError> for LocalAuthError {
-    fn from(e: ControlError) -> Self {
-        Self::Control(e)
+impl From<Error> for LoginError {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
     }
 }
-impl From<CredentialError> for LocalAuthError {
-    fn from(e: CredentialError) -> Self {
-        Self::Credential(e)
-    }
-}
-impl From<LocalMfaError> for LocalAuthError {
-    fn from(e: LocalMfaError) -> Self {
-        Self::Mfa(e)
-    }
-}
-impl From<LocalPasswordVerificationError> for LocalAuthError {
-    fn from(error: LocalPasswordVerificationError) -> Self {
-        match error {
-            LocalPasswordVerificationError::Unauthenticated => Self::Unauthenticated,
-            LocalPasswordVerificationError::Control(error) => Self::Control(error),
-            LocalPasswordVerificationError::Password(error) => Self::Password(error),
-        }
-    }
-}
-impl fmt::Display for LocalAuthError {
+impl fmt::Display for LoginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unauthenticated => f.write_str("LOCAL login authentication failed"),
-            Self::InvalidChallenge => f.write_str("invalid LOCAL login challenge"),
-            Self::InvalidPolicy => f.write_str("invalid explicit LOCAL authentication policy"),
-            Self::PasswordUnchanged => {
-                f.write_str("new LOCAL password must differ from current password")
-            }
-            Self::InvalidMfaCode => f.write_str("invalid LOCAL MFA input size"),
-            Self::MfaRateLimited(_) => f.write_str("LOCAL MFA attempts temporarily blocked"),
-            Self::MfaBusy => f.write_str("LOCAL MFA attempt already in progress"),
-            Self::MfaCapacity => f.write_str("LOCAL MFA attempt protection is full"),
-            Self::MfaUnavailable => f.write_str("LOCAL MFA attempt protection unavailable"),
-            Self::Password(e) => e.fmt(f),
-            Self::Credential(e) => e.fmt(f),
-            Self::Mfa(e) => e.fmt(f),
-            Self::Control(e) => e.fmt(f),
+            Self::Denied => f.write_str("local login failed"),
+            Self::RateLimited(_) => f.write_str("local login is rate limited"),
+            Self::CaptchaRequired(_) => f.write_str("local login requires CAPTCHA"),
+            Self::InvalidPassword => f.write_str("the new password is invalid or unchanged"),
+            Self::Failed(error) => error.fmt(f),
         }
     }
 }
-impl std::error::Error for LocalAuthError {}
+impl std::error::Error for LoginError {}
+fn unavailable() -> LoginError {
+    LoginError::Failed(Error::unavailable(
+        "authentication_unavailable",
+        "local authentication is unavailable",
+    ))
+}
+fn invalid_policy() -> Error {
+    Error::invalid("configuration", "invalid local authentication policy")
+}
 /// Explicit bounded protection against guesses; shared by all MFA callers in one process.
 #[derive(Debug)]
 pub struct LocalMfaAttemptPolicy {
@@ -91,15 +69,13 @@ impl LocalMfaAttemptPolicy {
         window: Duration,
         lockout: Duration,
         max_tracked: NonZeroUsize,
-    ) -> Result<Self, LocalAuthError> {
-        let stale_after = window
-            .checked_add(lockout)
-            .ok_or(LocalAuthError::InvalidPolicy)?;
+    ) -> Result<Self, Error> {
+        let stale_after = window.checked_add(lockout).ok_or_else(invalid_policy)?;
         if window.is_zero()
             || lockout.is_zero()
             || Instant::now().checked_add(stale_after).is_none()
         {
-            return Err(LocalAuthError::InvalidPolicy);
+            return Err(invalid_policy());
         }
         Ok(Self {
             max_failures,
@@ -133,21 +109,15 @@ impl LocalMfaAttemptLimiter {
             entries: Mutex::new(HashMap::new()),
         }
     }
-    pub(crate) fn admit<'a>(
-        &'a self,
-        subject: &'a str,
-    ) -> Result<LocalMfaAttempt<'a>, LocalAuthError> {
+    pub(crate) fn admit<'a>(&'a self, subject: &'a str) -> Result<LocalMfaAttempt<'a>, LoginError> {
         self.admit_at(subject, Instant::now())
     }
     fn admit_at<'a>(
         &'a self,
         subject: &'a str,
         now: Instant,
-    ) -> Result<LocalMfaAttempt<'a>, LocalAuthError> {
-        let mut entries = self
-            .entries
-            .lock()
-            .map_err(|_| LocalAuthError::MfaUnavailable)?;
+    ) -> Result<LocalMfaAttempt<'a>, LoginError> {
+        let mut entries = self.entries.lock().map_err(|_| unavailable())?;
         if !entries.contains_key(subject) {
             if entries.len() >= self.policy.max_tracked.get() {
                 entries.retain(|_, entry| {
@@ -157,7 +127,7 @@ impl LocalMfaAttemptLimiter {
                 });
             }
             if entries.len() >= self.policy.max_tracked.get() {
-                return Err(LocalAuthError::MfaCapacity);
+                return Err(unavailable());
             }
             entries.insert(
                 subject.to_owned(),
@@ -170,14 +140,12 @@ impl LocalMfaAttemptLimiter {
                 },
             );
         }
-        let entry = entries
-            .get_mut(subject)
-            .ok_or(LocalAuthError::MfaUnavailable)?;
+        let entry = entries.get_mut(subject).ok_or_else(unavailable)?;
         if entry.in_flight {
-            return Err(LocalAuthError::MfaBusy);
+            return Err(LoginError::RateLimited(Duration::from_secs(1)));
         }
         if let Some(until) = entry.block_until.filter(|until| *until > now) {
-            return Err(LocalAuthError::MfaRateLimited(until.duration_since(now)));
+            return Err(LoginError::RateLimited(until.duration_since(now)));
         }
         entry.in_flight = true;
         entry.last_seen = now;
@@ -195,18 +163,12 @@ pub(crate) struct LocalMfaAttempt<'a> {
     finished: bool,
 }
 impl LocalMfaAttempt<'_> {
-    pub(crate) fn failure(&mut self) -> Result<(), LocalAuthError> {
+    pub(crate) fn failure(&mut self) -> Result<(), LoginError> {
         self.failure_at(Instant::now())
     }
-    fn failure_at(&mut self, now: Instant) -> Result<(), LocalAuthError> {
-        let mut entries = self
-            .limiter
-            .entries
-            .lock()
-            .map_err(|_| LocalAuthError::MfaUnavailable)?;
-        let entry = entries
-            .get_mut(self.subject)
-            .ok_or(LocalAuthError::MfaUnavailable)?;
+    fn failure_at(&mut self, now: Instant) -> Result<(), LoginError> {
+        let mut entries = self.limiter.entries.lock().map_err(|_| unavailable())?;
+        let entry = entries.get_mut(self.subject).ok_or_else(unavailable)?;
         if entry.failures == 0
             || now.saturating_duration_since(entry.window_start) >= self.limiter.policy.window
         {
@@ -217,17 +179,17 @@ impl LocalMfaAttempt<'_> {
         if entry.failures >= self.limiter.policy.max_failures.get() {
             entry.block_until = Some(
                 now.checked_add(self.limiter.policy.lockout)
-                    .ok_or(LocalAuthError::MfaUnavailable)?,
+                    .ok_or_else(unavailable)?,
             );
         }
         entry.last_seen = now;
         Ok(())
     }
-    pub(crate) fn success(mut self) -> Result<(), LocalAuthError> {
+    pub(crate) fn success(mut self) -> Result<(), LoginError> {
         self.limiter
             .entries
             .lock()
-            .map_err(|_| LocalAuthError::MfaUnavailable)?
+            .map_err(|_| unavailable())?
             .remove(self.subject);
         self.finished = true;
         Ok(())
@@ -264,12 +226,12 @@ impl LocalAuthPolicy {
         required: bool,
         issuer_label: String,
         challenge_ttl: Duration,
-    ) -> Result<Self, LocalAuthError> {
+    ) -> Result<Self, Error> {
         let issuer_label = issuer_label.trim().to_owned();
         if issuer_label.is_empty()
             || !(Duration::from_secs(120)..=Duration::from_secs(1800)).contains(&challenge_ttl)
         {
-            return Err(LocalAuthError::InvalidPolicy);
+            return Err(invalid_policy());
         }
         Ok(Self {
             required,
@@ -292,20 +254,13 @@ impl LocalAuthStage {
             Self::Enrollment => "mfa-enrollment",
         }
     }
-    pub(crate) fn parse(value: &str) -> Result<Self, LocalAuthError> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
-            "password-change" => Ok(Self::PasswordChange),
-            "mfa" => Ok(Self::Mfa),
-            "mfa-enrollment" => Ok(Self::Enrollment),
-            _ => Err(LocalAuthError::InvalidChallenge),
+            "password-change" => Some(Self::PasswordChange),
+            "mfa" => Some(Self::Mfa),
+            "mfa-enrollment" => Some(Self::Enrollment),
+            _ => None,
         }
-    }
-}
-pub(crate) fn purpose_sql(purpose: LocalAuthPurpose) -> &'static str {
-    match purpose {
-        LocalAuthPurpose::AdminLogin => "admin-login",
-        LocalAuthPurpose::OauthAuthorize => "oauth-authorize",
-        LocalAuthPurpose::DeviceApprove => "device-approve",
     }
 }
 /// Produced only after known commit. It still needs current authorization and
@@ -356,13 +311,13 @@ impl CompletedLocalLogin {
         &self,
         digester: &CredentialDigester,
         context: LocalAuthBinding<'_>,
-    ) -> Result<(), LocalAuthError> {
+    ) -> Result<(), LoginError> {
         if self.purpose as u8 != context.purpose() as u8 {
-            return Err(LocalAuthError::InvalidChallenge);
+            return Err(LoginError::Denied);
         }
         digester
             .verify_local_auth_binding(context, &self.binding)
-            .map_err(|_| LocalAuthError::InvalidChallenge)
+            .map_err(|_| LoginError::Denied)
     }
 }
 /// Synchronous ownership transfer before entering asynchronous OIDC completion.
@@ -448,25 +403,11 @@ pub enum LocalAuthStep {
     Complete(CompletedLocalLogin),
     Pending(PendingLocalAuth),
 }
-pub(crate) fn ensure_time(original: Instant) -> Result<(), LocalAuthError> {
-    if Instant::now() >= original {
-        Err(ControlError::Deadline.into())
-    } else {
-        Ok(())
-    }
-}
-pub(crate) fn ensure_expiry(expires: i64, now: i64) -> Result<(), LocalAuthError> {
-    if expires <= now {
-        Err(LocalAuthError::InvalidChallenge)
-    } else {
-        Ok(())
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn explicit_policy_and_strict_expiry_boundaries() {
+    fn explicit_policy_bounds() {
         for seconds in [120, 1800] {
             assert!(
                 LocalAuthPolicy::new(
@@ -478,30 +419,11 @@ mod tests {
             );
         }
         for seconds in [119, 1801] {
-            assert_eq!(
-                LocalAuthPolicy::new(true, "label".into(), Duration::from_secs(seconds))
-                    .unwrap_err(),
-                LocalAuthError::InvalidPolicy
+            assert!(
+                LocalAuthPolicy::new(true, "label".into(), Duration::from_secs(seconds)).is_err()
             );
         }
-        assert_eq!(
-            LocalAuthPolicy::new(true, " \t ".into(), Duration::from_secs(600)).unwrap_err(),
-            LocalAuthError::InvalidPolicy
-        );
-        assert!(ensure_expiry(101, 100).is_ok());
-        assert_eq!(
-            ensure_expiry(100, 100),
-            Err(LocalAuthError::InvalidChallenge)
-        );
-        assert_eq!(
-            ensure_expiry(99, 100),
-            Err(LocalAuthError::InvalidChallenge)
-        );
-        assert!(ensure_expiry(101, 100).is_ok());
-        assert_eq!(
-            ensure_expiry(101, 101),
-            Err(LocalAuthError::InvalidChallenge)
-        );
+        assert!(LocalAuthPolicy::new(true, " \t ".into(), Duration::from_secs(600)).is_err());
     }
     fn limiter(max: u32, capacity: usize) -> LocalMfaAttemptLimiter {
         LocalMfaAttemptLimiter::new(
@@ -521,11 +443,11 @@ mod tests {
         let held = limiter.admit_at("subject", now).unwrap();
         assert!(matches!(
             limiter.admit_at("subject", now),
-            Err(LocalAuthError::MfaBusy)
+            Err(LoginError::RateLimited(d)) if d == Duration::from_secs(1)
         ));
         assert!(matches!(
             limiter.admit_at("other", now + Duration::from_secs(100)),
-            Err(LocalAuthError::MfaCapacity)
+            Err(LoginError::Failed(_))
         ));
         drop(held);
         // Cancelled/crypto/storage attempts have no guess count and do not occupy capacity.
@@ -539,18 +461,18 @@ mod tests {
             .unwrap();
         assert!(matches!(
             limiter.admit_at("other", now + Duration::from_secs(20)),
-            Err(LocalAuthError::MfaRateLimited(_))
+            Err(LoginError::RateLimited(_))
         ));
         assert!(matches!(
             limiter.admit_at("subject", now + Duration::from_secs(20)),
-            Err(LocalAuthError::MfaCapacity)
+            Err(LoginError::Failed(_))
         ));
         let held = limiter
             .admit_at("other", now + Duration::from_secs(21))
             .unwrap();
         assert!(matches!(
             limiter.admit_at("other", now + Duration::from_secs(21)),
-            Err(LocalAuthError::MfaBusy)
+            Err(LoginError::RateLimited(d)) if d == Duration::from_secs(1)
         ));
         held.success().unwrap();
         limiter
@@ -560,7 +482,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             limiter.admit_at("other", now + Duration::from_secs(51)),
-            Err(LocalAuthError::MfaCapacity)
+            Err(LoginError::Failed(_))
         ));
         drop(
             limiter
@@ -590,7 +512,7 @@ mod tests {
                 .spawn(|| {
                     assert!(matches!(
                         limiter.admit_at("subject", now + Duration::from_secs(11)),
-                        Err(LocalAuthError::MfaBusy)
+                        Err(LoginError::RateLimited(d)) if d == Duration::from_secs(1)
                     ))
                 })
                 .join()
@@ -600,7 +522,7 @@ mod tests {
         drop(held);
         assert!(matches!(
             limiter.admit_at("subject", now + Duration::from_secs(12)),
-            Err(LocalAuthError::MfaRateLimited(_))
+            Err(LoginError::RateLimited(_))
         ));
         assert!(
             LocalMfaAttemptPolicy::new(

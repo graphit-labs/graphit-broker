@@ -1,11 +1,12 @@
-//! Shared LOCAL password work and bounded ephemeral attempt state.
+//! Admission to password work: a shared capacity bound, per-username failure tracking with
+//! lockout (at most 4,096 usernames), and CAPTCHA gating when the workers are busy.
 use crate::{
-    ControlError, LocalAuthError, LocalAuthStep, LocalPasswordEngine,
-    LocalPasswordVerificationError,
+    LocalPasswordEngine, LoginError,
+    error::Error,
     local_captcha::{LocalCaptcha, LocalCaptchaChallenge},
     local_password::LocalPasswordWorkers,
 };
-use broker_security::{LocalAuthBinding, LocalAuthPurpose, LocalPasswordError};
+use broker_security::LocalAuthPurpose;
 use std::{
     collections::HashMap,
     fmt,
@@ -15,9 +16,6 @@ use std::{
 };
 
 const TRACKED_USERNAMES: usize = 4096;
-#[cfg(test)]
-#[path = "../tests/support/local_password_policy.rs"]
-mod tests;
 #[derive(Clone, Copy, Debug)]
 pub struct LocalPasswordAdmissionPolicy {
     pub max_failures: NonZeroUsize,
@@ -28,13 +26,14 @@ pub struct LocalPasswordAdmissionPolicy {
     pub max_tracked: NonZeroUsize,
 }
 impl LocalPasswordAdmissionPolicy {
-    pub fn validate(&self) -> Result<(), ControlError> {
+    pub fn validate(&self) -> Result<(), Error> {
+        let configuration = || Error::invalid("configuration", "invalid password admission policy");
         let now = Instant::now();
         let capacity = self
             .workers
             .get()
             .checked_mul(self.saturation_multiplier.get())
-            .ok_or(ControlError::Configuration)?;
+            .ok_or_else(configuration)?;
         if capacity > tokio::sync::Semaphore::MAX_PERMITS
             || self.window.is_zero()
             || self.lockout.is_zero()
@@ -43,47 +42,9 @@ impl LocalPasswordAdmissionPolicy {
             || now.checked_add(self.lockout).is_none()
             || self.window.checked_add(self.lockout).is_none()
         {
-            return Err(ControlError::Configuration);
+            return Err(configuration());
         }
         Ok(())
-    }
-}
-#[derive(Debug)]
-pub enum LocalPasswordAdmissionError {
-    Unauthenticated,
-    RateLimited(Duration),
-    CaptchaRequired(LocalCaptchaChallenge),
-    Capacity,
-    Control(ControlError),
-    Password(LocalPasswordError),
-    LocalAuth(LocalAuthError),
-}
-impl fmt::Display for LocalPasswordAdmissionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unauthenticated => f.write_str("LOCAL password authentication failed"),
-            Self::RateLimited(_) => f.write_str("LOCAL password admission is rate limited"),
-            Self::CaptchaRequired(_) => f.write_str("LOCAL password admission requires CAPTCHA"),
-            Self::Capacity => f.write_str("LOCAL authentication is unavailable"),
-            Self::Control(error) => error.fmt(f),
-            Self::Password(error) => error.fmt(f),
-            Self::LocalAuth(error) => error.fmt(f),
-        }
-    }
-}
-impl std::error::Error for LocalPasswordAdmissionError {}
-impl From<ControlError> for LocalPasswordAdmissionError {
-    fn from(value: ControlError) -> Self {
-        Self::Control(value)
-    }
-}
-impl From<LocalPasswordVerificationError> for LocalPasswordAdmissionError {
-    fn from(value: LocalPasswordVerificationError) -> Self {
-        match value {
-            LocalPasswordVerificationError::Unauthenticated => Self::Unauthenticated,
-            LocalPasswordVerificationError::Control(error) => Self::Control(error),
-            LocalPasswordVerificationError::Password(error) => Self::Password(error),
-        }
     }
 }
 struct Attempt {
@@ -131,12 +92,15 @@ impl LocalPasswordAdmission {
         policy: LocalPasswordAdmissionPolicy,
         engine: &LocalPasswordEngine,
         captcha: LocalCaptcha,
-    ) -> Result<Self, ControlError> {
+    ) -> Result<Self, Error> {
         policy.validate()?;
         if engine.physical_workers() != policy.workers.get()
             || !captcha.compatible(policy.workers, policy.saturation_multiplier)
         {
-            return Err(ControlError::Configuration);
+            return Err(Error::invalid(
+                "configuration",
+                "password admission does not match the password workers",
+            ));
         }
         Ok(Self {
             worker_owner: Arc::clone(engine.worker_owner()),
@@ -160,15 +124,12 @@ impl LocalPasswordAdmission {
     pub fn next_password_challenge(
         &self,
         purpose: LocalAuthPurpose,
-    ) -> Result<Option<LocalCaptchaChallenge>, ControlError> {
-        let state = self.state.state.lock().map_err(|_| ControlError::Closed)?;
+    ) -> Result<Option<LocalCaptchaChallenge>, Error> {
+        let state = self.state.state.lock().map_err(|_| Error::closed())?;
         if state.closed {
-            return Err(ControlError::Closed);
+            return Err(Error::closed());
         }
-        let next = state
-            .occupied
-            .checked_add(1)
-            .ok_or(ControlError::Configuration)?;
+        let next = state.occupied.saturating_add(1);
         Ok(if self.captcha.required(next) {
             self.captcha.challenge(purpose)
         } else {
@@ -187,34 +148,32 @@ impl LocalPasswordAdmission {
         &self,
         username: Option<&str>,
         original: Instant,
-    ) -> Result<(Arc<PasswordWorkLease>, usize), LocalPasswordAdmissionError> {
-        let mut state = self.state.state.lock().map_err(|_| ControlError::Closed)?;
+    ) -> Result<(Arc<PasswordWorkLease>, usize), LoginError> {
+        let mut state = self.state.state.lock().map_err(|_| Error::closed())?;
         let now = Instant::now();
         if now >= original {
-            return Err(ControlError::Deadline.into());
+            return Err(Error::deadline().into());
         }
         if state.closed {
-            return Err(ControlError::Closed.into());
+            return Err(Error::closed().into());
         }
         if state.occupied == self.state.capacity {
-            return Err(LocalPasswordAdmissionError::RateLimited(
-                Duration::from_secs(1),
-            ));
+            return Err(LoginError::RateLimited(Duration::from_secs(1)));
         }
         if let Some(username) = username {
-            let stale = self
-                .state
-                .policy
-                .window
-                .checked_add(self.state.policy.lockout)
-                .ok_or(ControlError::Configuration)?;
+            // `validate` proved the sum is representable.
+            let stale = self.state.policy.window + self.state.policy.lockout;
             state.attempts.retain(|_, entry| {
                 entry.active != 0
                     || entry.blocked_until.is_some_and(|until| until > now)
                     || now.saturating_duration_since(entry.last_seen) <= stale
             });
             if !state.attempts.contains_key(username) && state.attempts.len() == TRACKED_USERNAMES {
-                return Err(LocalPasswordAdmissionError::Capacity);
+                return Err(Error::unavailable(
+                    "authentication_unavailable",
+                    "local authentication is unavailable",
+                )
+                .into());
             }
             let entry = state
                 .attempts
@@ -227,15 +186,10 @@ impl LocalPasswordAdmission {
                     active: 0,
                 });
             if let Some(until) = entry.blocked_until.filter(|until| *until > now) {
-                return Err(LocalPasswordAdmissionError::RateLimited(
-                    until.duration_since(now),
-                ));
+                return Err(LoginError::RateLimited(until.duration_since(now)));
             }
             entry.refresh_window(now, self.state.policy.window);
-            entry.active = entry
-                .active
-                .checked_add(1)
-                .ok_or(ControlError::Configuration)?;
+            entry.active += 1;
             entry.last_seen = now;
         }
         state.occupied += 1;
@@ -247,23 +201,6 @@ impl LocalPasswordAdmission {
             }),
             occupancy,
         ))
-    }
-    /// Reserve shared work for the genuine mandatory-change procedure. No CAPTCHA
-    /// or initial-password failure/success accounting applies to this typed guard.
-    pub fn admit_password_change<'a>(
-        &self,
-        engine: &'a LocalPasswordEngine,
-        original: Instant,
-    ) -> Result<AdmittedLocalPasswordChange<'a>, LocalPasswordAdmissionError> {
-        if !self.matches_engine(engine) {
-            return Err(ControlError::Configuration.into());
-        }
-        let (lease, _) = self.admit(None, original)?;
-        Ok(AdmittedLocalPasswordChange {
-            engine,
-            lease,
-            original,
-        })
     }
     pub(crate) fn matches_engine(&self, engine: &LocalPasswordEngine) -> bool {
         Arc::ptr_eq(&self.worker_owner, engine.worker_owner())
@@ -281,12 +218,12 @@ impl PasswordWorkLease {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    pub(crate) fn check_work(&self, original: Instant) -> Result<(), ControlError> {
+    pub(crate) fn check_work(&self, original: Instant) -> Result<(), Error> {
         if Instant::now() >= original {
-            return Err(ControlError::Deadline);
+            return Err(Error::deadline());
         }
         if self.state().closed {
-            return Err(ControlError::Closed);
+            return Err(Error::closed());
         }
         Ok(())
     }
@@ -348,46 +285,116 @@ impl Drop for PasswordWorkLease {
         }
     }
 }
-/// The SQLite and Postgres local-auth services both finish an admitted password change.
-pub trait LocalPasswordChange {
-    fn complete_password_change_admitted(
-        &self,
-        engine: &LocalPasswordEngine,
-        raw: &str,
-        context: LocalAuthBinding<'_>,
-        new_password: &str,
-        original: Instant,
-        lease: Arc<PasswordWorkLease>,
-    ) -> impl Future<Output = Result<LocalAuthStep, LocalAuthError>> + Send;
-}
-/// Admission only: the store still authenticates the challenge, binding and revision.
-pub struct AdmittedLocalPasswordChange<'a> {
-    engine: &'a LocalPasswordEngine,
-    lease: Arc<PasswordWorkLease>,
-    original: Instant,
-}
-impl fmt::Debug for AdmittedLocalPasswordChange<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("AdmittedLocalPasswordChange")
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LocalCaptchaConfiguration;
+    use broker_security::LocalPasswordHasher;
+    use zeroize::Zeroizing;
+    fn n(value: usize) -> NonZeroUsize {
+        NonZeroUsize::new(value).unwrap()
     }
-}
-impl AdmittedLocalPasswordChange<'_> {
-    pub async fn complete(
-        self,
-        auth: &impl LocalPasswordChange,
-        raw: &str,
-        context: LocalAuthBinding<'_>,
-        new_password: &str,
-    ) -> Result<LocalAuthStep, LocalPasswordAdmissionError> {
-        auth.complete_password_change_admitted(
-            self.engine,
-            raw,
-            context,
-            new_password,
-            self.original,
-            self.lease,
-        )
-        .await
-        .map_err(LocalPasswordAdmissionError::LocalAuth)
+    fn policy(saturation: usize) -> LocalPasswordAdmissionPolicy {
+        LocalPasswordAdmissionPolicy {
+            max_failures: n(2),
+            window: Duration::from_secs(60),
+            lockout: Duration::from_secs(60),
+            workers: n(1),
+            saturation_multiplier: n(saturation),
+            max_tracked: n(TRACKED_USERNAMES),
+        }
+    }
+    async fn admission(saturation: usize) -> (Arc<LocalPasswordEngine>, LocalPasswordAdmission) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let engine = Arc::new(
+            LocalPasswordEngine::new(
+                LocalPasswordHasher::new(Zeroizing::new(vec![0x57; 32].into_boxed_slice()))
+                    .unwrap(),
+                n(1),
+                deadline,
+            )
+            .await
+            .unwrap(),
+        );
+        let captcha =
+            LocalCaptcha::new(LocalCaptchaConfiguration::Disabled, n(1), n(saturation)).unwrap();
+        let admission = LocalPasswordAdmission::new(policy(saturation), &engine, captcha).unwrap();
+        (engine, admission)
+    }
+    fn later() -> Instant {
+        Instant::now() + Duration::from_secs(30)
+    }
+
+    #[test]
+    fn policy_bounds_and_fixed_window() {
+        assert!(policy(2).validate().is_ok());
+        for broken in [
+            LocalPasswordAdmissionPolicy {
+                window: Duration::ZERO,
+                ..policy(2)
+            },
+            LocalPasswordAdmissionPolicy {
+                lockout: Duration::ZERO,
+                ..policy(2)
+            },
+            LocalPasswordAdmissionPolicy {
+                max_tracked: n(TRACKED_USERNAMES + 1),
+                ..policy(2)
+            },
+        ] {
+            assert!(broken.validate().is_err());
+        }
+        let now = Instant::now();
+        let window = Duration::from_secs(1);
+        let mut entry = Attempt {
+            window_start: now,
+            failures: 2,
+            blocked_until: None,
+            last_seen: now,
+            active: 1,
+        };
+        entry.refresh_window(now + window - Duration::from_nanos(1), window);
+        assert_eq!(entry.failures, 2);
+        entry.refresh_window(now + window, window);
+        assert_eq!(entry.failures, 0);
+    }
+
+    #[tokio::test]
+    async fn failures_lock_a_username_and_success_clears_them() {
+        let (_engine, admission) = admission(2).await;
+        for _ in 0..2 {
+            let (lease, _) = admission.admit(Some("alice"), later()).unwrap();
+            lease.incorrect();
+        }
+        assert!(matches!(
+            admission.admit(Some("alice"), later()),
+            Err(LoginError::RateLimited(_))
+        ));
+        // Other usernames are unaffected; a success resets the counter.
+        let (lease, _) = admission.admit(Some("bob"), later()).unwrap();
+        lease.incorrect();
+        lease.succeeded();
+        drop(lease);
+        let (lease, _) = admission.admit(Some("bob"), later()).unwrap();
+        assert!(lease.locked_for().is_none());
+    }
+
+    #[tokio::test]
+    async fn capacity_and_close_refuse_new_work() {
+        let (_engine, admission) = admission(1).await;
+        let (held, occupancy) = admission.admit(None, later()).unwrap();
+        assert_eq!(occupancy, 1);
+        assert!(matches!(
+            admission.admit(Some("alice"), later()),
+            Err(LoginError::RateLimited(wait)) if wait == Duration::from_secs(1)
+        ));
+        drop(held);
+        admission.admit(None, later()).unwrap();
+        admission.close();
+        assert!(matches!(
+            admission.admit(None, later()),
+            Err(LoginError::Failed(e)) if e.code == "closed"
+        ));
     }
 }

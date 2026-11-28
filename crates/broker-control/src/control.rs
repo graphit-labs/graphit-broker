@@ -5,13 +5,16 @@
 //! [`Capability`] against the current grants. Grants are checked on every call: the revision
 //! is read each time and the compiled [`Policy`] is reused only while it is unchanged.
 use crate::{
-    BrokerAccessError, BrokerAccessVerifier, ModelKind, StorageScope,
+    BrokerAccessError, BrokerAccessVerifier, FlowLimits, ModelKind, StorageScope,
+    UpstreamBearerVerifier,
     db::Db,
     error::Error,
+    identity::{safe_identity_segment, valid_identity_subject},
     local_bearer::{self, LocalUser},
     resource_grants,
     resource_policy::{Policy, Who},
     storage_policy,
+    upstream_oidc::UpstreamError,
 };
 use broker_security::CredentialDigester;
 use std::{
@@ -26,6 +29,8 @@ pub struct Accept {
     pub native: bool,
     /// Local opaque bearers (`gb_at_`, `gb_sc_`) issued for this audience.
     pub local: Option<String>,
+    /// JWTs from the configured upstream OIDC providers.
+    pub upstream: bool,
     pub scopes: Vec<String>,
 }
 
@@ -42,10 +47,26 @@ pub struct NativeClaims {
 }
 broker_security::redacted!(NativeClaims);
 
+/// The attributes of a verified upstream OIDC access token.
+pub struct UpstreamUser {
+    pub issuer: String,
+    pub subject: String,
+    pub name: String,
+    pub email: String,
+    pub username: String,
+    pub organization: String,
+    pub teams: Vec<String>,
+    /// Roles read from the provider's configured role claim, if it has one.
+    pub roles: Option<Vec<String>>,
+    pub expires_at: SystemTime,
+}
+broker_security::redacted!(UpstreamUser);
+
 /// An authenticated caller.
 pub enum Principal {
     Native(NativeClaims),
     Local(LocalUser),
+    Upstream(UpstreamUser),
 }
 broker_security::redacted!(Principal);
 impl Principal {
@@ -53,12 +74,14 @@ impl Principal {
         match self {
             Self::Native(c) => &c.issuer,
             Self::Local(_) => local_bearer::LOCAL_ISSUER,
+            Self::Upstream(u) => &u.issuer,
         }
     }
     pub fn subject(&self) -> &str {
         match self {
             Self::Native(c) => &c.subject,
             Self::Local(u) => &u.subject,
+            Self::Upstream(u) => &u.subject,
         }
     }
     /// `issuer|subject`, the caller's identity across issuers.
@@ -69,6 +92,7 @@ impl Principal {
         match self {
             Self::Native(c) => c.expires_at,
             Self::Local(u) => u.expires_at,
+            Self::Upstream(u) => u.expires_at,
         }
     }
     /// Expiry on both clocks: the wall-clock instant and its monotonic equivalent now.
@@ -90,6 +114,13 @@ impl Principal {
             },
             Self::Local(u) => Who {
                 issuer: local_bearer::LOCAL_ISSUER,
+                subject: &u.subject,
+                username: Some(&u.username),
+                organization: Some(&u.organization),
+                teams: &u.teams,
+            },
+            Self::Upstream(u) => Who {
+                issuer: &u.issuer,
                 subject: &u.subject,
                 username: Some(&u.username),
                 organization: Some(&u.organization),
@@ -180,6 +211,8 @@ pub struct Control {
     db: Db,
     digester: Arc<CredentialDigester>,
     native: Option<Arc<BrokerAccessVerifier>>,
+    upstream: Option<Arc<UpstreamBearerVerifier>>,
+    flows: FlowLimits,
     timeout: Duration,
     policy: Mutex<Option<Arc<Policy>>>,
 }
@@ -197,12 +230,33 @@ impl Control {
             db,
             digester,
             native,
+            upstream: None,
+            flows: FlowLimits::default(),
             timeout,
             policy: Mutex::new(None),
         }
     }
+    /// Trusts the configured upstream OIDC providers for routes that accept them.
+    pub fn with_upstream(mut self, upstream: Option<Arc<UpstreamBearerVerifier>>) -> Self {
+        self.upstream = upstream;
+        self
+    }
+    /// Bounds the stored browser login flows.
+    pub fn with_flows(mut self, flows: FlowLimits) -> Self {
+        self.flows = flows;
+        self
+    }
     pub fn db(&self) -> &Db {
         &self.db
+    }
+    pub fn upstream(&self) -> Option<&Arc<UpstreamBearerVerifier>> {
+        self.upstream.as_ref()
+    }
+    pub(crate) fn digester(&self) -> &CredentialDigester {
+        &self.digester
+    }
+    pub(crate) fn flows(&self) -> FlowLimits {
+        self.flows
     }
     pub(crate) fn deadline(&self) -> Instant {
         Instant::now() + self.timeout
@@ -224,6 +278,18 @@ impl Control {
             .await
             .map_err(|e| e.context("authentication_unavailable"))?;
             return Ok(Principal::Local(user));
+        }
+        if accept.upstream
+            && let Some(upstream) = &self.upstream
+            && !upstream
+                .selects_native(bearer, self.deadline())
+                .map_err(UpstreamError::into_error)?
+        {
+            let verified = upstream
+                .verify(bearer, self.deadline())
+                .await
+                .map_err(UpstreamError::into_error)?;
+            return upstream_user(verified).map(Principal::Upstream);
         }
         let verifier = self
             .native
@@ -303,6 +369,33 @@ impl Control {
             Err(Error::denied())
         }
     }
+}
+
+/// The profile of a verified upstream token; oversized identities are refused.
+fn upstream_user(
+    verified: crate::upstream_oidc::VerifiedUpstreamBearer,
+) -> Result<UpstreamUser, Error> {
+    let roles = verified.claim_roles().map(<[String]>::to_vec);
+    let profile = verified.profile();
+    if !valid_identity_subject(&profile.subject, 512)
+        || verified.username().len() > 512
+        || roles
+            .as_ref()
+            .is_some_and(|roles| roles.iter().any(|r| !safe_identity_segment(r, 128)))
+    {
+        return Err(Error::unauthorized());
+    }
+    Ok(UpstreamUser {
+        issuer: verified.issuer().to_owned(),
+        subject: profile.subject.clone(),
+        name: profile.name.clone(),
+        email: profile.email.clone(),
+        username: verified.username().to_owned(),
+        organization: verified.organization().to_owned(),
+        teams: verified.teams().to_vec(),
+        roles,
+        expires_at: verified.expires_at(),
+    })
 }
 
 /// Whether `policy` grants `capability`; `None` is an anonymous caller.

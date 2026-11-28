@@ -1,5 +1,5 @@
 //! Genuine shared LOCAL owner, native configuration and OAuth token consumers.
-#[path = "../../broker-control/tests/support/admin_cookie.rs"]
+#[path = "support/admin_cookie.rs"]
 #[allow(
     dead_code,
     reason = "shared genuine LOCAL fixture serves other contracts"
@@ -18,16 +18,14 @@ mod http;
 )]
 mod oidc;
 use broker_control::{
-    ControlError, LocalAuthPolicy, LocalAuthStep, LocalCaptcha, LocalCaptchaConfiguration,
+    LocalAuthPolicy, LocalAuthStep, LocalCaptcha, LocalCaptchaConfiguration,
     LocalMfaAttemptLimiter, LocalMfaAttemptPolicy, LocalPasswordAdmission,
-    LocalPasswordAdmissionError, LocalPasswordAdmissionPolicy, OidcAuthorizationInput,
-    PreparedAdminLogin, PreparedOidcLogin,
+    LocalPasswordAdmissionPolicy, LoginError, OidcAuthorizationInput, PreparedOidcLogin,
 };
-use broker_presence::LocalLoginRuntime;
 use broker_security::{LocalAuthBinding, LocalAuthPurpose, LocalMfaProtector};
 use broker_test_support::postgres as support;
 use serde_json::{Value, json};
-use std::{net::SocketAddr, num::NonZeroU32, path::Path, sync::Arc, time::Duration};
+use std::{net::SocketAddr, num::NonZeroU32, path::Path, time::Duration};
 use support::{deadline, n};
 use zeroize::Zeroizing;
 
@@ -53,7 +51,7 @@ fn administration(enabled: bool, cookie_enabled: bool) -> Value {
     value["administration"]["cookie_secure"] = json!(false);
     value["administration"].clone()
 }
-fn runtime(f: &cookie::CookieFixture) -> LocalLoginRuntime {
+fn runtime(f: &cookie::CookieFixture) -> broker_control::LocalLogin {
     let policy = LocalPasswordAdmissionPolicy {
         max_failures: n(2),
         window: Duration::from_secs(60),
@@ -63,11 +61,10 @@ fn runtime(f: &cookie::CookieFixture) -> LocalLoginRuntime {
         max_tracked: n(4096),
     };
     let captcha = LocalCaptcha::new(LocalCaptchaConfiguration::Disabled, n(1), n(2)).unwrap();
-    let admission = Arc::new(LocalPasswordAdmission::new(policy, &f.engine, captcha).unwrap());
-    LocalLoginRuntime::new(
+    let admission = LocalPasswordAdmission::new(policy, &f.engine, captcha).unwrap();
+    broker_control::LocalLogin::new(
         f.engine.clone(),
         admission,
-        cookie::digester(),
         LocalMfaProtector::new(Zeroizing::new(
             cookie::PEPPER.as_bytes().to_vec().into_boxed_slice(),
         ))
@@ -83,6 +80,7 @@ fn runtime(f: &cookie::CookieFixture) -> LocalLoginRuntime {
             .unwrap(),
         ),
     )
+    .unwrap()
 }
 async fn check(root: &Path, value: &Value, expected: bool, name: &str) {
     let path = http::write(root, &serde_saphyr::to_string(value).unwrap());
@@ -164,21 +162,18 @@ async fn broker_local_login_runtime_configuration_contract() {
     );
 }
 async fn login(
-    runtime: &LocalLoginRuntime,
+    runtime: &broker_control::LocalLogin,
     f: &cookie::CookieFixture,
-    purpose: LocalAuthPurpose,
     binding: LocalAuthBinding<'_>,
 ) -> broker_control::CompletedLocalLogin {
-    let original = deadline();
-    let proof = runtime
-        .passwords(&f.store, purpose)
-        .unwrap()
-        .authenticate("alice", cookie::PASSWORD, None, original)
-        .await
-        .unwrap();
     match runtime
-        .authentication(&f.store)
-        .begin(proof, binding, original)
+        .password(
+            &f.store.control(None),
+            "alice",
+            cookie::PASSWORD,
+            None,
+            binding,
+        )
         .await
         .unwrap()
     {
@@ -257,26 +252,18 @@ async fn broker_local_login_runtime_consumers_contract() {
             .unwrap()
             .is_none()
     );
-    let completed = login(
-        &runtime,
-        &f,
-        LocalAuthPurpose::AdminLogin,
-        LocalAuthBinding::AdminLogin,
-    )
-    .await;
+    let completed = login(&runtime, &f, LocalAuthBinding::AdminLogin).await;
     let cookie = f
         .store
-        .admin_cookie_sessions(cookie::limits(), cookie::policy(), None)
-        .unwrap()
-        .issue_local(
-            PreparedAdminLogin::try_from(completed).unwrap(),
-            runtime.policy(),
-            deadline(),
+        .control(None)
+        .issue_local_admin_cookie(
+            &completed,
+            runtime.mfa_required(),
+            Duration::from_secs(3600),
         )
         .await
         .unwrap();
-    cookie.check().unwrap();
-    assert_eq!(cookie.secret().len(), 43);
+    assert_eq!(cookie.secret.len(), 43);
     assert_eq!(f.count().await, 1);
     for admin in [None, Some(false), Some(true)] {
         let address = http::address();
@@ -333,7 +320,6 @@ async fn broker_local_login_runtime_consumers_contract() {
         let completed = login(
             &runtime,
             &f,
-            LocalAuthPurpose::OauthAuthorize,
             LocalAuthBinding::OauthAuthorize(wrong.as_bytes()),
         )
         .await;
@@ -350,7 +336,6 @@ async fn broker_local_login_runtime_consumers_contract() {
         let completed = login(
             &runtime,
             &f,
-            LocalAuthPurpose::OauthAuthorize,
             LocalAuthBinding::OauthAuthorize(pending.request().as_bytes()),
         )
         .await;
@@ -365,44 +350,41 @@ async fn broker_local_login_runtime_consumers_contract() {
         exchange(address, authorized.code(), &client, &signer).await;
         http::stop(child).await;
     }
-    let admin = runtime
-        .passwords(&f.store, LocalAuthPurpose::AdminLogin)
-        .unwrap();
-    let oauth = runtime
-        .passwords(&f.store, LocalAuthPurpose::OauthAuthorize)
-        .unwrap();
-    let one = runtime.admit_password_change(deadline()).unwrap();
-    let two = runtime.admit_password_change(deadline()).unwrap();
-    for view in [&admin, &oauth] {
-        assert!(matches!(
-            view.authenticate("alice", cookie::PASSWORD, None, deadline())
-                .await,
-            Err(LocalPasswordAdmissionError::RateLimited(_))
-        ));
-    }
-    drop((one, two));
+    // Failures lock a username for every purpose; closing stops new work.
+    let control = f.store.control(None);
     for _ in 0..2 {
         assert!(matches!(
-            admin
-                .authenticate("alice", "wrong genuine password", None, deadline())
+            runtime
+                .password(
+                    &control,
+                    "alice",
+                    "wrong genuine password",
+                    None,
+                    LocalAuthBinding::AdminLogin
+                )
                 .await,
-            Err(LocalPasswordAdmissionError::Unauthenticated)
+            Err(LoginError::Denied)
         ));
     }
     assert!(matches!(
-        oauth
-            .authenticate("alice", cookie::PASSWORD, None, deadline())
+        runtime
+            .password(
+                &control,
+                "alice",
+                cookie::PASSWORD,
+                None,
+                LocalAuthBinding::OauthAuthorize(b"request"),
+            )
             .await,
-        Err(LocalPasswordAdmissionError::RateLimited(_))
+        Err(LoginError::RateLimited(_))
     ));
     runtime.stop_admission();
-    for view in [&admin, &oauth] {
-        assert!(matches!(
-            view.authenticate("alice", cookie::PASSWORD, None, deadline())
-                .await,
-            Err(LocalPasswordAdmissionError::Control(ControlError::Closed))
-        ));
-    }
+    assert!(matches!(
+        runtime
+            .password(&control, "bob", cookie::PASSWORD, None, LocalAuthBinding::AdminLogin)
+            .await,
+        Err(LoginError::Failed(ref e)) if e.code == "closed"
+    ));
     assert!(
         runtime
             .next_password_challenge(LocalAuthPurpose::AdminLogin)

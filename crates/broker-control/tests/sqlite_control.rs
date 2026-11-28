@@ -1,14 +1,12 @@
 use broker_control::{
-    FlowContinuation, FlowLimits, OidcFlow, SqliteControlConfig, SqliteControlError as Error,
-    SqliteControlStore,
+    FlowLimits, SqliteControlConfig, SqliteControlError as Error, SqliteControlStore,
 };
 use broker_security::{CredentialDigester, DigestLimits};
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 fn n(value: usize) -> NonZeroUsize {
@@ -50,19 +48,6 @@ async fn open(path: &Path) -> SqliteControlStore {
         .await
         .unwrap()
 }
-fn flow(ttl: Duration) -> OidcFlow {
-    OidcFlow::new(
-        "fixture-nonce".into(),
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ".into(),
-        FlowContinuation::OAuth {
-            provider_id: "upstream".into(),
-            request_id: "request".into(),
-        },
-        SystemTime::now() + ttl,
-        limits(),
-    )
-    .unwrap()
-}
 fn location() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("private").join("broker.db");
@@ -98,15 +83,9 @@ fn explicit_configuration_has_no_memory_uri_or_budget_default() {
 }
 
 #[tokio::test]
-async fn sqlite_private_bootstrap_reopen_and_known_flow_commit() {
+async fn sqlite_private_bootstrap_and_reopen() {
     let (_temp, path) = location();
     let store = open(&path).await;
-    let state = b"raw-state-that-must-not-be-stored-1234567890";
-    let binding = b"raw-browser-binding-that-is-not-stored-12345";
-    store
-        .save_flow(state, binding, flow(Duration::from_secs(60)), deadline())
-        .await
-        .unwrap();
     let db = Connection::open(&path).unwrap();
     assert_eq!(
         db.query_row::<i64, _, _>(
@@ -157,21 +136,6 @@ async fn sqlite_private_bootstrap_reopen_and_known_flow_commit() {
         .unwrap(),
         1
     );
-    let (stored_state, stored_binding): (String, String) = db
-        .query_row(
-            "SELECT state_hash,browser_binding_hash FROM oidc_flows",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(stored_state.len(), 64);
-    assert_eq!(stored_binding.len(), 64);
-    assert_ne!(stored_state, stored_binding);
-    for file in [&path, path.with_file_name("broker.db-wal").as_path()] {
-        let bytes = std::fs::read(file).unwrap();
-        assert!(!bytes.windows(state.len()).any(|v| v == state));
-        assert!(!bytes.windows(binding.len()).any(|v| v == binding));
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -186,243 +150,7 @@ async fn sqlite_private_bootstrap_reopen_and_known_flow_commit() {
     }
     drop(db);
     store.shutdown(deadline()).await.unwrap();
-    assert_eq!(
-        store
-            .consume_flow(state, binding, deadline())
-            .await
-            .unwrap_err(),
-        Error::Closed
-    );
     let store = open(&path).await;
-    let restored = store
-        .consume_flow(state, binding, deadline())
-        .await
-        .unwrap();
-    assert_eq!(restored.nonce(), "fixture-nonce");
-    assert_eq!(restored.continuation().request_id(), Some("request"));
-    assert_eq!(
-        store
-            .consume_flow(state, binding, deadline())
-            .await
-            .unwrap_err(),
-        Error::Unavailable
-    );
-    store.shutdown(deadline()).await.unwrap();
-}
-
-#[tokio::test]
-async fn sqlite_binding_duplicate_corruption_and_limits_fail_closed() {
-    let (_temp, path) = location();
-    let store = open(&path).await;
-    let state = [b'a'; 43];
-    let binding = [b'b'; 43];
-    store
-        .save_flow(&state, &binding, flow(Duration::from_secs(60)), deadline())
-        .await
-        .unwrap();
-    assert_eq!(
-        store
-            .consume_flow(&state, &[b'c'; 43], deadline())
-            .await
-            .unwrap_err(),
-        Error::Unavailable
-    );
-    assert_eq!(
-        store
-            .save_flow(
-                &state,
-                &[b'c'; 43],
-                flow(Duration::from_secs(60)),
-                deadline()
-            )
-            .await
-            .unwrap_err(),
-        Error::FlowExists
-    );
-    let db = Connection::open(&path).unwrap();
-    assert_eq!(
-        db.query_row::<i64, _, _>("SELECT COUNT(*) FROM oidc_flows", [], |r| r.get(0))
-            .unwrap(),
-        1
-    );
-    db.execute("UPDATE oidc_flows SET continuation_json=?1", ["bad-json"])
-        .unwrap();
-    assert_eq!(
-        store
-            .consume_flow(&state, &binding, deadline())
-            .await
-            .unwrap_err(),
-        Error::CorruptFlow
-    );
-    assert_eq!(
-        db.query_row::<i64, _, _>("SELECT COUNT(*) FROM oidc_flows", [], |r| r.get(0))
-            .unwrap(),
-        1
-    );
-    db.execute(
-        "UPDATE oidc_flows SET continuation_json=?1,nonce=?2",
-        params![
-            r#"{"provider_id":"upstream","request_id":"request"}"#,
-            "x".repeat(129)
-        ],
-    )
-    .unwrap();
-    assert_eq!(
-        store
-            .consume_flow(&state, &binding, deadline())
-            .await
-            .unwrap_err(),
-        Error::CorruptFlow
-    );
-    assert_eq!(
-        store
-            .save_flow(
-                &[b'e'; 43],
-                &binding,
-                flow(Duration::from_secs(601)),
-                deadline()
-            )
-            .await
-            .unwrap_err(),
-        Error::InvalidFlow
-    );
-    let large = OidcFlow::new(
-        "n".into(),
-        "x".repeat(43),
-        FlowContinuation::Admin {
-            provider_id: "p".repeat(129),
-        },
-        SystemTime::now() + Duration::from_secs(60),
-        FlowLimits {
-            provider_bytes: n(256),
-            ..limits()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        store
-            .save_flow(&[b'e'; 43], &binding, large, deadline())
-            .await
-            .unwrap_err(),
-        Error::InvalidFlow
-    );
-    drop(db);
-    store.shutdown(deadline()).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sqlite_independent_owners_have_one_consumer_and_concurrent_bootstrap() {
-    let (_temp, path) = location();
-    let (one, two) = tokio::join!(
-        SqliteControlStore::open(config(&path), digester(), deadline()),
-        SqliteControlStore::open(config(&path), digester(), deadline())
-    );
-    let one = Arc::new(one.unwrap());
-    let two = Arc::new(two.unwrap());
-    let state = [b'a'; 43];
-    let binding = [b'b'; 43];
-    one.save_flow(&state, &binding, flow(Duration::from_secs(60)), deadline())
-        .await
-        .unwrap();
-    let (a, b) = tokio::join!(
-        one.consume_flow(&state, &binding, deadline()),
-        two.consume_flow(&state, &binding, deadline())
-    );
-    assert!(matches!(
-        (&a, &b),
-        (Ok(_), Err(Error::Unavailable)) | (Err(Error::Unavailable), Ok(_))
-    ));
-    one.shutdown(deadline()).await.unwrap();
-    two.shutdown(deadline()).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sqlite_expiry_after_writer_wait_consumes_expired_row() {
-    let (_temp, path) = location();
-    let store = open(&path).await;
-    let state = [b'a'; 43];
-    let binding = [b'b'; 43];
-    store
-        .save_flow(
-            &state,
-            &binding,
-            flow(Duration::from_millis(200)),
-            deadline(),
-        )
-        .await
-        .unwrap();
-    let db = Connection::open(&path).unwrap();
-    db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(350));
-        db.execute_batch("ROLLBACK").unwrap();
-    });
-    assert_eq!(
-        store
-            .consume_flow(&state, &binding, deadline())
-            .await
-            .unwrap_err(),
-        Error::Expired
-    );
-    release.join().unwrap();
-    assert_eq!(
-        store
-            .consume_flow(&state, &binding, deadline())
-            .await
-            .unwrap_err(),
-        Error::Unavailable
-    );
-    store.shutdown(deadline()).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sqlite_cancelled_writer_wait_cannot_consume_later_or_interrupt_next() {
-    let (_temp, path) = location();
-    let store = Arc::new(open(&path).await);
-    let state = [b'a'; 43];
-    let binding = [b'b'; 43];
-    store
-        .save_flow(&state, &binding, flow(Duration::from_secs(60)), deadline())
-        .await
-        .unwrap();
-    let db = Connection::open(&path).unwrap();
-    db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    assert_eq!(
-        store
-            .consume_flow(&state, &binding, Instant::now() + Duration::from_millis(60))
-            .await
-            .unwrap_err(),
-        Error::Deadline
-    );
-    db.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(
-        store
-            .consume_flow(&state, &binding, deadline())
-            .await
-            .unwrap()
-            .nonce(),
-        "fixture-nonce"
-    );
-    store
-        .save_flow(&state, &binding, flow(Duration::from_secs(60)), deadline())
-        .await
-        .unwrap();
-    db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    {
-        let mut pending = std::pin::pin!(store.consume_flow(&state, &binding, deadline()));
-        assert!(futures_util::poll!(pending.as_mut()).is_pending());
-        // Dropping an admitted operation cancels it before releasing the writer.
-    }
-    db.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(
-        store
-            .consume_flow(&state, &binding, deadline())
-            .await
-            .unwrap()
-            .nonce(),
-        "fixture-nonce"
-    );
-    drop(db);
     store.shutdown(deadline()).await.unwrap();
 }
 

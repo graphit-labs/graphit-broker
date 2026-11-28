@@ -148,7 +148,7 @@ pub struct Fixture {
     pub path: PathBuf,
     pub store: Arc<SqliteControlStore>,
     pub db: Connection,
-    pub engine: LocalPasswordEngine,
+    pub engine: Arc<LocalPasswordEngine>,
     pub authorization: Arc<OidcAuthorizationPolicy>,
     pub policy: Arc<OidcTokenExchangePolicy>,
     pub issuer: Arc<BrokerAccessIssuer>,
@@ -201,7 +201,7 @@ impl Fixture {
             path,
             store,
             db,
-            engine,
+            engine: Arc::new(engine),
             authorization: authorization(),
             policy: Arc::new(
                 OidcTokenExchangePolicy::new(Duration::from_secs(600), Duration::from_secs(86400))
@@ -214,27 +214,14 @@ impl Fixture {
         self.prepared_for(raw, "alice").await
     }
     pub async fn prepared_for(&self, raw: &str, user: &str) -> PreparedOidcLogin {
-        let proof = self
-            .store
-            .local_password_verifier(&self.engine)
-            .verify(user, PASSWORD, end())
-            .await
-            .unwrap();
-        let auth = self.store.local_auth_service(
-            Arc::new(digester()),
-            Arc::new(
-                LocalMfaProtector::new(Zeroizing::new(vec![47; 32].into_boxed_slice())).unwrap(),
-            ),
-            Arc::new(
-                LocalAuthPolicy::new(false, "Graphit Broker".into(), Duration::from_secs(120))
-                    .unwrap(),
-            ),
-        );
-        let LocalAuthStep::Complete(login) = auth
-            .begin(
-                proof,
+        let login = crate::control::local_login_with(self.engine.clone(), false);
+        let LocalAuthStep::Complete(login) = login
+            .password(
+                &self.store.control(None),
+                user,
+                PASSWORD,
+                None,
                 LocalAuthBinding::OauthAuthorize(raw.as_bytes()),
-                end(),
             )
             .await
             .unwrap()

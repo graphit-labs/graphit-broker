@@ -2,9 +2,9 @@
 #[path = "upstream_login.rs"]
 pub(crate) mod browser;
 use crate::{
-    AdminBrokerSessionError as Error, BrokerAccessError, ControlError, SessionProfile,
-    broker_access::UniqueRoot, identity::safe_identity_segment,
+    BrokerAccessError, ControlError, broker_access::UniqueRoot, identity::safe_identity_segment,
 };
+use UpstreamError as Error;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use browser::{
     IssuedUpstreamAuthorization, UpstreamBrowserClaimsSource, UpstreamBrowserClient,
@@ -231,6 +231,54 @@ struct Provider {
 }
 pub(super) struct BrowserOwner;
 /// Owns configured issuers, cache and HTTP policy, never request-provided trust.
+/// The subject, display name and email an upstream provider asserted.
+pub struct SessionProfile {
+    pub subject: String,
+    pub name: String,
+    pub email: String,
+}
+broker_security::redacted!(SessionProfile);
+
+/// Why an upstream token or browser login was refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UpstreamError {
+    Authentication(BrokerAccessError),
+    Control(ControlError),
+}
+impl From<ControlError> for UpstreamError {
+    fn from(value: ControlError) -> Self {
+        Self::Control(value)
+    }
+}
+impl From<BrokerAccessError> for UpstreamError {
+    fn from(value: BrokerAccessError) -> Self {
+        Self::Authentication(value)
+    }
+}
+impl fmt::Display for UpstreamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Authentication(error) => error.fmt(f),
+            Self::Control(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for UpstreamError {}
+impl UpstreamError {
+    pub(crate) fn into_error(self) -> crate::Error {
+        match self {
+            Self::Authentication(BrokerAccessError::Deadline)
+            | Self::Control(ControlError::Deadline) => crate::Error::deadline(),
+            Self::Authentication(_) => crate::Error::unauthorized(),
+            Self::Control(ControlError::OutcomeUncertain) => crate::Error::outcome_uncertain(),
+            Self::Control(_) => crate::Error::unavailable(
+                "authentication_unavailable",
+                "authentication is not available",
+            ),
+        }
+    }
+}
+
 pub struct UpstreamBearerVerifier {
     browser_owner: Arc<BrowserOwner>,
     native_issuer: String,
@@ -708,8 +756,8 @@ impl VerifiedUpstreamBearer {
     pub(crate) fn claim_roles(&self) -> Option<&[String]> {
         self.claim_roles.as_deref()
     }
-    pub(crate) fn expires_mono(&self) -> Instant {
-        self.expires_mono
+    pub(crate) fn expires_at(&self) -> SystemTime {
+        self.expires_at
     }
     pub(crate) fn check(&self) -> Result<(), Error> {
         deadline(self.original)?;

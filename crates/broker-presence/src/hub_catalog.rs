@@ -56,6 +56,7 @@ pub fn hub_catalog_router(
         accept: Accept {
             native: true,
             local: Some(config.audience.clone()),
+            upstream: false,
             scopes: Vec::new(),
         },
         reader,

@@ -611,52 +611,37 @@ async fn waiting(f: &mut OidcFixture, query: &str) {
 }
 
 async fn password_change_job(f: &OidcFixture) -> tokio::task::JoinHandle<()> {
-    use broker_control::{LocalAuthPolicy, LocalAuthStep, LocalPasswordEngine};
-    use broker_security::{LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher};
+    use broker_control::LocalAuthStep;
+    use broker_security::LocalAuthBinding;
     use zeroize::Zeroizing;
-    let digester = oidc::digester();
-    let protector =
-        LocalMfaProtector::new(Zeroizing::new(vec![51; 32].into_boxed_slice())).unwrap();
-    let policy =
-        LocalAuthPolicy::new(false, "Graphit Broker".into(), Duration::from_secs(600)).unwrap();
-    let proof = f
-        .store
-        .local_password_verifier(&f.engine)
-        .verify("alice", oidc::PASSWORD, deadline())
-        .await
-        .unwrap();
+    let control = f.store.control(None);
     let step = f
-        .store
-        .local_auth_service(&digester, &protector, &policy)
-        .begin(proof, LocalAuthBinding::AdminLogin, deadline())
+        .login
+        .password(
+            &control,
+            "alice",
+            oidc::PASSWORD,
+            None,
+            LocalAuthBinding::AdminLogin,
+        )
         .await
         .unwrap();
     let LocalAuthStep::Pending(pending) = step else {
         panic!("genuine required-password challenge expected")
     };
     let challenge = Zeroizing::new(pending.challenge().to_owned());
-    let engine = LocalPasswordEngine::new(
-        LocalPasswordHasher::new(Zeroizing::new(vec![29; 32].into_boxed_slice())).unwrap(),
-        n(1),
-        deadline(),
-    )
-    .await
-    .unwrap();
-    let store = f.store.clone();
+    let login = f.login.clone();
     tokio::spawn(async move {
-        let result = store
-            .local_auth_service(&digester, &protector, &policy)
-            .complete_password_change(
-                &engine,
+        let result = login
+            .change_password(
+                &control,
                 &challenge,
                 LocalAuthBinding::AdminLogin,
                 "a different genuine LOCAL password",
-                deadline(),
             )
             .await
             .unwrap();
         assert!(matches!(result, LocalAuthStep::Complete(_)));
-        engine.close().await;
     })
 }
 #[tokio::test]

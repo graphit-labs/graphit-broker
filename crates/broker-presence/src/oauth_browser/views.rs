@@ -5,10 +5,9 @@ use axum::{
     response::Response,
 };
 use broker_control::{
-    ControlError, LocalAuthError, LocalAuthStage, LocalCaptchaChallenge, LocalCaptchaProvider,
-    LocalPasswordAdmissionError, PendingLocalAuth, UpstreamBrowserOption, UpstreamLoginFailure,
+    ControlError, LocalAuthStage, LocalCaptchaChallenge, LocalCaptchaProvider, LoginError,
+    PendingLocalAuth, UpstreamBrowserOption, UpstreamLoginFailure,
 };
-use broker_security::LocalPasswordError;
 use minijinja::{AutoEscape, Environment, context};
 use std::time::{Duration, Instant};
 
@@ -203,25 +202,25 @@ fn control(error: ControlError) -> (StatusCode, &'static str, Option<Duration>) 
         ),
     }
 }
-fn auth(error: &LocalAuthError) -> (StatusCode, &'static str, Option<Duration>) {
+fn auth(error: &LoginError) -> (StatusCode, &'static str, Option<Duration>) {
     match error {
-        LocalAuthError::Control(e) => control(*e),
-        LocalAuthError::Unauthenticated
-        | LocalAuthError::InvalidChallenge
-        | LocalAuthError::InvalidMfaCode => (
+        LoginError::Failed(e) => control(ControlError::from(e.clone())),
+        LoginError::Denied => (
             StatusCode::UNAUTHORIZED,
             "The credentials or sign-in challenge are invalid. Try again or restart sign-in.",
             None,
         ),
-        LocalAuthError::PasswordUnchanged
-        | LocalAuthError::Password(LocalPasswordError::InvalidPassword) => (
+        LoginError::InvalidPassword => (
             StatusCode::BAD_REQUEST,
             "Choose a different password with at least 15 characters and confirm it exactly.",
             None,
         ),
-        LocalAuthError::MfaRateLimited(d) => limited(*d),
-        LocalAuthError::MfaBusy => limited(Duration::from_secs(1)),
-        _ => control(ControlError::Unavailable),
+        LoginError::RateLimited(d) => limited(*d),
+        LoginError::CaptchaRequired(_) => (
+            StatusCode::FORBIDDEN,
+            "Complete the verification below and try signing in again.",
+            None,
+        ),
     }
 }
 fn limited(duration: Duration) -> (StatusCode, &'static str, Option<Duration>) {
@@ -239,18 +238,8 @@ fn detail(error: &Error) -> (StatusCode, &'static str, Option<Duration>) {
             None,
         ),
         Error::Control(e)
-        | Error::Authorization(broker_control::OidcAuthorizationError::Control(e))
-        | Error::Admission(LocalPasswordAdmissionError::Control(e)) => control(*e),
-        Error::Auth(e) | Error::Admission(LocalPasswordAdmissionError::LocalAuth(e)) => auth(e),
-        Error::Admission(LocalPasswordAdmissionError::Unauthenticated) => {
-            auth(&LocalAuthError::Unauthenticated)
-        }
-        Error::Admission(LocalPasswordAdmissionError::CaptchaRequired(_)) => (
-            StatusCode::FORBIDDEN,
-            "Complete the verification below and try signing in again.",
-            None,
-        ),
-        Error::Admission(LocalPasswordAdmissionError::RateLimited(d)) => limited(*d),
+        | Error::Authorization(broker_control::OidcAuthorizationError::Control(e)) => control(*e),
+        Error::Login(e) => auth(e),
         Error::Authorization(
             broker_control::OidcAuthorizationError::InvalidRequest
             | broker_control::OidcAuthorizationError::InvalidClient

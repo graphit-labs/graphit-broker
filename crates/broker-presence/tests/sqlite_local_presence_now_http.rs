@@ -3,7 +3,7 @@ use broker_test_support::server::Server;
     dead_code,
     reason = "shared SQLite opaque fixture serves additional administrative targets"
 )]
-#[path = "../../broker-control/tests/support/sqlite_admin_fixture.rs"]
+#[path = "support/sqlite_admin_fixture.rs"]
 mod fixture;
 use axum::{
     body::Body,
@@ -225,6 +225,7 @@ async fn register(f: &Fixture, id: &str, projects: &[&str]) {
     let accept = broker_control::Accept {
         native: false,
         local: Some("presence-api".into()),
+        upstream: false,
         scopes: scopes(),
     };
     let principal = control.authenticate(&f.access, &accept).await.unwrap();

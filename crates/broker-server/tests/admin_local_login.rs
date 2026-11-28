@@ -1,7 +1,7 @@
 use broker_test_support::native;
 const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
 use broker_test_support::commit;
-#[path = "../../broker-control/tests/support/admin_cookie.rs"]
+#[path = "support/admin_cookie.rs"]
 #[allow(
     dead_code,
     reason = "shared genuine password/cookie fixture serves multiple contracts"

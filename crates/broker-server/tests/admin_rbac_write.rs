@@ -1,9 +1,9 @@
 //! Actual Broker binary, PostgreSQL TLS and genuine native/federated factors.
 use broker_test_support::browser;
-#[path = "../../broker-control/tests/support/admin_cookie.rs"]
+#[path = "support/admin_cookie.rs"]
 #[allow(dead_code, reason = "shared genuine LOCAL fixture includes MFA cases")]
 mod cookie;
-#[path = "../../broker-control/tests/support/admin_federated_read.rs"]
+#[path = "support/admin_federated_read.rs"]
 mod federated;
 #[path = "support/admin_native.rs"]
 #[allow(
@@ -79,12 +79,14 @@ async fn broker_admin_rbac_write_http_contract() {
     let jwt = access(&h.f, &h.client, h.addr).await;
     let opaque = opaque(&mut h.f).await;
     let fed = h.op.sign(&h.op.claims(), "upstream-key", "at+jwt");
-    let verifier = UpstreamBearerVerifier::new(
-        &format!("http://{}", h.addr),
-        n(16384),
-        vec![federated::provider(&issuer)],
-    )
-    .unwrap();
+    let verifier = std::sync::Arc::new(
+        UpstreamBearerVerifier::new(
+            &format!("http://{}", h.addr),
+            n(16384),
+            vec![federated::provider(&issuer)],
+        )
+        .unwrap(),
+    );
     let external = federated::issue(&h.f.store, &verifier, &issuer).await;
     let external_session = h.get("session", external.secret()).await;
     let external_csrf = external_session["csrf_token"].as_str().unwrap().to_owned();

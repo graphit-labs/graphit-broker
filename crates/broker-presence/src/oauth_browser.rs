@@ -2,10 +2,7 @@
 mod forms;
 pub(crate) mod views;
 
-use super::{
-    LocalLoginRuntime, SqliteLocalLoginRuntime, oauth_response::OAuthResponseRenderer,
-    upstream_login_flow_cookie,
-};
+use super::{oauth_response::OAuthResponseRenderer, upstream_login_flow_cookie};
 use axum::{
     Router,
     body::Body,
@@ -15,16 +12,13 @@ use axum::{
     routing::{MethodFilter, on},
 };
 use broker_control::{
-    AuthorizedOidcAuthorization, BrowserOidcAuthorization, ControlError, FlowContinuation,
-    LocalAuthError, LocalAuthStep, LocalCaptchaChallenge, LocalCaptchaProvider,
-    LocalPasswordAdmissionError, OidcAuthorizationError, OidcAuthorizationInput,
-    OidcAuthorizationPolicy, OidcAuthorizationRequestInfo, PendingLocalAuth, PostgresControlStore,
-    PreparedOidcLogin, SqliteControlStore, UpstreamBearerVerifier, UpstreamBrowserOption,
-    UpstreamLoginError,
+    AuthorizedOidcAuthorization, BrowserOidcAuthorization, Control, ControlError, FlowContinuation,
+    LocalAuthStep, LocalCaptchaChallenge, LocalCaptchaProvider, LocalLogin, LoginError,
+    OidcAuthorizationError, OidcAuthorizationInput, OidcAuthorizationPolicy,
+    OidcAuthorizationRequestInfo, PendingLocalAuth, PostgresControlStore, PreparedOidcLogin,
+    SqliteControlStore, UpstreamBearerVerifier, UpstreamBrowserOption, UpstreamLoginError,
 };
-use broker_security::{
-    LOCAL_PASSWORD_MAX_BYTES, LocalAuthBinding, LocalAuthPurpose, LocalPasswordError,
-};
+use broker_security::{LOCAL_PASSWORD_MAX_BYTES, LocalAuthBinding, LocalAuthPurpose};
 use std::{
     num::NonZeroUsize,
     sync::Arc,
@@ -40,23 +34,28 @@ pub struct OidcBrowserHttpConfig {
 enum Backend {
     Postgres {
         store: Arc<PostgresControlStore>,
-        local: Option<Arc<LocalLoginRuntime>>,
         upstream: Option<Arc<UpstreamBearerVerifier>>,
     },
     Sqlite {
         store: Arc<SqliteControlStore>,
-        local: Option<Arc<SqliteLocalLoginRuntime>>,
         upstream: Option<Arc<UpstreamBearerVerifier>>,
     },
 }
 struct BrowserState {
+    control: Arc<Control>,
+    local: Option<Arc<LocalLogin>>,
     backend: Backend,
     config: OidcBrowserHttpConfig,
     renderer: OAuthResponseRenderer,
     views: views::Views,
 }
 impl BrowserState {
-    fn router(backend: Backend, config: OidcBrowserHttpConfig) -> Result<Router, ControlError> {
+    fn router(
+        control: Arc<Control>,
+        local: Option<Arc<LocalLogin>>,
+        backend: Backend,
+        config: OidcBrowserHttpConfig,
+    ) -> Result<Router, ControlError> {
         if !crate::http::valid_timeout(config.request_timeout)
             || isize::try_from(config.body_bytes.get()).is_err()
         {
@@ -72,6 +71,8 @@ impl BrowserState {
                 on(MethodFilter::GET.or(MethodFilter::POST), login),
             )
             .with_state(Arc::new(Self {
+                control,
+                local,
                 backend,
                 config,
                 renderer: OAuthResponseRenderer::new().map_err(|_| ControlError::Configuration)?,
@@ -153,116 +154,70 @@ impl BrowserState {
         })
     }
     fn local(&self) -> Option<LocalOwner<'_>> {
-        match &self.backend {
-            Backend::Postgres {
-                store,
-                local: Some(owner),
-                ..
-            } => Some(LocalOwner::Postgres { store, owner }),
-            Backend::Sqlite {
-                store,
-                local: Some(owner),
-                ..
-            } => Some(LocalOwner::Sqlite { store, owner }),
-            _ => None,
-        }
+        Some(LocalOwner {
+            control: &self.control,
+            local: self.local.as_deref()?,
+        })
     }
 }
 pub fn oidc_browser_router(
+    control: Arc<Control>,
     store: Arc<PostgresControlStore>,
     config: OidcBrowserHttpConfig,
-    local: Option<Arc<LocalLoginRuntime>>,
+    local: Option<Arc<LocalLogin>>,
     upstream: Option<Arc<UpstreamBearerVerifier>>,
 ) -> Result<Router, ControlError> {
-    if let Some(owner) = &local {
-        owner.passwords(&store, LocalAuthPurpose::OauthAuthorize)?;
-    }
     BrowserState::router(
-        Backend::Postgres {
-            store,
-            local,
-            upstream,
-        },
+        control,
+        local,
+        Backend::Postgres { store, upstream },
         config,
     )
 }
-/// Compose public OAuth browser routes with the actual SQLite LOCAL startup owner.
-/// A missing LOCAL owner is an explicitly disabled sign-in channel.
-/// ```no_run
-/// fn compose(store: std::sync::Arc<broker_control::SqliteControlStore>,
-///     config: broker_presence::OidcBrowserHttpConfig,
-///     owner: Option<std::sync::Arc<broker_presence::SqliteLocalLoginRuntime>>)
-///     -> Result<axum::Router, broker_control::ControlError> {
-///     broker_presence::sqlite_local_oidc_browser_router(store, config, owner)
-/// }
-/// ```
+/// The OAuth browser routes over SQLite with local sign-in only. Without `local`, local
+/// sign-in is disabled.
 pub fn sqlite_local_oidc_browser_router(
+    control: Arc<Control>,
     store: Arc<SqliteControlStore>,
     config: OidcBrowserHttpConfig,
-    local: Option<Arc<SqliteLocalLoginRuntime>>,
+    local: Option<Arc<LocalLogin>>,
 ) -> Result<Router, ControlError> {
-    if let Some(owner) = &local {
-        owner.passwords(&store, LocalAuthPurpose::OauthAuthorize)?;
-    }
-    BrowserState::router(
-        Backend::Sqlite {
-            store,
-            local,
-            upstream: None,
-        },
-        config,
-    )
+    let backend = Backend::Sqlite {
+        store,
+        upstream: None,
+    };
+    BrowserState::router(control, local, backend, config)
 }
-/// Compose the existing browser UI with real SQLite LOCAL and upstream owners.
+/// The OAuth browser routes over SQLite with local and upstream sign-in.
 pub fn sqlite_oidc_browser_router(
+    control: Arc<Control>,
     store: Arc<SqliteControlStore>,
     config: OidcBrowserHttpConfig,
-    local: Option<Arc<SqliteLocalLoginRuntime>>,
+    local: Option<Arc<LocalLogin>>,
     upstream: Arc<UpstreamBearerVerifier>,
 ) -> Result<Router, ControlError> {
-    if let Some(owner) = &local {
-        owner.passwords(&store, LocalAuthPurpose::OauthAuthorize)?;
-    }
-    BrowserState::router(
-        Backend::Sqlite {
-            store,
-            local,
-            upstream: Some(upstream),
-        },
-        config,
-    )
+    let backend = Backend::Sqlite {
+        store,
+        upstream: Some(upstream),
+    };
+    BrowserState::router(control, local, backend, config)
 }
-// Concrete borrowed startup owners. Presentation data never supplies authentication.
-enum LocalOwner<'a> {
-    Postgres {
-        store: &'a PostgresControlStore,
-        owner: &'a LocalLoginRuntime,
-    },
-    Sqlite {
-        store: &'a SqliteControlStore,
-        owner: &'a SqliteLocalLoginRuntime,
-    },
+/// Local sign-in for OAuth authorization.
+struct LocalOwner<'a> {
+    control: &'a Control,
+    local: &'a LocalLogin,
 }
 impl LocalOwner<'_> {
     fn challenge(&self) -> Option<LocalCaptchaChallenge> {
-        match self {
-            Self::Postgres { owner, .. } => owner.challenge(LocalAuthPurpose::OauthAuthorize),
-            Self::Sqlite { owner, .. } => owner.challenge(LocalAuthPurpose::OauthAuthorize),
-        }
+        self.local.challenge(LocalAuthPurpose::OauthAuthorize)
     }
     fn presentation(&self, error: Option<&Error>) -> Result<views::PasswordPresentation, Error> {
         let challenge = match error {
-            Some(Error::Admission(LocalPasswordAdmissionError::CaptchaRequired(c))) => {
-                Some(c.clone())
-            }
-            _ => match self {
-                Self::Postgres { owner, .. } => {
-                    owner.next_password_challenge(LocalAuthPurpose::OauthAuthorize)?
-                }
-                Self::Sqlite { owner, .. } => {
-                    owner.next_password_challenge(LocalAuthPurpose::OauthAuthorize)?
-                }
-            },
+            Some(Error::Login(LoginError::CaptchaRequired(c))) => Some(c.clone()),
+            _ => self
+                .local
+                .next_password_challenge(LocalAuthPurpose::OauthAuthorize)
+                .map_err(LoginError::Failed)?,
         };
         Ok(views::PasswordPresentation { challenge })
     }
@@ -274,28 +229,12 @@ impl LocalOwner<'_> {
         binding: LocalAuthBinding<'_>,
         end: Instant,
     ) -> Result<LocalAuthStep, Error> {
-        Ok(match self {
-            Self::Postgres { store, owner } => {
-                let proof = owner
-                    .passwords(store, LocalAuthPurpose::OauthAuthorize)?
-                    .authenticate(username, password, captcha, end)
-                    .await?;
-                owner
-                    .authentication(store)
-                    .begin(proof, binding, end)
-                    .await?
-            }
-            Self::Sqlite { store, owner } => {
-                let proof = owner
-                    .passwords(store, LocalAuthPurpose::OauthAuthorize)?
-                    .authenticate(username, password, captcha, end)
-                    .await?;
-                owner
-                    .authentication(store)
-                    .begin(proof, binding, end)
-                    .await?
-            }
-        })
+        within(
+            end,
+            self.local
+                .password(self.control, username, password, captcha, binding),
+        )
+        .await
     }
     async fn password_change(
         &self,
@@ -304,20 +243,12 @@ impl LocalOwner<'_> {
         password: &str,
         end: Instant,
     ) -> Result<LocalAuthStep, Error> {
-        Ok(match self {
-            Self::Postgres { store, owner } => {
-                owner
-                    .admit_password_change(end)?
-                    .complete(&owner.authentication(store), raw, binding, password)
-                    .await?
-            }
-            Self::Sqlite { store, owner } => {
-                owner
-                    .admit_password_change(end)?
-                    .complete(&owner.authentication(store), raw, binding, password)
-                    .await?
-            }
-        })
+        within(
+            end,
+            self.local
+                .change_password(self.control, raw, binding, password),
+        )
+        .await
     }
     async fn mfa(
         &self,
@@ -326,20 +257,7 @@ impl LocalOwner<'_> {
         code: &str,
         end: Instant,
     ) -> Result<LocalAuthStep, Error> {
-        Ok(match self {
-            Self::Postgres { store, owner } => {
-                owner
-                    .authentication(store)
-                    .complete_mfa(owner.limiter(), raw, binding, code, end)
-                    .await?
-            }
-            Self::Sqlite { store, owner } => {
-                owner
-                    .authentication(store)
-                    .complete_mfa(owner.limiter(), raw, binding, code, end)
-                    .await?
-            }
-        })
+        within(end, self.local.mfa(self.control, raw, binding, code)).await
     }
     async fn load(
         &self,
@@ -347,15 +265,18 @@ impl LocalOwner<'_> {
         binding: LocalAuthBinding<'_>,
         end: Instant,
     ) -> Result<PendingLocalAuth, Error> {
-        Ok(match self {
-            Self::Postgres { store, owner } => {
-                owner.authentication(store).load(raw, binding, end).await?
-            }
-            Self::Sqlite { store, owner } => {
-                owner.authentication(store).load(raw, binding, end).await?
-            }
-        })
+        within(end, self.local.load(self.control, raw, binding)).await
     }
+}
+/// Runs a local sign-in step until `end`.
+async fn within<T>(
+    end: Instant,
+    work: impl Future<Output = Result<T, LoginError>>,
+) -> Result<T, Error> {
+    tokio::time::timeout_at(end.into(), work)
+        .await
+        .unwrap_or_else(|_| Err(LoginError::Failed(broker_control::Error::deadline())))
+        .map_err(Error::Login)
 }
 
 #[derive(Debug)]
@@ -363,8 +284,7 @@ enum Error {
     Input(StatusCode),
     Control(ControlError),
     Authorization(OidcAuthorizationError),
-    Auth(LocalAuthError),
-    Admission(LocalPasswordAdmissionError),
+    Login(LoginError),
     Upstream(UpstreamLoginError),
 }
 impl From<ControlError> for Error {
@@ -377,14 +297,9 @@ impl From<OidcAuthorizationError> for Error {
         Self::Authorization(e)
     }
 }
-impl From<LocalAuthError> for Error {
-    fn from(e: LocalAuthError) -> Self {
-        Self::Auth(e)
-    }
-}
-impl From<LocalPasswordAdmissionError> for Error {
-    fn from(e: LocalPasswordAdmissionError) -> Self {
-        Self::Admission(e)
+impl From<LoginError> for Error {
+    fn from(e: LoginError) -> Self {
+        Self::Login(e)
     }
 }
 impl From<UpstreamLoginError> for Error {
@@ -485,20 +400,10 @@ async fn provider(
         provider_id: selected.to_owned(),
         request_id: request.to_owned(),
     };
-    let issued = match &state.backend {
-        Backend::Postgres { store, .. } => {
-            store
-                .upstream_logins(verifier)
-                .begin(continuation, end)
-                .await?
-        }
-        Backend::Sqlite { store, .. } => {
-            store
-                .upstream_logins(verifier)
-                .begin(continuation, end)
-                .await?
-        }
-    };
+    let issued = state
+        .control
+        .begin_upstream_login(verifier, continuation, end)
+        .await?;
     let cookie = upstream_login_flow_cookie(&issued, state.config.cookie_secure)?;
     let mut response = redirect(issued.location().as_str(), end)?;
     response.headers_mut().insert(header::SET_COOKIE, cookie);
@@ -628,7 +533,7 @@ async fn login(State(state): State<Arc<BrowserState>>, request: Request) -> Resp
         };
         match step {
             LocalAuthStep::Pending(pending) => {
-                let denied = factor_attempt.then_some(Error::Auth(LocalAuthError::Unauthenticated));
+                let denied = factor_attempt.then_some(Error::Login(LoginError::Denied));
                 state
                     .views
                     .pending(id, target.origin(), &pending, denied.as_ref(), end)
@@ -730,17 +635,11 @@ fn retryable(error: &Error) -> bool {
     matches!(
         error,
         Error::Input(_)
-            | Error::Auth(
-                LocalAuthError::Unauthenticated
-                    | LocalAuthError::InvalidChallenge
-                    | LocalAuthError::InvalidMfaCode
-                    | LocalAuthError::PasswordUnchanged
-                    | LocalAuthError::Password(LocalPasswordError::InvalidPassword)
-            )
-            | Error::Admission(
-                LocalPasswordAdmissionError::Unauthenticated
-                    | LocalPasswordAdmissionError::CaptchaRequired(_)
-                    | LocalPasswordAdmissionError::RateLimited(_)
+            | Error::Login(
+                LoginError::Denied
+                    | LoginError::InvalidPassword
+                    | LoginError::CaptchaRequired(_)
+                    | LoginError::RateLimited(_)
             )
     )
 }

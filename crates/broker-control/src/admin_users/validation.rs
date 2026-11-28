@@ -1,5 +1,6 @@
 use crate::{
-    AdminUserInput, AdminUsersError as Error,
+    AdminUserInput,
+    error::Error,
     identity::{safe_identity_segment, valid_identity_subject},
 };
 use broker_security::LOCAL_PASSWORD_MAX_BYTES;
@@ -20,7 +21,7 @@ pub(crate) fn values<'a>(
     input: &'a AdminUserInput,
     kind: &'a str,
     creating: bool,
-    error: Error,
+    error: fn() -> Error,
 ) -> Result<UserValues<'a>, Error> {
     let username = input.username.trim();
     let subject = input.subject.trim();
@@ -39,14 +40,14 @@ pub(crate) fn values<'a>(
             .iter()
             .any(|s| s.trim().chars().count() > 512 || s.contains('\0'))
     {
-        return Err(error);
+        return Err(error());
     }
     if kind == "service" && !input.password.is_empty()
         || kind == "human"
             && (creating || !input.password.is_empty())
             && !valid_new_password(&input.password)
     {
-        return Err(error);
+        return Err(error());
     }
     Ok(UserValues {
         username,

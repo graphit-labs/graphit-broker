@@ -1,19 +1,16 @@
 use broker_control::{
-    AuthorizedOidcAuthorization, CompletedLocalLogin, ConnectionLimits, ControlError,
-    LocalAuthPolicy, LocalAuthStep, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy,
-    LocalPasswordEngine, OidcAuthorizationConfiguration, OidcAuthorizationError as Error,
-    OidcAuthorizationInput, OidcAuthorizationLimits, OidcAuthorizationPolicy,
-    OidcLoginPreparationError, PendingOidcAuthorization, PostgresConfig, PostgresControlStore,
-    PostgresCredentials, PostgresEndpoint, PreparedOidcLogin,
+    AuthorizedOidcAuthorization, CompletedLocalLogin, ConnectionLimits, Control, ControlError,
+    LocalAuthStep, LocalLogin, LocalPasswordEngine, OidcAuthorizationConfiguration,
+    OidcAuthorizationError as Error, OidcAuthorizationInput, OidcAuthorizationLimits,
+    OidcAuthorizationPolicy, OidcLoginPreparationError, PendingOidcAuthorization, PostgresConfig,
+    PostgresControlStore, PostgresCredentials, PostgresEndpoint, PreparedOidcLogin,
 };
-use broker_security::{
-    CredentialDigester, LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher, TokenKind,
-};
-use broker_test_support::postgres as support;
+use broker_security::{CredentialDigester, LocalAuthBinding, LocalPasswordHasher, TokenKind};
+use broker_test_support::{control::local_login_with, postgres as support};
 use sqlx_core::{connection::Connection, executor::Executor, row::Row};
 use sqlx_postgres::PgConnection;
 use std::{
-    num::{NonZeroU16, NonZeroU32},
+    num::NonZeroU16,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -72,13 +69,11 @@ fn completed(step: LocalAuthStep) -> CompletedLocalLogin {
 struct F {
     fixture: Fixture,
     store: Arc<PostgresControlStore>,
-    engine: Arc<LocalPasswordEngine>,
     d: Arc<CredentialDigester>,
-    m: LocalMfaProtector,
     p: Arc<OidcAuthorizationPolicy>,
-    exempt: LocalAuthPolicy,
-    required: LocalAuthPolicy,
-    limiter: LocalMfaAttemptLimiter,
+    control: Control,
+    exempt: Arc<LocalLogin>,
+    required: Arc<LocalLogin>,
     admin: PgConnection,
     phc: Zeroizing<String>,
 }
@@ -121,26 +116,17 @@ impl F {
             .unwrap(),
         );
         let phc = engine.hash(PASSWORD, deadline()).await.unwrap();
+        let control = store.control(None);
+        let exempt = local_login_with(engine.clone(), false);
+        let required = local_login_with(engine.clone(), true);
         let mut f = Self {
             fixture,
             store,
-            engine,
             d: Arc::new(support::digester()),
-            m: LocalMfaProtector::new(Zeroizing::new(vec![51; 32].into_boxed_slice())).unwrap(),
             p: Arc::new(policy(true)),
-            exempt: LocalAuthPolicy::new(false, "Graphit Broker".into(), Duration::from_secs(600))
-                .unwrap(),
-            required: LocalAuthPolicy::new(true, "Graphit Broker".into(), Duration::from_secs(600))
-                .unwrap(),
-            limiter: LocalMfaAttemptLimiter::new(
-                LocalMfaAttemptPolicy::new(
-                    NonZeroU32::new(10).unwrap(),
-                    Duration::from_secs(60),
-                    Duration::from_secs(60),
-                    n(4),
-                )
-                .unwrap(),
-            ),
+            control,
+            exempt,
+            required,
             admin,
             phc,
         };
@@ -170,16 +156,10 @@ impl F {
             .unwrap()
     }
     async fn plain(&self, context: LocalAuthBinding<'_>) -> CompletedLocalLogin {
-        let proof = self
-            .store
-            .local_password_verifier(&self.engine)
-            .verify("alice", PASSWORD, deadline())
-            .await
-            .unwrap();
+        let proof = ("alice", PASSWORD);
         completed(
-            self.store
-                .local_auth_service(&self.d, &self.m, &self.exempt)
-                .begin(proof, context, deadline())
+            self.exempt
+                .password(&self.control, proof.0, proof.1, None, context)
                 .await
                 .unwrap(),
         )
@@ -566,19 +546,15 @@ async fn locks_and_concurrency(f: &mut F) {
 async fn real_mfa_and_code_handoff(f: &mut F) {
     let p = f.request(false).await;
     let raw = Zeroizing::new(p.request().to_owned());
-    let proof = f
-        .store
-        .local_password_verifier(&f.engine)
-        .verify("alice", PASSWORD, deadline())
-        .await
-        .unwrap();
+    let proof = ("alice", PASSWORD);
     let LocalAuthStep::Pending(enrollment) = f
-        .store
-        .local_auth_service(&f.d, &f.m, &f.required)
-        .begin(
-            proof,
+        .required
+        .password(
+            &f.control,
+            proof.0,
+            proof.1,
+            None,
             LocalAuthBinding::OauthAuthorize(raw.as_bytes()),
-            deadline(),
         )
         .await
         .unwrap()
@@ -588,14 +564,12 @@ async fn real_mfa_and_code_handoff(f: &mut F) {
     let sdk = totp_rs::Totp::from_url(enrollment.enrollment().unwrap().otpauth_uri()).unwrap();
     let code = Zeroizing::new(sdk.generate(utc() as u64 / 1_000_000).to_string());
     let login = completed(
-        f.store
-            .local_auth_service(&f.d, &f.m, &f.required)
-            .complete_mfa(
-                &f.limiter,
+        f.required
+            .mfa(
+                &f.control,
                 enrollment.challenge(),
                 LocalAuthBinding::OauthAuthorize(raw.as_bytes()),
                 &code,
-                deadline(),
             )
             .await
             .unwrap(),
@@ -629,19 +603,15 @@ async fn real_mfa_and_code_handoff(f: &mut F) {
     for totp in [true, false] {
         let p = f.request(false).await;
         let raw = Zeroizing::new(p.request().to_owned());
-        let proof = f
-            .store
-            .local_password_verifier(&f.engine)
-            .verify("alice", PASSWORD, deadline())
-            .await
-            .unwrap();
+        let proof = ("alice", PASSWORD);
         let LocalAuthStep::Pending(mfa) = f
-            .store
-            .local_auth_service(&f.d, &f.m, &f.required)
-            .begin(
-                proof,
+            .required
+            .password(
+                &f.control,
+                proof.0,
+                proof.1,
+                None,
                 LocalAuthBinding::OauthAuthorize(raw.as_bytes()),
-                deadline(),
             )
             .await
             .unwrap()
@@ -654,14 +624,12 @@ async fn real_mfa_and_code_handoff(f: &mut F) {
             retained.iter().next().unwrap().to_owned()
         });
         let mut login = completed(
-            f.store
-                .local_auth_service(&f.d, &f.m, &f.required)
-                .complete_mfa(
-                    &f.limiter,
+            f.required
+                .mfa(
+                    &f.control,
                     mfa.challenge(),
                     LocalAuthBinding::OauthAuthorize(raw.as_bytes()),
                     &code,
-                    deadline(),
                 )
                 .await
                 .unwrap(),
@@ -710,19 +678,15 @@ async fn real_mfa_and_code_handoff(f: &mut F) {
     assert!(!format!("{retained:?}").contains(retained.iter().next().unwrap()));
     // Taking codes does not prove UI presentation: this owner deliberately retains them.
     let p = f.request(false).await;
-    let proof = f
-        .store
-        .local_password_verifier(&f.engine)
-        .verify("alice", PASSWORD, deadline())
-        .await
-        .unwrap();
+    let proof = ("alice", PASSWORD);
     let LocalAuthStep::Pending(mfa) = f
-        .store
-        .local_auth_service(&f.d, &f.m, &f.required)
-        .begin(
-            proof,
+        .required
+        .password(
+            &f.control,
+            proof.0,
+            proof.1,
+            None,
             LocalAuthBinding::OauthAuthorize(p.request().as_bytes()),
-            deadline(),
         )
         .await
         .unwrap()
@@ -731,14 +695,12 @@ async fn real_mfa_and_code_handoff(f: &mut F) {
     };
     let code = Zeroizing::new(retained.iter().nth(1).unwrap().to_owned());
     let login = completed(
-        f.store
-            .local_auth_service(&f.d, &f.m, &f.required)
-            .complete_mfa(
-                &f.limiter,
+        f.required
+            .mfa(
+                &f.control,
                 mfa.challenge(),
                 LocalAuthBinding::OauthAuthorize(p.request().as_bytes()),
                 &code,
-                deadline(),
             )
             .await
             .unwrap(),

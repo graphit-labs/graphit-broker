@@ -153,6 +153,7 @@ async fn routes_accept_only_their_credential_kinds(backend: Backend) {
     let both = Accept {
         native: true,
         local: Some(LOCAL_AUDIENCE.into()),
+        upstream: false,
         scopes: vec![],
     };
     assert!(matches!(

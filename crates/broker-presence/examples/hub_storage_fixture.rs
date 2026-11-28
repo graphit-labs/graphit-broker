@@ -447,7 +447,7 @@ struct WebReady<'a> {
     scope: &'static str,
 }
 struct WebRuntime {
-    local: Arc<broker_presence::LocalLoginRuntime>,
+    local: Arc<broker_control::LocalLogin>,
     first: WebIdentity,
     second: Option<WebIdentity>,
 }
@@ -634,8 +634,8 @@ impl WebRuntime {
             LocalPasswordEngine, OidcTokenExchangePolicy,
         };
         use broker_presence::{
-            LocalLoginRuntime, OidcBrowserHttpConfig, OidcRegistrationHttpConfig,
-            OidcTokenHttpConfig, oidc_browser_router, oidc_registration_router, oidc_token_router,
+            OidcBrowserHttpConfig, OidcRegistrationHttpConfig, OidcTokenHttpConfig,
+            oidc_browser_router, oidc_registration_router, oidc_token_router,
         };
         use broker_security::{LocalMfaProtector, LocalPasswordHasher};
         let resources = [resource.to_owned()];
@@ -668,29 +668,23 @@ impl WebRuntime {
                 .map_err(|_| Failure::Setup)?,
         );
         let prepared = async {
-            let admission = Arc::new(
-                LocalPasswordAdmission::new(
-                    LocalPasswordAdmissionPolicy {
-                        max_failures: n(5),
-                        window: Duration::from_secs(60),
-                        lockout: Duration::from_secs(300),
-                        workers: n(1),
-                        saturation_multiplier: n(2),
-                        max_tracked: n(4096),
-                    },
-                    &engine,
-                    captcha,
-                )
-                .map_err(|_| Failure::Setup)?,
+            let admission = LocalPasswordAdmission::new(
+                LocalPasswordAdmissionPolicy {
+                    max_failures: n(5),
+                    window: Duration::from_secs(60),
+                    lockout: Duration::from_secs(300),
+                    workers: n(1),
+                    saturation_multiplier: n(2),
+                    max_tracked: n(4096),
+                },
+                &engine,
+                captcha,
+            )
+            .map_err(|_| Failure::Setup)?;
+            let local = Arc::new(
+                broker_control::LocalLogin::new(engine.clone(), admission, mfa, policy, limiter)
+                    .unwrap(),
             );
-            let local = Arc::new(LocalLoginRuntime::new(
-                engine.clone(),
-                admission,
-                support::digester(),
-                mfa,
-                policy,
-                limiter,
-            ));
             let first =
                 WebIdentity::prepare(&engine, control, WEB_USERNAME, WEB_RAW_SUBJECT).await?;
             web_grants(
@@ -726,6 +720,7 @@ impl WebRuntime {
                 None
             };
             let browser = oidc_browser_router(
+                Arc::new(store.control(None)),
                 store.clone(),
                 OidcBrowserHttpConfig {
                     authorization: authorization.clone(),

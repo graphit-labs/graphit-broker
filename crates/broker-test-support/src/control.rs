@@ -3,10 +3,14 @@
 use crate::backend::{Backend, Harness, deadline};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
-    Accept, BrokerAccessVerifier, Control, Error, Principal,
+    Accept, AdminAccess, BrokerAccessVerifier, Control, Error, LocalAuthPolicy, LocalCaptcha,
+    LocalCaptchaConfiguration, LocalLogin, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy,
+    LocalPasswordAdmission, LocalPasswordAdmissionPolicy, LocalPasswordEngine, Principal,
     db::{Db, Sql, Value},
 };
-use broker_security::{CredentialDigester, DigestLimits, TokenKind};
+use broker_security::{
+    CredentialDigester, DigestLimits, LocalMfaProtector, LocalPasswordHasher, TokenKind,
+};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{Value as Json, json};
 use std::{
@@ -21,6 +25,67 @@ pub const AUDIENCE: &str = "broker-api";
 pub const LOCAL_AUDIENCE: &str = "local-api";
 pub const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 pub const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
+/// The password of users seeded with [`Fixture::human`].
+pub const PASSWORD: &str = "a sufficiently long fixture password";
+const PASSWORD_PEPPER: [u8; 32] = [0x57; 32];
+fn password_hasher() -> LocalPasswordHasher {
+    LocalPasswordHasher::new(Zeroizing::new(PASSWORD_PEPPER.to_vec().into_boxed_slice())).unwrap()
+}
+/// A password engine with one worker over the fixture pepper.
+pub async fn password_engine() -> Arc<LocalPasswordEngine> {
+    Arc::new(
+        LocalPasswordEngine::new(password_hasher(), n(1), deadline())
+            .await
+            .unwrap(),
+    )
+}
+/// Local sign-in: two failures lock a username for a minute; MFA as asked.
+pub async fn local_login(mfa_required: bool) -> Arc<LocalLogin> {
+    local_login_with(password_engine().await, mfa_required)
+}
+/// [`local_login`] over an existing password engine.
+pub fn local_login_with(engine: Arc<LocalPasswordEngine>, mfa_required: bool) -> Arc<LocalLogin> {
+    let admission = LocalPasswordAdmission::new(
+        LocalPasswordAdmissionPolicy {
+            max_failures: n(2),
+            window: Duration::from_secs(60),
+            lockout: Duration::from_secs(60),
+            workers: n(1),
+            saturation_multiplier: n(4),
+            max_tracked: n(4096),
+        },
+        &engine,
+        LocalCaptcha::new(LocalCaptchaConfiguration::Disabled, n(1), n(4)).unwrap(),
+    )
+    .unwrap();
+    let limiter = LocalMfaAttemptLimiter::new(
+        LocalMfaAttemptPolicy::new(
+            std::num::NonZeroU32::new(3).unwrap(),
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            n(64),
+        )
+        .unwrap(),
+    );
+    Arc::new(
+        LocalLogin::new(
+            engine,
+            admission,
+            LocalMfaProtector::new(Zeroizing::new(vec![9; 32].into_boxed_slice())).unwrap(),
+            LocalAuthPolicy::new(mfa_required, "Broker".into(), Duration::from_secs(600)).unwrap(),
+            limiter,
+        )
+        .unwrap(),
+    )
+}
+/// Administration over cookies and local bearers for [`LOCAL_AUDIENCE`].
+pub fn admin_access() -> AdminAccess {
+    AdminAccess {
+        cookies: true,
+        local_audience: Some(LOCAL_AUDIENCE.into()),
+        local_scopes: Vec::new(),
+    }
+}
 
 fn n(v: usize) -> NonZeroUsize {
     NonZeroUsize::new(v).unwrap()
@@ -100,6 +165,30 @@ impl Fixture {
                 json!(teams).to_string().into(),
                 now.into(),
             ],
+        )
+        .await;
+    }
+    /// A human local user who signs in with [`PASSWORD`].
+    pub async fn human(&self, username: &str, change_required: bool) {
+        let now = now_micros();
+        let hash = password_hasher().hash(PASSWORD).unwrap();
+        self.exec(
+            "INSERT INTO local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES($1,$2,'human',$3,$1,'','org','[]',1,$4,1,$5,$5)",
+            &[
+                username.into(),
+                subject(username).into(),
+                hash.as_str().into(),
+                change_required.into(),
+                now.into(),
+            ],
+        )
+        .await;
+    }
+    /// Assigns `role` to the canonical `subject` (`local|…` for local users).
+    pub async fn assign(&self, subject: &str, role: &str) {
+        self.exec(
+            "INSERT INTO role_assignments(subject,role,created_at) VALUES($1,$2,0)",
+            &[subject.into(), role.into()],
         )
         .await;
     }
@@ -202,6 +291,7 @@ impl Fixture {
         let accept = Accept {
             native: false,
             local: Some(LOCAL_AUDIENCE.into()),
+            upstream: false,
             scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
         };
         self.control.authenticate(raw, &accept).await
@@ -210,6 +300,7 @@ impl Fixture {
         let accept = Accept {
             native: true,
             local: None,
+            upstream: false,
             scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
         };
         self.control.authenticate(raw, &accept).await

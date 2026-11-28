@@ -1,8 +1,6 @@
-//! Password verification is an intermediate login step, never MFA or OAuth consent.
-use crate::ControlError;
-use crate::local_password_admission::{LocalPasswordAdmissionError, PasswordWorkLease};
+//! Argon2id password work on a bounded pool of blocking workers.
+use crate::{LoginError, error::Error, local_password_admission::PasswordWorkLease};
 use broker_security::{LOCAL_PASSWORD_MAX_BYTES, LocalPasswordError, LocalPasswordHasher};
-use broker_store::time::TimestampMicros;
 use std::{
     fmt,
     num::NonZeroUsize,
@@ -13,32 +11,21 @@ use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 use zeroize::Zeroizing;
 
-#[derive(Debug, Eq, PartialEq)]
-pub enum LocalPasswordVerificationError {
-    Unauthenticated,
-    Control(ControlError),
-    Password(LocalPasswordError),
+fn invalid_password() -> Error {
+    Error::invalid(
+        "invalid_password",
+        "the password does not meet the password policy",
+    )
 }
-impl From<ControlError> for LocalPasswordVerificationError {
-    fn from(value: ControlError) -> Self {
-        Self::Control(value)
+fn hashing() -> Error {
+    Error::internal("password_hashing", "password hashing failed")
+}
+fn password(error: LocalPasswordError) -> Error {
+    match error {
+        LocalPasswordError::InvalidPassword => invalid_password(),
+        _ => hashing(),
     }
 }
-impl From<LocalPasswordError> for LocalPasswordVerificationError {
-    fn from(value: LocalPasswordError) -> Self {
-        Self::Password(value)
-    }
-}
-impl fmt::Display for LocalPasswordVerificationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unauthenticated => f.write_str("LOCAL password authentication failed"),
-            Self::Control(error) => error.fmt(f),
-            Self::Password(error) => error.fmt(f),
-        }
-    }
-}
-impl std::error::Error for LocalPasswordVerificationError {}
 
 /// A shared physical KDF concurrency bound. Running SDK work owns its permit,
 /// secret inputs and pepper owner until it finishes, including after caller drop.
@@ -69,11 +56,11 @@ impl LocalPasswordWorkers {
         &self,
         original: Instant,
         operation: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<tokio::task::JoinHandle<T>, LocalPasswordVerificationError> {
-        let closed = self.closed.lock().map_err(|_| ControlError::Closed)?;
+    ) -> Result<tokio::task::JoinHandle<T>, Error> {
+        let closed = self.closed.lock().map_err(|_| Error::closed())?;
         ensure_time(original)?;
         if *closed {
-            return Err(ControlError::Closed.into());
+            return Err(Error::closed());
         }
         Ok(self.tasks.spawn_blocking(operation))
     }
@@ -100,9 +87,9 @@ impl LocalPasswordEngine {
         hasher: LocalPasswordHasher,
         workers: NonZeroUsize,
         original: Instant,
-    ) -> Result<Self, LocalPasswordVerificationError> {
+    ) -> Result<Self, Error> {
         if workers.get() > Semaphore::MAX_PERMITS {
-            return Err(ControlError::Configuration.into());
+            return Err(Error::invalid("configuration", "too many password workers"));
         }
         ensure_time(original)?;
         let hasher = Arc::new(hasher);
@@ -126,60 +113,56 @@ impl LocalPasswordEngine {
     pub(crate) fn worker_owner(&self) -> &Arc<LocalPasswordWorkers> {
         &self.workers
     }
-    #[cfg(test)]
-    pub(crate) fn physical_available_permits(&self) -> usize {
-        self.slots.available_permits()
-    }
     /// Hash creation for native password writes. SQL mutations remain separate.
     pub async fn hash(
         &self,
         password: &str,
         original: Instant,
-    ) -> Result<Zeroizing<String>, LocalPasswordVerificationError> {
+    ) -> Result<Zeroizing<String>, Error> {
         if password.len() > LOCAL_PASSWORD_MAX_BYTES || password.chars().count() < 15 {
-            return Err(LocalPasswordError::InvalidPassword.into());
+            return Err(invalid_password());
         }
         let password = Zeroizing::new(password.to_owned());
         self.work(original, move |hasher| {
-            hasher.hash(&password).map_err(Into::into)
+            hasher.hash(&password).map_err(self::password)
         })
         .await
     }
-    /// Cryptographic DATA check; only the SQL verifier produces password evidence.
-    /// Missing/invalid PHC uses a real native dummy KDF and always returns false.
+    /// Whether `password` matches `phc`. A missing or invalid PHC still costs a real KDF
+    /// run against a dummy hash, and never matches.
     pub async fn verify(
         &self,
         password: &str,
         phc: Option<&str>,
         original: Instant,
-    ) -> Result<bool, LocalPasswordVerificationError> {
-        if password.len() > LOCAL_PASSWORD_MAX_BYTES {
-            return Err(LocalPasswordError::InvalidPassword.into());
-        }
-        let candidate = phc.filter(|value| LocalPasswordHasher::validate_hash(value).is_ok());
-        let eligible = candidate.is_some();
-        let hash = candidate.map_or_else(
-            || Arc::clone(&self.dummy),
-            |value| Arc::new(Zeroizing::new(value.to_owned())),
-        );
-        let password = Zeroizing::new(password.to_owned());
-        self.work(original, move |hasher| {
-            let matched = hasher.verify(&password, &hash)?;
-            Ok(eligible && matched)
-        })
-        .await
+    ) -> Result<bool, Error> {
+        self.matches(password, phc, None, original)
+            .await
+            .map_err(|error| match error {
+                LoginError::Failed(error) => error,
+                _ => Error::closed(),
+            })
     }
+    /// [`Self::verify`] under an admitted lease: a lockout that started while this attempt
+    /// waited for a worker refuses it.
     pub(crate) async fn verify_admitted(
         &self,
         password: &str,
         phc: Option<&str>,
         lease: Arc<PasswordWorkLease>,
         original: Instant,
-    ) -> Result<bool, LocalPasswordAdmissionError> {
+    ) -> Result<bool, LoginError> {
+        self.matches(password, phc, Some(lease), original).await
+    }
+    async fn matches(
+        &self,
+        password: &str,
+        phc: Option<&str>,
+        lease: Option<Arc<PasswordWorkLease>>,
+        original: Instant,
+    ) -> Result<bool, LoginError> {
         if password.len() > LOCAL_PASSWORD_MAX_BYTES {
-            return Err(LocalPasswordAdmissionError::Password(
-                LocalPasswordError::InvalidPassword,
-            ));
+            return Err(invalid_password().into());
         }
         let candidate = phc.filter(|value| LocalPasswordHasher::validate_hash(value).is_ok());
         let eligible = candidate.is_some();
@@ -189,61 +172,35 @@ impl LocalPasswordEngine {
         );
         let password = Zeroizing::new(password.to_owned());
         self.work(original, move |hasher| {
-            // A lockout may have started while this attempt waited for a worker.
-            lease.check_work(original)?;
-            if let Some(wait) = lease.locked_for() {
-                return Err(LocalPasswordAdmissionError::RateLimited(wait));
+            if let Some(lease) = &lease {
+                lease.check_work(original)?;
+                if let Some(wait) = lease.locked_for() {
+                    return Err(LoginError::RateLimited(wait));
+                }
             }
-            let matched = hasher
-                .verify(&password, &hash)
-                .map_err(LocalPasswordVerificationError::from)?;
+            let matched = hasher.verify(&password, &hash).map_err(self::password)?;
             Ok(eligible && matched)
         })
         .await
     }
-    pub(crate) async fn verify_for_change(
-        &self,
-        password: &str,
-        phc: Option<&str>,
-        lease: Arc<PasswordWorkLease>,
-        original: Instant,
-    ) -> Result<bool, LocalPasswordVerificationError> {
-        if password.len() > LOCAL_PASSWORD_MAX_BYTES {
-            return Err(LocalPasswordError::InvalidPassword.into());
-        }
-        let candidate = phc.filter(|value| LocalPasswordHasher::validate_hash(value).is_ok());
-        let eligible = candidate.is_some();
-        let hash = candidate.map_or_else(
-            || Arc::clone(&self.dummy),
-            |value| Arc::new(Zeroizing::new(value.to_owned())),
-        );
-        let password = Zeroizing::new(password.to_owned());
-        self.work(original, move |hasher| {
-            lease.check_work(original)?;
-            Ok(eligible && hasher.verify(&password, &hash)?)
-        })
-        .await
-    }
-    pub(crate) async fn hash_for_change(
+    /// Hashes a new password under an admitted lease.
+    pub(crate) async fn hash_admitted(
         &self,
         password: &str,
         lease: Arc<PasswordWorkLease>,
         original: Instant,
-    ) -> Result<Zeroizing<String>, LocalPasswordVerificationError> {
+    ) -> Result<Zeroizing<String>, LoginError> {
         if password.len() > LOCAL_PASSWORD_MAX_BYTES || password.chars().count() < 15 {
-            return Err(LocalPasswordError::InvalidPassword.into());
+            return Err(LoginError::InvalidPassword);
         }
         let password = Zeroizing::new(password.to_owned());
         self.work(original, move |hasher| {
             lease.check_work(original)?;
-            hasher.hash(&password).map_err(Into::into)
+            Ok(hasher.hash(&password).map_err(self::password)?)
         })
         .await
     }
-    async fn work<
-        T: Send + 'static,
-        E: From<LocalPasswordVerificationError> + From<ControlError> + Send + 'static,
-    >(
+    async fn work<T: Send + 'static, E: From<Error> + Send + 'static>(
         &self,
         original: Instant,
         operation: impl FnOnce(&LocalPasswordHasher) -> Result<T, E> + Send + 'static,
@@ -252,8 +209,8 @@ impl LocalPasswordEngine {
         let permit =
             tokio::time::timeout_at(original.into(), Arc::clone(&self.slots).acquire_owned())
                 .await
-                .map_err(|_| E::from(ControlError::Deadline))?
-                .map_err(|_| E::from(ControlError::Closed))?;
+                .map_err(|_| E::from(Error::deadline()))?
+                .map_err(|_| E::from(Error::closed()))?;
         ensure_time(original).map_err(E::from)?;
         let hasher = Arc::clone(&self.hasher);
         let worker = self
@@ -275,13 +232,15 @@ async fn initialize_dummy(
     hasher: &Arc<LocalPasswordHasher>,
     workers: &LocalPasswordWorkers,
     original: Instant,
-) -> Result<Zeroizing<String>, LocalPasswordVerificationError> {
+) -> Result<Zeroizing<String>, Error> {
     let worker_hasher = Arc::clone(hasher);
     let worker = match workers.spawn(original, move || {
         ensure_time(original)?;
-        let result = worker_hasher.hash("native dummy LOCAL password verification")?;
+        let result = worker_hasher
+            .hash("native dummy LOCAL password verification")
+            .map_err(password)?;
         ensure_time(original)?;
-        Ok::<_, LocalPasswordVerificationError>(result)
+        Ok::<_, Error>(result)
     }) {
         Ok(worker) => worker,
         Err(error) => {
@@ -298,65 +257,22 @@ async fn initialize_dummy(
     };
     Ok(dummy)
 }
-async fn join<T: Send + 'static, E: From<LocalPasswordVerificationError> + From<ControlError>>(
+async fn join<T: Send + 'static, E: From<Error>>(
     worker: tokio::task::JoinHandle<Result<T, E>>,
     original: Instant,
 ) -> Result<T, E> {
     let result = tokio::time::timeout_at(original.into(), worker)
         .await
-        .map_err(|_| E::from(ControlError::Deadline))?
-        .map_err(|_| {
-            E::from(LocalPasswordVerificationError::Password(
-                LocalPasswordError::Hashing,
-            ))
-        })??;
+        .map_err(|_| E::from(Error::deadline()))?
+        .map_err(|_| E::from(hashing()))??;
     ensure_time(original).map_err(E::from)?;
     Ok(result)
 }
-pub(crate) fn ensure_time(original: Instant) -> Result<(), LocalPasswordVerificationError> {
+pub(crate) fn ensure_time(original: Instant) -> Result<(), Error> {
     if Instant::now() >= original {
-        Err(ControlError::Deadline.into())
+        Err(Error::deadline())
     } else {
         Ok(())
-    }
-}
-
-/// An observed successful password step with current SQL identity.
-///
-/// Password change and MFA must be completed by the login flow before issuing
-/// a session or OAuth grant. Consumers must revalidate current revision.
-///
-/// No free constructor, cloning, deserialization or defaults are available.
-pub struct VerifiedLocalPassword {
-    pub(crate) username: String,
-    pub(crate) subject: String,
-    pub(crate) revision: i64,
-    pub(crate) password_change_required: bool,
-    pub(crate) verified_at: TimestampMicros,
-}
-impl fmt::Debug for VerifiedLocalPassword {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("VerifiedLocalPassword([REDACTED])")
-    }
-}
-impl VerifiedLocalPassword {
-    pub fn username(&self) -> &str {
-        &self.username
-    }
-    pub fn subject(&self) -> &str {
-        &self.subject
-    }
-    pub fn revision(&self) -> i64 {
-        self.revision
-    }
-    pub fn password_change_required(&self) -> bool {
-        self.password_change_required
-    }
-    pub fn verified_at(&self) -> TimestampMicros {
-        self.verified_at
-    }
-    pub fn auth_method(&self) -> &'static str {
-        "local-password"
     }
 }
 
@@ -411,12 +327,7 @@ mod tests {
         let expired = owner
             .hash("another genuine sufficiently long password", Instant::now())
             .await;
-        assert!(matches!(
-            expired,
-            Err(LocalPasswordVerificationError::Control(
-                ControlError::Deadline
-            ))
-        ));
+        assert_eq!(expired.unwrap_err().code, "deadline");
         recovered(&owner).await;
         let hash = owner
             .hash("another genuine sufficiently long password", end())
@@ -452,12 +363,12 @@ mod tests {
             worker_owner
                 .work(Instant::now() + Duration::from_millis(100), move |hasher| {
                     started.send(()).unwrap();
-                    let hash = hasher.hash(&password)?;
+                    let hash = hasher.hash(&password);
                     completed.send(()).unwrap();
                     // Keep the real result and worker-owned permit until the
                     // caller has expired. Sender drop also unblocks a failed test.
                     let _ = released.recv();
-                    Ok::<_, LocalPasswordVerificationError>(hash)
+                    Ok::<_, Error>(hash.map_err(super::password)?)
                 })
                 .await
         });
@@ -471,19 +382,9 @@ mod tests {
                 Instant::now() + Duration::from_millis(1),
             )
             .await;
-        assert!(matches!(
-            queued,
-            Err(LocalPasswordVerificationError::Control(
-                ControlError::Deadline
-            ))
-        ));
+        assert_eq!(queued.unwrap_err().code, "deadline");
         assert_eq!(owner.slots.available_permits(), 0);
-        assert_eq!(
-            caller.await.unwrap().err(),
-            Some(LocalPasswordVerificationError::Control(
-                ControlError::Deadline
-            ))
-        );
+        assert_eq!(caller.await.unwrap().unwrap_err().code, "deadline");
         assert_eq!(owner.slots.available_permits(), 0);
         tokio::time::timeout_at(end().into(), hashed)
             .await
@@ -515,14 +416,14 @@ mod tests {
         assert!(owner.workers.tasks.is_empty());
         assert!(owner.slots.is_closed());
         assert_eq!(owner.slots.available_permits(), 1);
-        assert!(matches!(
+        assert_eq!(
             owner
                 .hash("another genuine sufficiently long password", end())
-                .await,
-            Err(LocalPasswordVerificationError::Control(
-                ControlError::Closed
-            ))
-        ));
+                .await
+                .unwrap_err()
+                .code,
+            "closed"
+        );
     }
     #[tokio::test]
     async fn startup_dummy_failure_drains_the_actual_worker_owner() {
@@ -536,12 +437,7 @@ mod tests {
             Instant::now() + Duration::from_millis(50),
         )
         .await;
-        assert!(matches!(
-            result,
-            Err(LocalPasswordVerificationError::Control(
-                ControlError::Deadline
-            ))
-        ));
+        assert_eq!(result.unwrap_err().code, "deadline");
         assert!(workers.tasks.is_empty());
         assert!(workers.tasks.is_closed());
         assert!(workers.slots.is_closed());

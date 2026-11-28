@@ -5,7 +5,7 @@ use broker_test_support::commit;
     dead_code,
     reason = "shared genuine cookie fixture also serves SQL contracts"
 )]
-#[path = "../../broker-control/tests/support/admin_cookie.rs"]
+#[path = "support/admin_cookie.rs"]
 mod cookie;
 use broker_test_support::postgres as support;
 #[path = "support/upstream.rs"]
@@ -312,7 +312,7 @@ async fn broker_admin_cookie_http_contract() {
     let child = native::start(BROKER, &path, addr).await;
     let client = Client::new();
     let issued = f.cookie().await;
-    let header = admin_cookie_header(&issued, false).unwrap();
+    let header = admin_cookie_header(&issued.0, false).unwrap();
     assert!(header.is_sensitive());
     let attrs = header.to_str().unwrap();
     for expected in ["Path=/", "HttpOnly", "SameSite=Lax", "Expires=", "Max-Age="] {
@@ -320,7 +320,7 @@ async fn broker_admin_cookie_http_contract() {
     }
     assert!(!attrs.contains("; Secure"));
     assert!(
-        admin_cookie_header(&issued, true)
+        admin_cookie_header(&issued.0, true)
             .unwrap()
             .to_str()
             .unwrap()
@@ -500,12 +500,17 @@ async fn broker_admin_cookie_http_contract() {
     let active = f.cookie().await;
     let current = f
         .store
-        .admin_cookie_sessions(cookie::limits(), cookie::policy(), None)
-        .unwrap()
-        .read(active.secret(), deadline())
+        .control(None)
+        .admin_session(
+            broker_control::AdminCredential::Cookie(active.secret()),
+            &broker_control::AdminAccess {
+                cookies: true,
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
-    let active_csrf = Zeroizing::new(current.csrf_token().to_owned());
+    let active_csrf = current.csrf.unwrap();
     f.admin
         .execute("REVOKE DELETE ON public.admin_sessions FROM admin_cookie_owner")
         .await

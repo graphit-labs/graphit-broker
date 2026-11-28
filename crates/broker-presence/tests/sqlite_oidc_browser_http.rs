@@ -6,12 +6,11 @@ use broker_control::{
     OidcTokenExchangePolicy, SqliteControlConfig, SqliteControlStore,
 };
 use broker_presence::{
-    OidcBrowserHttpConfig, OidcTokenHttpConfig, SqliteLocalLoginRuntime,
-    sqlite_local_oidc_browser_router, sqlite_local_oidc_token_router,
+    OidcBrowserHttpConfig, OidcTokenHttpConfig, sqlite_local_oidc_browser_router,
+    sqlite_local_oidc_token_router,
 };
 use broker_security::{
-    CredentialDigester, DigestLimits, LocalAuthBinding, LocalAuthPurpose, LocalMfaProtector,
-    LocalPasswordHasher,
+    CredentialDigester, DigestLimits, LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher,
 };
 use http_body_util::{BodyExt, Full};
 use hyper::{
@@ -132,7 +131,7 @@ struct Fixture {
     _temp: tempfile::TempDir,
     store: Arc<SqliteControlStore>,
     db: Connection,
-    runtime: Arc<SqliteLocalLoginRuntime>,
+    runtime: Arc<broker_control::LocalLogin>,
     authorization: Arc<OidcAuthorizationPolicy>,
     tokens: Arc<OidcTokenExchangePolicy>,
     issuer: Arc<BrokerAccessIssuer>,
@@ -187,42 +186,38 @@ impl Fixture {
         } else {
             LocalCaptchaConfiguration::Disabled
         };
-        let admission = Arc::new(
-            LocalPasswordAdmission::new(
-                LocalPasswordAdmissionPolicy {
-                    max_failures: n(32),
-                    window: Duration::from_secs(60),
-                    lockout: Duration::from_secs(60),
-                    workers: n(1),
-                    saturation_multiplier: n(2),
-                    max_tracked: n(4096),
-                },
-                &engine,
-                LocalCaptcha::new(captcha, n(1), n(2)).unwrap(),
+        let admission = LocalPasswordAdmission::new(
+            LocalPasswordAdmissionPolicy {
+                max_failures: n(32),
+                window: Duration::from_secs(60),
+                lockout: Duration::from_secs(60),
+                workers: n(1),
+                saturation_multiplier: n(2),
+                max_tracked: n(4096),
+            },
+            &engine,
+            LocalCaptcha::new(captcha, n(1), n(2)).unwrap(),
+        )
+        .unwrap();
+        let runtime = Arc::new(
+            broker_control::LocalLogin::new(
+                engine,
+                admission,
+                LocalMfaProtector::new(Zeroizing::new(vec![47; 32].into_boxed_slice())).unwrap(),
+                LocalAuthPolicy::new(mfa, "Graphit Broker".into(), Duration::from_secs(120))
+                    .unwrap(),
+                LocalMfaAttemptLimiter::new(
+                    LocalMfaAttemptPolicy::new(
+                        NonZeroU32::new(32).unwrap(),
+                        Duration::from_secs(60),
+                        Duration::from_secs(60),
+                        n(4096),
+                    )
+                    .unwrap(),
+                ),
             )
             .unwrap(),
         );
-        let runtime = Arc::new(SqliteLocalLoginRuntime::new(
-            engine,
-            admission,
-            Arc::new(digester()),
-            Arc::new(
-                LocalMfaProtector::new(Zeroizing::new(vec![47; 32].into_boxed_slice())).unwrap(),
-            ),
-            Arc::new(
-                LocalAuthPolicy::new(mfa, "Graphit Broker".into(), Duration::from_secs(120))
-                    .unwrap(),
-            ),
-            Arc::new(LocalMfaAttemptLimiter::new(
-                LocalMfaAttemptPolicy::new(
-                    NonZeroU32::new(32).unwrap(),
-                    Duration::from_secs(60),
-                    Duration::from_secs(60),
-                    n(4096),
-                )
-                .unwrap(),
-            )),
-        ));
         let authorization = Arc::new(
             OidcAuthorizationPolicy::new(
                 OidcAuthorizationConfiguration {
@@ -271,10 +266,11 @@ struct Server {
 impl Server {
     async fn new(
         f: &Fixture,
-        local: Option<Arc<SqliteLocalLoginRuntime>>,
+        local: Option<Arc<broker_control::LocalLogin>>,
         timeout: Duration,
     ) -> Self {
         let router = sqlite_local_oidc_browser_router(
+            Arc::new(f.store.control(None)),
             f.store.clone(),
             OidcBrowserHttpConfig {
                 authorization: f.authorization.clone(),
@@ -718,17 +714,15 @@ async fn sqlite_public_oidc_browser_change_mfa_manual_recovery() {
         )
         .await
         .finite(401);
-    let proof = f
-        .runtime
-        .passwords(&f.store, LocalAuthPurpose::AdminLogin)
-        .unwrap()
-        .authenticate("alice", NEXT, None, end())
-        .await
-        .unwrap();
     let LocalAuthStep::Pending(admin) = f
         .runtime
-        .authentication(&f.store)
-        .begin(proof, LocalAuthBinding::AdminLogin, end())
+        .password(
+            &f.store.control(None),
+            "alice",
+            NEXT,
+            None,
+            LocalAuthBinding::AdminLogin,
+        )
         .await
         .unwrap()
     else {
@@ -989,6 +983,7 @@ async fn sqlite_public_oidc_browser_forms_targets_and_disabled() {
     assert_eq!(f.count("SELECT count(*) FROM local_tokens"), 0);
     assert!(matches!(
         sqlite_local_oidc_browser_router(
+            Arc::new(f.store.control(None)),
             f.store.clone(),
             OidcBrowserHttpConfig {
                 authorization: f.authorization.clone(),

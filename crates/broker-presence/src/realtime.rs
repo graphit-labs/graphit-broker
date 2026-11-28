@@ -213,6 +213,7 @@ pub fn realtime_router(
         accept: Accept {
             native: local_audience.is_none(),
             local: local_audience,
+            upstream: false,
             scopes: config.required_scopes.clone(),
         },
         config,

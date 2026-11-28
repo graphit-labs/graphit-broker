@@ -15,6 +15,16 @@ pub struct FlowLimits {
     pub request_bytes: NonZeroUsize,
     pub continuation_bytes: NonZeroUsize,
 }
+impl Default for FlowLimits {
+    fn default() -> Self {
+        let n = |v| NonZeroUsize::new(v).expect("positive constant");
+        Self {
+            provider_bytes: n(128),
+            request_bytes: n(128),
+            continuation_bytes: n(512),
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FlowPurpose {
     Admin,
@@ -222,4 +232,9 @@ pub(crate) fn now_micros() -> Result<i64, ControlError> {
     TimestampMicros::try_from(SystemTime::now())
         .map(|v| v.as_i64())
         .map_err(|_| ControlError::Clock)
+}
+
+/// The wall clock in microseconds since the Unix epoch.
+pub(crate) fn now() -> Result<i64, crate::Error> {
+    now_micros().map_err(|_| crate::Error::internal("clock", "invalid system clock"))
 }

@@ -1,6 +1,6 @@
 use crate::local_model::{LocalEmbeddingConfig, LocalError, LocalModel};
 use axum::http::{HeaderMap, header};
-use broker_control::{ModelAdmission, ModelAdmissionError};
+use broker_control::{Error as ModelAdmissionError, ModelAdmission};
 use graphit_ai::native_embedding::{NativeEmbeddingInput, worker::NativeWorkerErrorKind};
 use graphit_ai::{
     cohere_embedding::{CohereEmbeddings, CohereInput},
@@ -258,7 +258,7 @@ impl EmbeddingBackend {
         &self,
         texts: Vec<String>,
         input: super::InputType,
-        admission: &mut ModelAdmission<'_>,
+        admission: &mut ModelAdmission,
         cancel: &Cancellation,
     ) -> Outcome {
         if let Err(error) = admission.check() {
@@ -303,16 +303,14 @@ impl Remote {
         texts: &[String],
         input: super::InputType,
         context: InferenceContext<'_>,
-        admission: &mut ModelAdmission<'_>,
+        admission: &mut ModelAdmission,
         owner: &EmbeddingBackend,
     ) -> Outcome {
         let texts: Vec<_> = texts.iter().map(String::as_str).collect();
         let mut gate = || {
             admission.check()?;
             if owner.closed() {
-                Err(ModelAdmissionError::Control(
-                    broker_control::ControlError::Closed,
-                ))
+                Err(ModelAdmissionError::closed())
             } else {
                 Ok(())
             }
@@ -457,7 +455,7 @@ async fn local_infer(
     worker: &Arc<LocalModel>,
     texts: Vec<String>,
     input: super::InputType,
-    admission: &mut ModelAdmission<'_>,
+    admission: &mut ModelAdmission,
     context: InferenceContext<'_>,
 ) -> Outcome {
     let input = if input == super::InputType::Query {

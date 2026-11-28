@@ -1,18 +1,15 @@
 use broker_control::{
-    ADMIN_COOKIE_MAX_LIFETIME, AdminBrokerSessionLimits, AdminCookieSessionLimits,
-    AdminCookieSessionPolicy, BrokerAccessIssuer, BrokerAccessVerifier, ConnectionLimits,
-    DeviceAuthorizationPolicy, FlowLimits, IdentityReadLimits, LocalAuthPolicy, LocalCaptcha,
-    LocalCaptchaConfiguration, LocalCaptchaProvider, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy,
-    LocalPasswordAdmission, LocalPasswordAdmissionPolicy, LocalPasswordEngine,
-    OidcAuthorizationConfiguration, OidcAuthorizationLimits, OidcAuthorizationPolicy,
-    OidcTokenExchangePolicy, PoolConfig, PostgresConfig, PostgresCredentials, PostgresEndpoint,
-    SessionLimits, SqliteControlConfig,
+    BrokerAccessIssuer, BrokerAccessVerifier, ConnectionLimits, DeviceAuthorizationPolicy,
+    FlowLimits, LocalAuthPolicy, LocalCaptcha, LocalCaptchaConfiguration, LocalCaptchaProvider,
+    LocalMfaAttemptLimiter, LocalMfaAttemptPolicy, LocalPasswordAdmission,
+    LocalPasswordAdmissionPolicy, LocalPasswordEngine, OidcAuthorizationConfiguration,
+    OidcAuthorizationLimits, OidcAuthorizationPolicy, OidcTokenExchangePolicy, PoolConfig,
+    PostgresConfig, PostgresCredentials, PostgresEndpoint, SqliteControlConfig,
 };
 use broker_presence::{
-    AdminCookieHttpConfig, AdminLocalBearerHttpConfig, AdminSessionHttpConfig,
-    BrokerProjectAuthorizationHttpConfig, InventoryListConfig, InventoryPublishConfig,
-    InventoryReadConfig, LocalLoginRuntime, OidcRegistrationHttpConfig, OidcTokenHttpConfig,
-    RealtimeHttpConfig, SqliteLocalLoginRuntime,
+    AdminCookieHttpConfig, BrokerProjectAuthorizationHttpConfig, InventoryListConfig,
+    InventoryPublishConfig, InventoryReadConfig, OidcRegistrationHttpConfig, OidcTokenHttpConfig,
+    RealtimeHttpConfig,
 };
 use broker_security::{CredentialDigester, DigestLimits, LocalMfaProtector, LocalPasswordHasher};
 use broker_storage::{
@@ -359,20 +356,29 @@ impl ProjectAccess {
         Ok(config)
     }
 }
+/// A configuration key that is accepted for compatibility and no longer used.
+type Unused = Option<serde::de::IgnoredAny>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Administration {
     #[serde(default = "enabled")]
     enabled: bool,
     request_timeout: Option<Budget>,
-    username_bytes: Option<NonZeroUsize>,
-    subject_bytes: Option<NonZeroUsize>,
-    role_bytes: Option<NonZeroUsize>,
-    roles: Option<NonZeroUsize>,
-    rows: Option<NonZeroUsize>,
-    profile_json_bytes: Option<NonZeroUsize>,
-    grants_json_bytes: Option<NonZeroUsize>,
     response_json_bytes: Option<NonZeroUsize>,
+    #[serde(rename = "username_bytes")]
+    _username_bytes: Unused,
+    #[serde(rename = "subject_bytes")]
+    _subject_bytes: Unused,
+    #[serde(rename = "role_bytes")]
+    _role_bytes: Unused,
+    #[serde(rename = "roles")]
+    _roles: Unused,
+    #[serde(rename = "rows")]
+    _rows: Unused,
+    #[serde(rename = "profile_json_bytes")]
+    _profile_json_bytes: Unused,
+    #[serde(rename = "grants_json_bytes")]
+    _grants_json_bytes: Unused,
     cli: Option<AdminCli>,
     local_bearer: Option<AdminLocalBearer>,
     cookie: Option<AdminCookie>,
@@ -390,12 +396,18 @@ struct AdminCli {
 struct AdminCookie {
     #[serde(default = "enabled")]
     enabled: bool,
-    text_bytes: Option<NonZeroUsize>,
-    csrf_bytes: Option<NonZeroUsize>,
-    team_bytes: Option<NonZeroUsize>,
-    max_teams: Option<NonZeroUsize>,
-    teams_json_bytes: Option<NonZeroUsize>,
-    roles_json_bytes: Option<NonZeroUsize>,
+    #[serde(rename = "text_bytes")]
+    _text_bytes: Unused,
+    #[serde(rename = "csrf_bytes")]
+    _csrf_bytes: Unused,
+    #[serde(rename = "team_bytes")]
+    _team_bytes: Unused,
+    #[serde(rename = "max_teams")]
+    _max_teams: Unused,
+    #[serde(rename = "teams_json_bytes")]
+    _teams_json_bytes: Unused,
+    #[serde(rename = "roles_json_bytes")]
+    _roles_json_bytes: Unused,
 }
 fn validate_cookie_secure(secure: bool, public_url: &str) -> Result<(), ServerError> {
     if !secure
@@ -406,96 +418,34 @@ fn validate_cookie_secure(secure: bool, public_url: &str) -> Result<(), ServerEr
     }
     Ok(())
 }
-impl AdminCookie {
-    fn prepare(
-        self,
-        authorization: AdminBrokerSessionLimits,
-        ttl: Option<Budget>,
-        secure: Option<bool>,
-        public_url: &str,
-    ) -> Result<AdminCookieHttpConfig, ServerError> {
-        let required = || ServerError::Configuration;
-        let secure = secure.unwrap_or(true);
-        validate_cookie_secure(secure, public_url)?;
-        let config = AdminCookieHttpConfig {
-            limits: AdminCookieSessionLimits {
-                authorization,
-                metadata: SessionLimits {
-                    text_bytes: self.text_bytes.ok_or_else(required)?,
-                    csrf_bytes: self.csrf_bytes.ok_or_else(required)?,
-                    team_bytes: self.team_bytes.ok_or_else(required)?,
-                    role_bytes: authorization.identity.role_bytes,
-                    max_teams: self.max_teams.ok_or_else(required)?,
-                    max_roles: authorization.identity.roles,
-                    teams_json_bytes: self.teams_json_bytes.ok_or_else(required)?,
-                    roles_json_bytes: self.roles_json_bytes.ok_or_else(required)?,
-                    max_lifetime: ADMIN_COOKIE_MAX_LIFETIME,
-                },
-            },
-            policy: AdminCookieSessionPolicy {
-                session_ttl: ttl.map(|v| v.0).unwrap_or(Duration::from_secs(8 * 3600)),
-            },
-            secure,
-        };
-        config.validate().map_err(|_| ServerError::Configuration)?;
-        Ok(config)
-    }
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AdminLocalBearer {
     #[serde(default = "enabled")]
     enabled: bool,
     audience: Option<String>,
-    identity_json_bytes: Option<NonZeroUsize>,
+    #[serde(rename = "identity_json_bytes")]
+    _identity_json_bytes: Unused,
     required_scopes: Option<Vec<String>>,
 }
 pub(crate) struct PreparedAdministration {
-    pub http: AdminSessionHttpConfig,
-    pub local_bearer: Option<AdminLocalBearerHttpConfig>,
+    pub request_timeout: Duration,
+    pub response_json_bytes: NonZeroUsize,
+    pub local_audience: Option<String>,
+    pub local_scopes: Vec<String>,
     pub cookie: Option<AdminCookieHttpConfig>,
-    pub read_limits: broker_control::AdminReadLimits,
     pub provider_command: String,
     pub cli_provider: String,
     pub cli_profile: String,
 }
-impl AdminLocalBearer {
-    fn prepare(self) -> Result<AdminLocalBearerHttpConfig, ServerError> {
-        let required = || ServerError::Configuration;
-        let config = AdminLocalBearerHttpConfig {
-            audience: self.audience.ok_or_else(required)?,
-            identity_json_bytes: self.identity_json_bytes.ok_or_else(required)?,
-            required_scopes: self.required_scopes.ok_or_else(required)?,
-        };
-        config.validate().map_err(|_| ServerError::Configuration)?;
-        Ok(config)
-    }
-}
 impl Administration {
     fn prepare(self, public_url: &str) -> Result<PreparedAdministration, ServerError> {
         let required = || ServerError::Configuration;
-        let config = AdminSessionHttpConfig {
-            request_timeout: self.request_timeout.ok_or_else(required)?.0,
-            limits: AdminBrokerSessionLimits {
-                identity: IdentityReadLimits {
-                    username_bytes: self.username_bytes.ok_or_else(required)?,
-                    subject_bytes: self.subject_bytes.ok_or_else(required)?,
-                    role_bytes: self.role_bytes.ok_or_else(required)?,
-                    roles: self.roles.ok_or_else(required)?,
-                    rows: self.rows.ok_or_else(required)?,
-                },
-                profile_json_bytes: self.profile_json_bytes.ok_or_else(required)?,
-            },
-        };
-        config.validate().map_err(|_| ServerError::Configuration)?;
-        let read_limits = broker_control::AdminReadLimits {
-            authorization: config.limits,
-            grants_json_bytes: self.grants_json_bytes.ok_or_else(required)?,
-            response_json_bytes: self.response_json_bytes.ok_or_else(required)?,
-        };
-        read_limits
-            .validate()
-            .map_err(|_| ServerError::Configuration)?;
+        let request_timeout = self.request_timeout.ok_or_else(required)?.0;
+        let response_json_bytes = self.response_json_bytes.ok_or_else(required)?;
+        if request_timeout.is_zero() || Instant::now().checked_add(request_timeout).is_none() {
+            return Err(ServerError::Configuration);
+        }
         let cli_provider = self
             .cli
             .as_ref()
@@ -514,28 +464,40 @@ impl Administration {
             .to_owned();
         let provider_command =
             admin_config_view::provider_command(public_url, &cli_provider, &cli_profile);
-        let local_bearer = self
-            .local_bearer
-            .filter(|local| local.enabled)
-            .map(AdminLocalBearer::prepare)
-            .transpose()?;
-        let cookie = self
-            .cookie
-            .filter(|cookie| cookie.enabled)
-            .map(|cookie| {
-                cookie.prepare(
-                    config.limits,
-                    self.session_ttl,
-                    self.cookie_secure,
-                    public_url,
-                )
-            })
-            .transpose()?;
+        let (local_audience, local_scopes) = match self.local_bearer.filter(|local| local.enabled) {
+            Some(local) => {
+                let audience = local.audience.ok_or_else(required)?;
+                let scopes = local.required_scopes.ok_or_else(required)?;
+                if audience.trim().is_empty() || scopes.iter().any(|s| s.trim().is_empty()) {
+                    return Err(ServerError::Configuration);
+                }
+                (Some(audience), scopes)
+            }
+            None => (None, Vec::new()),
+        };
+        let cookie = match self.cookie.filter(|cookie| cookie.enabled) {
+            Some(_) => {
+                let secure = self.cookie_secure.unwrap_or(true);
+                validate_cookie_secure(secure, public_url)?;
+                let ttl = self
+                    .session_ttl
+                    .map(|v| v.0)
+                    .unwrap_or(Duration::from_secs(8 * 3600));
+                if !(Duration::from_secs(300)..=broker_control::ADMIN_COOKIE_MAX_LIFETIME)
+                    .contains(&ttl)
+                {
+                    return Err(ServerError::Configuration);
+                }
+                Some(AdminCookieHttpConfig { ttl, secure })
+            }
+            None => None,
+        };
         Ok(PreparedAdministration {
-            http: config,
-            local_bearer,
+            request_timeout,
+            response_json_bytes,
+            local_audience,
+            local_scopes,
             cookie,
-            read_limits,
             provider_command,
             cli_provider,
             cli_profile,
@@ -924,7 +886,7 @@ impl PreparedLocalPassword {
     pub(crate) async fn start(
         self,
         original: Instant,
-    ) -> Result<Arc<LocalPasswordEngine>, broker_control::LocalPasswordVerificationError> {
+    ) -> Result<Arc<LocalPasswordEngine>, broker_control::Error> {
         LocalPasswordEngine::new(self.hasher, self.workers, original)
             .await
             .map(Arc::new)
@@ -933,71 +895,26 @@ impl PreparedLocalPassword {
 pub(crate) struct PreparedLocalLogin {
     admission: LocalPasswordAdmissionPolicy,
     captcha: LocalCaptcha,
-    digester: CredentialDigester,
     mfa: LocalMfaProtector,
     policy: LocalAuthPolicy,
     limiter: LocalMfaAttemptLimiter,
     view: admin_config_view::LocalView,
 }
-pub(crate) enum OwnedLocalLogin {
-    Postgres(Arc<LocalLoginRuntime>),
-    Sqlite(Arc<SqliteLocalLoginRuntime>),
-}
-impl OwnedLocalLogin {
-    pub(crate) fn stop_admission(&self) {
-        match self {
-            Self::Postgres(owner) => owner.stop_admission(),
-            Self::Sqlite(owner) => owner.stop_admission(),
-        }
-    }
-    pub(crate) async fn close(&self) {
-        match self {
-            Self::Postgres(owner) => owner.close().await,
-            Self::Sqlite(owner) => owner.close().await,
-        }
-    }
-}
 impl PreparedLocalLogin {
+    /// Local sign-in over the shared password engine.
     pub(crate) fn start(
         self,
         engine: Arc<LocalPasswordEngine>,
-        database: &PreparedDatabase,
-    ) -> Result<OwnedLocalLogin, ServerError> {
-        let admission = Arc::new(
-            LocalPasswordAdmission::new(self.admission, &engine, self.captcha)
-                .map_err(|_| ServerError::Configuration)?,
-        );
-        Ok(match database {
-            PreparedDatabase::Postgres(_) => {
-                OwnedLocalLogin::Postgres(Arc::new(LocalLoginRuntime::new(
-                    engine,
-                    admission,
-                    self.digester,
-                    self.mfa,
-                    self.policy,
-                    self.limiter,
-                )))
-            }
-            PreparedDatabase::Sqlite(_) => {
-                OwnedLocalLogin::Sqlite(Arc::new(SqliteLocalLoginRuntime::new(
-                    engine,
-                    admission,
-                    Arc::new(self.digester),
-                    Arc::new(self.mfa),
-                    Arc::new(self.policy),
-                    Arc::new(self.limiter),
-                )))
-            }
-        })
+    ) -> Result<Arc<broker_control::LocalLogin>, ServerError> {
+        let admission = LocalPasswordAdmission::new(self.admission, &engine, self.captcha)
+            .map_err(|_| ServerError::Configuration)?;
+        broker_control::LocalLogin::new(engine, admission, self.mfa, self.policy, self.limiter)
+            .map(Arc::new)
+            .map_err(|_| ServerError::Configuration)
     }
 }
 impl LocalAuthentication {
-    fn prepare(
-        self,
-        pepper: &Secret,
-        digests: &Digests,
-        public_url: &str,
-    ) -> Result<PreparedLocalLogin, ServerError> {
+    fn prepare(self, pepper: &Secret, public_url: &str) -> Result<PreparedLocalLogin, ServerError> {
         let rate = self.rate_limit;
         let max_failures = rate
             .as_ref()
@@ -1107,20 +1024,9 @@ impl LocalAuthentication {
         );
         let key = || Zeroizing::new(pepper.0.as_bytes().to_vec().into_boxed_slice());
         let mfa = LocalMfaProtector::new(key()).map_err(|_| ServerError::Configuration)?;
-        let limits = DigestLimits::new(
-            digests.pepper_bytes,
-            digests.token_bytes,
-            digests.binding_bytes,
-            digests.subject_bytes,
-            digests.recovery_bytes,
-        )
-        .map_err(|_| ServerError::Configuration)?;
-        let digester =
-            CredentialDigester::new(key(), limits).map_err(|_| ServerError::Configuration)?;
         Ok(PreparedLocalLogin {
             admission: policy,
             captcha,
-            digester,
             mfa,
             policy: auth_policy,
             limiter,
@@ -1812,7 +1718,7 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
     let local_login = auth
         .local
         .filter(|local| local.login.as_ref().is_some_and(|login| login.enabled))
-        .map(|local| local.prepare(&auth.pepper, &d, &server.public_url))
+        .map(|local| local.prepare(&auth.pepper, &server.public_url))
         .transpose()?;
     let default_route = match storage.default_route.take() {
         Some(s) => s,

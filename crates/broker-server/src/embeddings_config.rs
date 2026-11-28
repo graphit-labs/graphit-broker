@@ -1,6 +1,6 @@
 //! Captured native embeddings configuration and verified provider preparation.
 use super::*;
-use broker_control::{EmbeddingCacheLimits, ModelAdmissionLimits};
+use broker_control::EmbeddingCacheLimits;
 use broker_presence::{
     EmbeddingBackend, EmbeddingsHttpConfig, LocalEmbeddingConfig, RemoteEmbeddingsConfig,
 };
@@ -728,10 +728,6 @@ impl Embeddings {
             request_timeout,
             local_audience: audience.to_owned(),
             required_scopes: scopes.clone(),
-            admission_limits: ModelAdmissionLimits {
-                identity_json_bytes: identity,
-                grants_json_bytes: grants,
-            },
             cache_limits: EmbeddingCacheLimits {
                 dimensions,
                 max_entries: max_batch,

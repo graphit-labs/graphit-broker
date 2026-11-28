@@ -113,6 +113,7 @@ impl HttpServer {
     async fn new(f: &Fixture, verifier: Arc<UpstreamBearerVerifier>, ca: &[u8]) -> Self {
         let timeout = Duration::from_secs(10);
         let browser = sqlite_oidc_browser_router(
+            Arc::new(f.store.control(None)),
             f.store.clone(),
             OidcBrowserHttpConfig {
                 authorization: f.authorization.clone(),
@@ -125,8 +126,8 @@ impl HttpServer {
         )
         .unwrap();
         let callback = sqlite_oidc_upstream_login_router(
+            Arc::new(f.store.control(None).with_upstream(Some(verifier.clone()))),
             f.store.clone(),
-            verifier.clone(),
             SqliteOidcUpstreamLoginHttpConfig {
                 input_bytes: n(16384),
                 cookie_secure: false,

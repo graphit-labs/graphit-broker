@@ -159,13 +159,6 @@ pub(super) enum RouteView {
 struct AdminView {
     enabled: bool,
     request_timeout: Time,
-    username_bytes: NonZeroUsize,
-    subject_bytes: NonZeroUsize,
-    role_bytes: NonZeroUsize,
-    roles: NonZeroUsize,
-    rows: NonZeroUsize,
-    profile_json_bytes: NonZeroUsize,
-    grants_json_bytes: NonZeroUsize,
     response_json_bytes: NonZeroUsize,
     cli: CliView,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -186,18 +179,11 @@ struct CliView {
 struct LocalBearerView {
     enabled: bool,
     audience: String,
-    identity_json_bytes: NonZeroUsize,
     required_scopes: Vec<String>,
 }
 #[derive(Serialize)]
 struct CookieView {
     enabled: bool,
-    text_bytes: NonZeroUsize,
-    csrf_bytes: NonZeroUsize,
-    team_bytes: NonZeroUsize,
-    max_teams: NonZeroUsize,
-    teams_json_bytes: NonZeroUsize,
-    roles_json_bytes: NonZeroUsize,
 }
 #[derive(Clone, Serialize)]
 pub(super) struct OidcView {
@@ -638,42 +624,24 @@ impl Deployment {
         presence: Option<&PreparedPresence>,
         default_route: &str,
     ) -> Result<String, ServerError> {
-        let a = admin.http.limits;
-        let i = a.identity;
         self.administration = Some(AdminView {
             enabled: true,
-            request_timeout: Time(admin.http.request_timeout),
-            username_bytes: i.username_bytes,
-            subject_bytes: i.subject_bytes,
-            role_bytes: i.role_bytes,
-            roles: i.roles,
-            rows: i.rows,
-            profile_json_bytes: a.profile_json_bytes,
-            grants_json_bytes: admin.read_limits.grants_json_bytes,
-            response_json_bytes: admin.read_limits.response_json_bytes,
+            request_timeout: Time(admin.request_timeout),
+            response_json_bytes: admin.response_json_bytes,
             cli: CliView {
                 provider_name: admin.cli_provider.clone(),
                 profile_name: admin.cli_profile.clone(),
             },
-            local_bearer: admin.local_bearer.as_ref().map(|v| LocalBearerView {
-                enabled: true,
-                audience: v.audience.clone(),
-                identity_json_bytes: v.identity_json_bytes,
-                required_scopes: v.required_scopes.clone(),
-            }),
-            cookie: admin.cookie.map(|v| {
-                let m = v.limits.metadata;
-                CookieView {
+            local_bearer: admin
+                .local_audience
+                .as_ref()
+                .map(|audience| LocalBearerView {
                     enabled: true,
-                    text_bytes: m.text_bytes,
-                    csrf_bytes: m.csrf_bytes,
-                    team_bytes: m.team_bytes,
-                    max_teams: m.max_teams,
-                    teams_json_bytes: m.teams_json_bytes,
-                    roles_json_bytes: m.roles_json_bytes,
-                }
-            }),
-            session_ttl: admin.cookie.map(|v| Time(v.policy.session_ttl)),
+                    audience: audience.clone(),
+                    required_scopes: admin.local_scopes.clone(),
+                }),
+            cookie: admin.cookie.map(|_| CookieView { enabled: true }),
+            session_ttl: admin.cookie.map(|v| Time(v.ttl)),
             cookie_secure: admin.cookie.map(|v| v.secure),
         });
         self.oidc = oidc.map(|v| v.view.clone());
@@ -741,17 +709,21 @@ impl Deployment {
         }
         let mut output = Capped {
             text: String::new(),
-            maximum: admin.read_limits.response_json_bytes.get(),
+            maximum: admin.response_json_bytes.get(),
         };
         serde_saphyr::to_fmt_writer(&mut output, &self).map_err(|_| ServerError::Configuration)?;
-        // Check the actual enclosing JSON/escaping budget before SQL or listeners.
-        broker_presence::AdminReadHttpConfig {
-            limits: admin.read_limits,
-            provider_command: admin.provider_command.clone(),
-            configuration_yaml: output.text.clone(),
+        // The configuration and an empty project catalog must fit an administrative response.
+        let documents = [
+            serde_json::json!({"source":"deployment","restart_required":true,"yaml":output.text}),
+            serde_json::json!({"projects":[],"all_projects":false,
+                "authorization_revision":i64::MAX,"provider_command":admin.provider_command}),
+        ];
+        for document in documents {
+            let bytes = serde_json::to_vec(&document).map_err(|_| ServerError::Configuration)?;
+            if bytes.len() > admin.response_json_bytes.get() {
+                return Err(ServerError::Configuration);
+            }
         }
-        .validate()
-        .map_err(|_| ServerError::Configuration)?;
         Ok(output.text)
     }
 }

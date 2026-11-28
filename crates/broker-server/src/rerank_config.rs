@@ -4,7 +4,6 @@ use super::embeddings_config::{
     local_idle_timeout, local_provider, local_recipe, local_threads, nz, required,
 };
 use super::*;
-use broker_control::ModelAdmissionLimits;
 use broker_presence::{
     LocalRerankConfig, RemoteEmbeddingsConfig, RemoteRerankConfig, RerankBackend, RerankHttpConfig,
 };
@@ -386,10 +385,6 @@ impl Rerank {
             request_timeout: timeout,
             local_audience: audience.to_owned(),
             required_scopes: scopes.clone(),
-            admission_limits: ModelAdmissionLimits {
-                identity_json_bytes: identity,
-                grants_json_bytes: grants,
-            },
             cache_ttl,
             cache_entries,
         };

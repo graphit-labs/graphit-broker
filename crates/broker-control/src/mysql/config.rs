@@ -186,28 +186,6 @@ fn text(value: &str, max: usize) -> Result<()> {
         Ok(())
     }
 }
-pub(crate) fn deadline(caller: Instant, budget: Duration) -> Result<Instant> {
-    let now = Instant::now();
-    if caller <= now {
-        return Err(MySqlControlError::Deadline);
-    }
-    now.checked_add(budget)
-        .map(|local| caller.min(local))
-        .ok_or(MySqlControlError::Configuration)
-}
-pub(crate) fn identifier(value: &str, bound: usize) -> Result<String> {
-    text(value, bound)?;
-    let capacity = value
-        .len()
-        .checked_mul(2)
-        .and_then(|n| n.checked_add(2))
-        .ok_or(MySqlControlError::Configuration)?;
-    if capacity > bound {
-        return Err(MySqlControlError::Configuration);
-    }
-    Ok(format!("`{}`", value.replace('`', "``")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +283,5 @@ mod tests {
         ] {
             assert!(!debug.contains(private));
         }
-        assert_eq!(identifier("db`@_%", 128).unwrap(), "`db``@_%`");
     }
 }

@@ -1,6 +1,6 @@
 //! Shared browser transport for genuine upstream Admin and OAuth flows.
 use super::oauth_response::{OAuthResponseRenderer, privacy_headers};
-use super::{AdminCookieHttpConfig, admin_cookie_header};
+use crate::admin::{AdminCookieHttpConfig, admin_cookie_header, failure, request_id, response};
 use axum::{
     Router,
     extract::{Request, State},
@@ -9,10 +9,10 @@ use axum::{
     routing::{MethodFilter, on},
 };
 use broker_control::{
-    AdminCookieSessionError, ControlError, FlowContinuation, FlowPurpose,
+    Control, ControlError, Error, ErrorKind, FlowContinuation, FlowPurpose,
     IssuedUpstreamAuthorization, OidcAuthorizationError, OidcAuthorizationPolicy,
-    PostgresControlStore, SqliteControlStore, UpstreamBearerVerifier, UpstreamLoginCallback,
-    UpstreamLoginError, UpstreamLoginFailure, upstream_login_purpose_hint,
+    PostgresControlStore, SqliteControlStore, UpstreamLoginCallback, UpstreamLoginError,
+    UpstreamLoginFailure, upstream_login_purpose_hint,
 };
 use headers::{Cookie, Header};
 use sha2::{Digest, Sha256};
@@ -42,34 +42,35 @@ pub struct UpstreamLoginHttpConfig {
     pub administration: Option<AdminUpstreamLoginHttpConfig>,
     pub oidc: Option<OidcUpstreamLoginHttpConfig>,
 }
+/// The store that holds OAuth authorization requests, for the OAuth half of the callback.
 enum LoginBackend {
     Postgres(Arc<PostgresControlStore>),
     Sqlite(Arc<SqliteControlStore>),
 }
 struct LoginState {
+    control: Arc<Control>,
     store: LoginBackend,
-    verifier: Option<Arc<UpstreamBearerVerifier>>,
     config: UpstreamLoginHttpConfig,
     renderer: Option<OAuthResponseRenderer>,
 }
 pub fn upstream_login_router(
+    control: Arc<Control>,
     store: Arc<PostgresControlStore>,
-    verifier: Option<Arc<UpstreamBearerVerifier>>,
     config: UpstreamLoginHttpConfig,
 ) -> Result<Router, ControlError> {
-    login_router(LoginBackend::Postgres(store), verifier, config)
+    login_router(control, LoginBackend::Postgres(store), config)
 }
-/// Compose the shared Admin/OAuth callback with genuine SQLite H1 and H2 owners.
+/// The shared admin/OAuth upstream login over a SQLite store.
 pub fn sqlite_upstream_login_router(
+    control: Arc<Control>,
     store: Arc<SqliteControlStore>,
-    verifier: Option<Arc<UpstreamBearerVerifier>>,
     config: UpstreamLoginHttpConfig,
 ) -> Result<Router, ControlError> {
-    login_router(LoginBackend::Sqlite(store), verifier, config)
+    login_router(control, LoginBackend::Sqlite(store), config)
 }
 fn login_router(
+    control: Arc<Control>,
     store: LoginBackend,
-    verifier: Option<Arc<UpstreamBearerVerifier>>,
     config: UpstreamLoginHttpConfig,
 ) -> Result<Router, ControlError> {
     use crate::http::valid_timeout;
@@ -82,23 +83,11 @@ fn login_router(
         {
             return Err(ControlError::Configuration);
         }
-        if let Some(cookie) = admin.cookie {
-            if cookie.secure != config.cookie_secure {
-                return Err(ControlError::Configuration);
-            }
-            cookie.validate()?;
-            match &store {
-                LoginBackend::Postgres(store) => {
-                    store.admin_cookie_sessions(
-                        cookie.limits,
-                        cookie.policy,
-                        verifier.as_deref(),
-                    )?;
-                }
-                LoginBackend::Sqlite(store) => {
-                    store.admin_cookie_sessions(cookie.limits, cookie.policy, verifier.clone())?;
-                }
-            }
+        if let Some(cookie) = admin.cookie
+            && (cookie.secure != config.cookie_secure
+                || !crate::admin::valid_cookie_ttl(cookie.ttl))
+        {
+            return Err(ControlError::Configuration);
         }
     }
     let renderer = if let Some(oidc) = config.oidc.as_ref() {
@@ -117,8 +106,8 @@ fn login_router(
         router = router.route("/oauth/oidc/callback", on(MethodFilter::GET, callback));
     }
     Ok(router.with_state(Arc::new(LoginState {
+        control,
         store,
-        verifier,
         config,
         renderer,
     })))
@@ -225,7 +214,7 @@ fn redirect(
         return Err(ControlError::IdentityLimitExceeded.into());
     }
     let location = HeaderValue::from_str(location).map_err(|_| ControlError::InvalidFlow)?;
-    let mut response = super::admin_session::response(status, Vec::new(), id);
+    let mut response = response(status, Vec::new(), id);
     response.headers_mut().remove(header::CONTENT_TYPE);
     response.headers_mut().insert(header::LOCATION, location);
     response
@@ -251,22 +240,17 @@ fn upstream_error(error: UpstreamLoginError) -> LoginError {
         _ => LoginError::State,
     }
 }
-fn cookie_error(error: AdminCookieSessionError) -> LoginError {
-    match error {
-        AdminCookieSessionError::Control(ControlError::SessionExpired | ControlError::Expired) => {
-            LoginError::Consumed("invalid_state")
-        }
-        AdminCookieSessionError::Control(error) => LoginError::Control(error),
-        AdminCookieSessionError::Forbidden | AdminCookieSessionError::CsrfFailed => {
-            LoginError::Consumed("admin_forbidden")
-        }
-        AdminCookieSessionError::Entropy => LoginError::Unavailable,
-        _ => LoginError::Consumed("invalid_identity"),
+fn cookie_error(error: Error) -> LoginError {
+    match (error.kind, error.code) {
+        (ErrorKind::Unauthenticated, _) => LoginError::Consumed("invalid_identity"),
+        (_, "forbidden") => LoginError::Consumed("admin_forbidden"),
+        (_, "entropy") => LoginError::Unavailable,
+        _ => LoginError::Control(ControlError::from(error)),
     }
 }
 fn error_response(error: LoginError, id: &str, cap: usize, original: Instant) -> Response {
     if let LoginError::Control(error) = error {
-        return super::admin_session::failure(error.into(), id);
+        return control_failure(error, id);
     }
     if let LoginError::Consumed(code) = error {
         // Form encoding prevents request ID characters from becoming fragment fields.
@@ -282,8 +266,8 @@ fn error_response(error: LoginError, id: &str, cap: usize, original: Instant) ->
             original,
         ) {
             Ok(value) => value,
-            Err(LoginError::Control(error)) => super::admin_session::failure(error.into(), id),
-            _ => super::admin_session::failure(ControlError::Configuration.into(), id),
+            Err(LoginError::Control(error)) => control_failure(error, id),
+            _ => control_failure(ControlError::Configuration, id),
         };
     }
     plain_error_response(error, id, Some(cap), Some(original))
@@ -295,7 +279,7 @@ fn plain_error_response(
     original: Option<Instant>,
 ) -> Response {
     if let LoginError::Control(error) = error {
-        return super::admin_session::failure(error.into(), id);
+        return control_failure(error, id);
     }
     let (status, code, message) = match error {
         LoginError::State => (
@@ -323,34 +307,45 @@ fn plain_error_response(
         .to_string()
         .into_bytes();
     if cap.is_some_and(|cap| bytes.len() > cap) {
-        return super::admin_session::failure(ControlError::IdentityLimitExceeded.into(), id);
+        return control_failure(ControlError::IdentityLimitExceeded, id);
     }
     if original.is_some_and(|original| Instant::now() >= original) {
-        return super::admin_session::failure(ControlError::Deadline.into(), id);
+        return control_failure(ControlError::Deadline, id);
     }
-    super::admin_session::response(status, bytes, id)
+    response(status, bytes, id)
+}
+/// A persistence or configuration failure as an administrative error response.
+fn control_failure(error: ControlError, id: &str) -> Response {
+    let error = match error {
+        ControlError::Deadline => Error::deadline(),
+        ControlError::Closed => Error::closed(),
+        ControlError::OutcomeUncertain => Error::outcome_uncertain(),
+        ControlError::Unavailable => {
+            Error::unavailable("administration_unavailable", "Administration unavailable")
+        }
+        _ => Error::storage(),
+    };
+    failure(&error, id)
 }
 async fn begin(State(state): State<Arc<LoginState>>, request: Request) -> Response {
     if request.method() != axum::http::Method::GET {
-        return super::admin_session::response(StatusCode::METHOD_NOT_ALLOWED, Vec::new(), "");
+        return response(StatusCode::METHOD_NOT_ALLOWED, Vec::new(), "");
     }
     let start = Instant::now();
     let request = request.into_parts().0;
-    let id = match super::admin_session::request_id(&request.headers) {
+    let id = match request_id(&request.headers) {
         Ok(id) => id,
-        Err(error) => return super::admin_session::failure(error, ""),
+        Err(error) => return failure(&error, ""),
     };
     let Some(admin) = state.config.administration else {
         return plain_error_response(LoginError::Unavailable, &id, None, None);
     };
-    let Some(original) = start.checked_add(admin.request_timeout) else {
-        return super::admin_session::failure(ControlError::Configuration.into(), &id);
-    };
+    let original = start + admin.request_timeout;
     let result = async {
         gate(original)?;
         ingress(&request, state.config.input_bytes.get())?;
         let cookie = admin.cookie.ok_or(LoginError::Unavailable)?;
-        let verifier = state.verifier.as_deref().ok_or(LoginError::Unavailable)?;
+        let verifier = state.control.upstream().ok_or(LoginError::Unavailable)?;
         if verifier.browser_options(original)?.is_empty() {
             return Err(LoginError::Unavailable);
         }
@@ -367,21 +362,11 @@ async fn begin(State(state): State<Arc<LoginState>>, request: Request) -> Respon
             .filter(|s| !s.is_empty())
             .ok_or(LoginError::Provider)?;
         let continuation = FlowContinuation::Admin { provider_id };
-        let issued = match &state.store {
-            LoginBackend::Postgres(store) => {
-                store
-                    .upstream_logins(verifier)
-                    .begin(continuation, original)
-                    .await
-            }
-            LoginBackend::Sqlite(store) => {
-                store
-                    .upstream_logins(verifier)
-                    .begin(continuation, original)
-                    .await
-            }
-        }
-        .map_err(upstream_error)?;
+        let issued = state
+            .control
+            .begin_upstream_login(verifier, continuation, original)
+            .await
+            .map_err(upstream_error)?;
         let binding = upstream_login_flow_cookie(&issued, cookie.secure)?;
         let mut response = redirect(
             issued.location().as_str(),
@@ -467,17 +452,16 @@ fn callback_failure(
 }
 async fn callback(State(state): State<Arc<LoginState>>, request: Request) -> Response {
     if request.method() != axum::http::Method::GET {
-        let mut response =
-            super::admin_session::response(StatusCode::METHOD_NOT_ALLOWED, Vec::new(), "");
+        let mut response = response(StatusCode::METHOD_NOT_ALLOWED, Vec::new(), "");
         privacy_headers(&mut response);
         return response;
     }
     let arrival = Instant::now();
     let request = request.into_parts().0;
-    let id = match super::admin_session::request_id(&request.headers) {
+    let id = match request_id(&request.headers) {
         Ok(id) => id,
         Err(error) => {
-            let mut response = super::admin_session::failure(error, "");
+            let mut response = failure(&error, "");
             privacy_headers(&mut response);
             return response;
         }
@@ -515,27 +499,17 @@ async fn callback(State(state): State<Arc<LoginState>>, request: Request) -> Res
         {
             return Err(LoginError::Unavailable);
         }
-        let verifier = state.verifier.as_ref().ok_or(LoginError::Unavailable)?;
+        let verifier = state.control.upstream().ok_or(LoginError::Unavailable)?;
         let name = upstream_login_flow_cookie_name(&input.flow, state.config.cookie_secure);
         let binding = binding(&request.headers, &name)?;
         let callback = match input.code.as_deref().filter(|code| !code.is_empty()) {
             Some(code) if !input.provider_error => UpstreamLoginCallback::Code(code),
             _ => UpstreamLoginCallback::ProviderError,
         };
-        let completed = match &state.store {
-            LoginBackend::Postgres(store) => {
-                store
-                    .upstream_logins(verifier)
-                    .complete(&input.flow, &binding, callback, original)
-                    .await
-            }
-            LoginBackend::Sqlite(store) => {
-                store
-                    .upstream_logins(verifier)
-                    .complete(&input.flow, &binding, callback, original)
-                    .await
-            }
-        };
+        let completed = state
+            .control
+            .complete_upstream_login(verifier, &input.flow, &binding, callback, original)
+            .await;
         let proof = match completed {
             Ok(proof) => proof,
             Err(error) => {
@@ -594,25 +568,11 @@ async fn callback(State(state): State<Arc<LoginState>>, request: Request) -> Res
             FlowPurpose::Admin => {
                 let admin = state.config.administration.ok_or(LoginError::Unavailable)?;
                 let cookie = admin.cookie.ok_or(LoginError::Unavailable)?;
-                let issued = match &state.store {
-                    LoginBackend::Postgres(store) => {
-                        store
-                            .admin_cookie_sessions(cookie.limits, cookie.policy, Some(verifier))?
-                            .issue_upstream(proof, original)
-                            .await
-                    }
-                    LoginBackend::Sqlite(store) => {
-                        store
-                            .admin_cookie_sessions(
-                                cookie.limits,
-                                cookie.policy,
-                                Some(verifier.clone()),
-                            )?
-                            .issue_upstream(proof, original)
-                            .await
-                    }
-                }
-                .map_err(cookie_error)?;
+                let issued = state
+                    .control
+                    .issue_upstream_admin_cookie(&proof, cookie.ttl)
+                    .await
+                    .map_err(cookie_error)?;
                 let auth = admin_cookie_header(&issued, cookie.secure).map_err(cookie_error)?;
                 let mut response = redirect(
                     "/admin/",
@@ -621,7 +581,6 @@ async fn callback(State(state): State<Arc<LoginState>>, request: Request) -> Res
                     admin.response_json_bytes.get(),
                     original,
                 )?;
-                issued.check().map_err(cookie_error)?;
                 response.headers_mut().append(header::SET_COOKIE, auth);
                 Ok(response)
             }
@@ -670,13 +629,13 @@ pub struct SqliteOidcUpstreamLoginHttpConfig {
     pub oidc: OidcUpstreamLoginHttpConfig,
 }
 pub fn sqlite_oidc_upstream_login_router(
+    control: Arc<Control>,
     store: Arc<SqliteControlStore>,
-    verifier: Arc<UpstreamBearerVerifier>,
     config: SqliteOidcUpstreamLoginHttpConfig,
 ) -> Result<Router, ControlError> {
     sqlite_upstream_login_router(
+        control,
         store,
-        Some(verifier),
         UpstreamLoginHttpConfig {
             input_bytes: config.input_bytes,
             cookie_secure: config.cookie_secure,

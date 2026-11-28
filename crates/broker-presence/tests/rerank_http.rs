@@ -1,14 +1,11 @@
-#[path = "../../broker-control/tests/support/sqlite_admin_ingress_fixture.rs"]
+#[path = "support/sqlite_admin_ingress_fixture.rs"]
 #[allow(dead_code, unused_imports, reason = "shared genuine issuer fixture")]
 mod ingress;
-#[path = "../../broker-control/tests/support/sqlite_admin_fixture.rs"]
+#[path = "support/sqlite_admin_fixture.rs"]
 #[allow(dead_code, reason = "shared persisted identity fixture")]
 mod opaque;
 use axum::{Json, Router, extract::State, routing::post};
-use broker_control::ModelAdmissionLimits;
-use broker_presence::{
-    RerankBackend, RerankHttpConfig, disabled_rerank_router, sqlite_rerank_router,
-};
+use broker_presence::{RerankBackend, RerankHttpConfig, disabled_rerank_router, rerank_router};
 use broker_test_support::sqlite_oidc as transport;
 use graphit_ai::{native_rerank::NativeRerankLimits, ranking::RankingLimits};
 use graphit_auth::broker::{BrokerModelIdentity, BrokerRerankService};
@@ -38,10 +35,6 @@ fn config() -> RerankHttpConfig {
         request_timeout: Duration::from_secs(3),
         local_audience: "admin-api".into(),
         required_scopes: vec![],
-        admission_limits: ModelAdmissionLimits {
-            identity_json_bytes: n(8192),
-            grants_json_bytes: n(16384),
-        },
         cache_ttl: Duration::from_secs(60),
         cache_entries: 2,
     }
@@ -188,10 +181,8 @@ async fn current_sql_private_cache_and_strict_http_boundaries() {
     let p = Peer::new().await;
     let backend = p.backend();
     let s = Server::router(
-        sqlite_rerank_router(
-            f.store.clone(),
-            issuer.verifier(),
-            None,
+        rerank_router(
+            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
             config(),
             backend.clone(),
         )
@@ -276,7 +267,11 @@ async fn current_sql_private_cache_and_strict_http_boundaries() {
         "request_too_large",
     );
     f.db()
-        .execute_batch("DROP TABLE grant_capabilities")
+        // The policy cache is keyed on the revision, so bump it to force a current read.
+        .execute_batch(
+            "DROP TABLE grant_capabilities;
+             UPDATE resource_acl_state SET revision=revision+1 WHERE id=1",
+        )
         .unwrap();
     error(
         &send(&s, Some(&human), BODY).await,
@@ -306,10 +301,8 @@ async fn in_flight_remote_revocation_prevents_result_and_cache() {
     let backend = p.backend();
     let server = Arc::new(
         Server::router(
-            sqlite_rerank_router(
-                f.store.clone(),
-                issuer.verifier(),
-                None,
+            rerank_router(
+                std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
                 config(),
                 backend.clone(),
             )
@@ -386,10 +379,8 @@ async fn malformed_upstream_is_not_cached_and_top_n_null_zero_are_preserved() {
     let mut cfg = config();
     cfg.cache_ttl = Duration::from_millis(20);
     let s = Server::router(
-        sqlite_rerank_router(
-            f.store.clone(),
-            issuer.verifier(),
-            None,
+        rerank_router(
+            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
             cfg,
             backend.clone(),
         )
@@ -433,10 +424,8 @@ async fn initial_authentication_expiry_http_drop_and_backend_stop_do_not_publish
     grants(&f, "rerank", "authenticated");
     let p = Peer::new().await;
     let backend = p.backend();
-    let router = sqlite_rerank_router(
-        f.store.clone(),
-        issuer.verifier(),
-        None,
+    let router = rerank_router(
+        std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
         config(),
         backend.clone(),
     )

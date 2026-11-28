@@ -1,11 +1,11 @@
-#[path = "../../broker-control/tests/support/sqlite_admin_ingress_fixture.rs"]
+#[path = "support/sqlite_admin_ingress_fixture.rs"]
 #[allow(
     dead_code,
     unused_imports,
     reason = "shared genuine JWT and HTTPS F1 fixtures serve several protocol consumers"
 )]
 mod ingress;
-#[path = "../../broker-control/tests/support/sqlite_admin_fixture.rs"]
+#[path = "support/sqlite_admin_fixture.rs"]
 #[allow(
     dead_code,
     reason = "shared persisted human/service fixtures also serve administration tests"
@@ -21,7 +21,6 @@ use axum::{
 };
 use broker_control::{
     BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, EmbeddingCacheLimits,
-    ModelAdmissionLimits,
 };
 use broker_presence::{
     EmbeddingBackend, EmbeddingsHttpConfig, RemoteEmbeddingsConfig, disabled_embeddings_router,
@@ -54,10 +53,6 @@ fn config() -> EmbeddingsHttpConfig {
         request_timeout: Duration::from_secs(2),
         local_audience: "admin-api".into(),
         required_scopes: vec![],
-        admission_limits: ModelAdmissionLimits {
-            identity_json_bytes: n(8192),
-            grants_json_bytes: n(16384),
-        },
         cache_limits: EmbeddingCacheLimits {
             dimensions: n(2),
             max_entries: n(8),
@@ -316,9 +311,8 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
         let backend = Arc::new(EmbeddingBackend::remote(remote).unwrap());
         let server = Server::router(
             sqlite_embeddings_router(
+                std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
                 f.store.clone(),
-                issuer.verifier(),
-                None,
                 http,
                 backend.clone(),
             )
@@ -355,9 +349,8 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
     let backend = peer.backend("openai-compatible", HeaderMap::new());
     let server = Server::router(
         sqlite_embeddings_router(
+            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
             f.store.clone(),
-            issuer.verifier(),
-            None,
             config(),
             backend.clone(),
         )
@@ -411,9 +404,8 @@ async fn google_configured_dimensions_family_and_batch_route_change_namespace() 
         let backend = Arc::new(EmbeddingBackend::remote(remote).unwrap());
         let server = Server::router(
             sqlite_embeddings_router(
+                std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
                 f.store.clone(),
-                issuer.verifier(),
-                None,
                 config(),
                 backend.clone(),
             )
@@ -454,9 +446,8 @@ async fn real_opaque_proof_expiry_during_later_batch_cannot_publish_earlier_vect
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
         sqlite_embeddings_router(
+            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
             f.store.clone(),
-            issuer.verifier(),
-            None,
             config(),
             backend.clone(),
         )
@@ -523,9 +514,8 @@ async fn four_families_cache_only_valid_complete_items_and_retry_only_unique_mis
         headers.insert("x-fixture-auth", value);
         let backend = peer.backend(protocol, headers);
         let router = sqlite_embeddings_router(
+            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
             f.store.clone(),
-            issuer.verifier(),
-            None,
             config(),
             backend.clone(),
         )
@@ -609,9 +599,13 @@ async fn genuine_ingresses_reauthorize_hits_and_reject_invalid_credentials_befor
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
         sqlite_embeddings_router(
+            std::sync::Arc::new(
+                f.store
+                    .clone()
+                    .control(Some(issuer.verifier()))
+                    .with_upstream(Some(trust)),
+            ),
             f.store.clone(),
-            issuer.verifier(),
-            Some(trust),
             config(),
             backend.clone(),
         )
@@ -719,9 +713,8 @@ async fn bounded_input_and_closed_disabled_errors_do_not_infer() {
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
         sqlite_embeddings_router(
+            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
             f.store.clone(),
-            issuer.verifier(),
-            None,
             config(),
             backend.clone(),
         )
@@ -794,8 +787,18 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
     let mut http = config();
     http.request_timeout = Duration::from_secs(3);
     let server = Server::router(
-        sqlite_embeddings_router(f.store.clone(), native.clone(), None, http, backend.clone())
-            .unwrap(),
+        sqlite_embeddings_router(
+            std::sync::Arc::new(
+                f.store
+                    .clone()
+                    .control(Some(native.clone()))
+                    .with_upstream(None),
+            ),
+            f.store.clone(),
+            http,
+            backend.clone(),
+        )
+        .unwrap(),
     )
     .await;
     grants(&f, "authenticated", "");
@@ -834,18 +837,19 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
     assert_eq!(peer.hits(), 1);
     {
         let prepared = config();
-        let admissions = f
+        let retained = f
             .store
-            .model_admissions(
+            .clone()
+            .control(Some(native.clone()))
+            .admit_model(
                 broker_control::ModelKind::Embeddings,
-                native.as_ref(),
-                None,
+                Some(&jwt),
                 &prepared.local_audience,
                 &prepared.required_scopes,
-                prepared.admission_limits,
+                original,
             )
+            .await
             .unwrap();
-        let mut retained = admissions.authorize(Some(&jwt), original).await.unwrap();
         let expiry = retained.deadline();
         assert!(expiry < original);
         tokio::time::sleep_until((expiry - Duration::from_secs(1)).into()).await;
@@ -872,9 +876,7 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
         assert!(
             matches!(
                 retained.check(),
-                Err(broker_control::ModelAdmissionError::Authentication(
-                    broker_control::BrokerAccessError::Expired
-                ))
+                Err(ref e) if e.kind == broker_control::ErrorKind::Unauthenticated
             ),
             "proof expiry remains the earliest cause after both real cutoffs"
         );

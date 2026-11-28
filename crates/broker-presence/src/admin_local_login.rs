@@ -1,6 +1,7 @@
-//! Native administrative LOCAL login consumes genuine password/factor/SQL proofs.
-use super::{
-    AdminCookieHttpConfig, LocalLoginRuntime, SqliteLocalLoginRuntime, admin_cookie_header,
+//! Local administrator sign-in: the login page, its options, and the password, password
+//! change and MFA steps that end in an admin cookie session.
+use crate::admin::{
+    AdminCookieHttpConfig, admin_cookie_header, error_body, failure, request_id, response,
 };
 use axum::{
     Json, Router,
@@ -11,13 +12,10 @@ use axum::{
     routing::{get, post},
 };
 use broker_control::{
-    AdminBrokerSessionError, AdminCookieSessionError, ControlError, LocalAuthError, LocalAuthStage,
-    LocalAuthStep, LocalCaptchaChallenge, LocalPasswordAdmissionError, PostgresControlStore,
-    PreparedAdminLogin, SqliteControlStore, UpstreamBearerVerifier, UpstreamBrowserOption,
+    Control, Error, ErrorKind, LocalAuthStage, LocalAuthStep, LocalCaptchaChallenge, LocalLogin,
+    LoginError, UpstreamBrowserOption,
 };
-use broker_security::{
-    LOCAL_PASSWORD_MAX_BYTES, LocalAuthBinding, LocalAuthPurpose, LocalPasswordError,
-};
+use broker_security::{LOCAL_PASSWORD_MAX_BYTES, LocalAuthBinding, LocalAuthPurpose};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     io::Write,
@@ -34,237 +32,68 @@ pub struct AdminLocalLoginHttpConfig {
     pub request_timeout: Duration,
     pub cookie: Option<AdminCookieHttpConfig>,
 }
-enum LoginBackend {
-    Postgres {
-        store: Arc<PostgresControlStore>,
-        local: Option<Arc<LocalLoginRuntime>>,
-        upstream: Option<Arc<UpstreamBearerVerifier>>,
-    },
-    Sqlite {
-        store: Arc<SqliteControlStore>,
-        local: Option<Arc<SqliteLocalLoginRuntime>>,
-        upstream: Option<Arc<UpstreamBearerVerifier>>,
-    },
-}
-impl LoginBackend {
-    fn enabled(&self) -> bool {
-        match self {
-            Self::Postgres { local, .. } => local.is_some(),
-            Self::Sqlite { local, .. } => local.is_some(),
-        }
-    }
-    fn challenge(&self) -> Option<LocalCaptchaChallenge> {
-        match self {
-            Self::Postgres { local, .. } => local
-                .as_ref()
-                .and_then(|o| o.challenge(LocalAuthPurpose::AdminLogin)),
-            Self::Sqlite { local, .. } => local
-                .as_ref()
-                .and_then(|o| o.challenge(LocalAuthPurpose::AdminLogin)),
-        }
-    }
-    fn next_challenge(&self) -> Result<Option<LocalCaptchaChallenge>, ControlError> {
-        match self {
-            Self::Postgres { local, .. } => local
-                .as_ref()
-                .map(|o| o.next_password_challenge(LocalAuthPurpose::AdminLogin))
-                .transpose()
-                .map(Option::flatten),
-            Self::Sqlite { local, .. } => local
-                .as_ref()
-                .map(|o| o.next_password_challenge(LocalAuthPurpose::AdminLogin))
-                .transpose()
-                .map(Option::flatten),
-        }
-    }
-    fn browser_options(&self, end: Instant) -> Result<Vec<UpstreamBrowserOption>, ControlError> {
-        match self {
-            Self::Postgres { upstream, .. } | Self::Sqlite { upstream, .. } => upstream
-                .as_ref()
-                .map(|o| o.browser_options(end))
-                .transpose()
-                .map(Option::unwrap_or_default),
-        }
-    }
-    async fn begin(&self, input: PasswordInput, end: Instant) -> Result<LocalAuthStep, LoginError> {
-        match self {
-            Self::Postgres { store, local, .. } => {
-                let owner = local.as_ref().ok_or(ControlError::Configuration)?;
-                let view = owner.passwords(store, LocalAuthPurpose::AdminLogin)?;
-                let proof = view
-                    .authenticate(
-                        &input.username,
-                        &input.password.0,
-                        input.captcha_token.as_ref().map(|s| s.0.as_str()),
-                        end,
-                    )
-                    .await?;
-                Ok(owner
-                    .authentication(store)
-                    .begin(proof, LocalAuthBinding::AdminLogin, end)
-                    .await?)
-            }
-            Self::Sqlite { store, local, .. } => {
-                let owner = local.as_ref().ok_or(ControlError::Configuration)?;
-                let view = owner.passwords(store, LocalAuthPurpose::AdminLogin)?;
-                let proof = view
-                    .authenticate(
-                        &input.username,
-                        &input.password.0,
-                        input.captcha_token.as_ref().map(|s| s.0.as_str()),
-                        end,
-                    )
-                    .await?;
-                Ok(owner
-                    .authentication(store)
-                    .begin(proof, LocalAuthBinding::AdminLogin, end)
-                    .await?)
-            }
-        }
-    }
-    async fn change_password(
-        &self,
-        raw: &str,
-        password: &str,
-        end: Instant,
-    ) -> Result<LocalAuthStep, LoginError> {
-        match self {
-            Self::Postgres { store, local, .. } => {
-                let o = local.as_ref().ok_or(ControlError::Configuration)?;
-                Ok(o.admit_password_change(end)?
-                    .complete(
-                        &o.authentication(store),
-                        raw,
-                        LocalAuthBinding::AdminLogin,
-                        password,
-                    )
-                    .await?)
-            }
-            Self::Sqlite { store, local, .. } => {
-                let o = local.as_ref().ok_or(ControlError::Configuration)?;
-                Ok(o.admit_password_change(end)?
-                    .complete(
-                        &o.authentication(store),
-                        raw,
-                        LocalAuthBinding::AdminLogin,
-                        password,
-                    )
-                    .await?)
-            }
-        }
-    }
-    async fn complete_mfa(
-        &self,
-        raw: &str,
-        code: &str,
-        end: Instant,
-    ) -> Result<LocalAuthStep, LoginError> {
-        match self {
-            Self::Postgres { store, local, .. } => {
-                let o = local.as_ref().ok_or(ControlError::Configuration)?;
-                Ok(o.authentication(store)
-                    .complete_mfa(o.limiter(), raw, LocalAuthBinding::AdminLogin, code, end)
-                    .await?)
-            }
-            Self::Sqlite { store, local, .. } => {
-                let o = local.as_ref().ok_or(ControlError::Configuration)?;
-                Ok(o.authentication(store)
-                    .complete_mfa(o.limiter(), raw, LocalAuthBinding::AdminLogin, code, end)
-                    .await?)
-            }
-        }
-    }
-    async fn issue(
-        &self,
-        prepared: PreparedAdminLogin,
-        config: AdminCookieHttpConfig,
-        end: Instant,
-    ) -> Result<broker_control::IssuedAdminCookie, LoginError> {
-        match self {
-            Self::Postgres { store, local, .. } => {
-                let o = local.as_ref().ok_or(ControlError::Configuration)?;
-                Ok(store
-                    .admin_cookie_sessions(config.limits, config.policy, None)?
-                    .issue_local(prepared, o.policy(), end)
-                    .await?)
-            }
-            Self::Sqlite { store, local, .. } => {
-                let o = local.as_ref().ok_or(ControlError::Configuration)?;
-                Ok(store
-                    .local_admin_cookie_sessions(config.limits, config.policy)?
-                    .issue_local(prepared, o.policy(), end)
-                    .await?)
-            }
-        }
-    }
-}
 struct LoginState {
-    backend: LoginBackend,
+    control: Arc<Control>,
+    local: Option<Arc<LocalLogin>>,
     config: AdminLocalLoginHttpConfig,
 }
-fn validate_config(config: AdminLocalLoginHttpConfig) -> Result<(), ControlError> {
-    if !crate::http::valid_timeout(config.request_timeout)
-        || isize::try_from(config.body_bytes.get()).is_err()
-        || isize::try_from(config.response_json_bytes.get()).is_err()
-    {
-        return Err(ControlError::Configuration);
+impl LoginState {
+    fn challenge(&self) -> Option<LocalCaptchaChallenge> {
+        self.local
+            .as_ref()
+            .and_then(|local| local.challenge(LocalAuthPurpose::AdminLogin))
     }
-    Ok(())
+    fn next_challenge(&self) -> Result<Option<LocalCaptchaChallenge>, Error> {
+        match &self.local {
+            Some(local) => local.next_password_challenge(LocalAuthPurpose::AdminLogin),
+            None => Ok(None),
+        }
+    }
+    fn browser_options(&self, end: Instant) -> Result<Vec<UpstreamBrowserOption>, Error> {
+        match self.control.upstream() {
+            Some(upstream) => upstream.browser_options(end).map_err(|_| Error::deadline()),
+            None => Ok(Vec::new()),
+        }
+    }
+    fn local(&self) -> Result<&LocalLogin, LoginError> {
+        self.local.as_deref().ok_or_else(|| {
+            LoginError::Failed(Error::unavailable(
+                "administration_unavailable",
+                "Administration unavailable",
+            ))
+        })
+    }
 }
+/// The admin login page and its local and upstream sign-in steps. Without `local`, only the
+/// page and its options are served.
 pub fn admin_local_login_router(
-    store: Arc<PostgresControlStore>,
+    control: Arc<Control>,
     config: AdminLocalLoginHttpConfig,
-    local: Option<Arc<LocalLoginRuntime>>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
-) -> Result<Router, ControlError> {
-    validate_config(config)?;
-    if let Some(owner) = &local {
-        let cookie = config.cookie.ok_or(ControlError::Configuration)?;
-        cookie.validate()?;
-        store.admin_cookie_sessions(cookie.limits, cookie.policy, None)?;
-        owner.passwords(&store, LocalAuthPurpose::AdminLogin)?;
+    local: Option<Arc<LocalLogin>>,
+) -> Result<Router, Error> {
+    let valid = crate::http::valid_timeout(config.request_timeout)
+        && (local.is_none()
+            || config
+                .cookie
+                .is_some_and(|cookie| crate::admin::valid_cookie_ttl(cookie.ttl)));
+    if !valid {
+        return Err(Error::invalid(
+            "configuration",
+            "invalid admin login settings",
+        ));
     }
-    Ok(login_router(
-        LoginBackend::Postgres {
-            store,
-            local,
-            upstream,
-        },
-        config,
-    ))
-}
-/// Serve existing LOCAL pages/options with explicitly configured browser providers.
-pub fn sqlite_admin_local_login_router_with_upstream(
-    store: Arc<SqliteControlStore>,
-    config: AdminLocalLoginHttpConfig,
-    local: Option<Arc<SqliteLocalLoginRuntime>>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
-) -> Result<Router, ControlError> {
-    validate_config(config)?;
-    if let Some(owner) = &local {
-        let cookie = config.cookie.ok_or(ControlError::Configuration)?;
-        cookie.validate()?;
-        store.local_admin_cookie_sessions(cookie.limits, cookie.policy)?;
-        owner.passwords(&store, LocalAuthPurpose::AdminLogin)?;
-    }
-    Ok(login_router(
-        LoginBackend::Sqlite {
-            store,
-            local,
-            upstream,
-        },
-        config,
-    ))
-}
-fn login_router(backend: LoginBackend, config: AdminLocalLoginHttpConfig) -> Router {
-    Router::new()
+    Ok(Router::new()
         .route("/admin", get(page))
         .route("/admin/", get(page))
         .route("/admin/api/v1/login-options", get(options))
         .route("/admin/auth/local", post(password))
         .route("/admin/auth/local/continue", post(continuation))
         .layer(DefaultBodyLimit::max(config.body_bytes.get()))
-        .with_state(Arc::new(LoginState { backend, config }))
+        .with_state(Arc::new(LoginState {
+            control,
+            local,
+            config,
+        })))
 }
 
 struct ProtectedString(Zeroizing<String>);
@@ -293,36 +122,25 @@ struct ContinuationInput {
     #[serde(default, deserialize_with = "present_secret")]
     code: Option<ProtectedString>,
 }
-enum LoginError {
-    Admission(LocalPasswordAdmissionError),
-    Auth(LocalAuthError),
-    Cookie(AdminCookieSessionError),
-    Control(ControlError),
+/// A login step's failure: a sign-in error, an unreadable request, or a cookie issuance error.
+enum StepError {
+    Login(LoginError),
     Input(StatusCode),
+    Cookie(Error),
 }
-impl From<LocalPasswordAdmissionError> for LoginError {
-    fn from(value: LocalPasswordAdmissionError) -> Self {
-        Self::Admission(value)
+impl From<LoginError> for StepError {
+    fn from(value: LoginError) -> Self {
+        Self::Login(value)
     }
 }
-impl From<LocalAuthError> for LoginError {
-    fn from(value: LocalAuthError) -> Self {
-        Self::Auth(value)
+impl From<Error> for StepError {
+    fn from(value: Error) -> Self {
+        Self::Login(LoginError::Failed(value))
     }
 }
-impl From<AdminCookieSessionError> for LoginError {
-    fn from(value: AdminCookieSessionError) -> Self {
-        Self::Cookie(value)
-    }
-}
-impl From<ControlError> for LoginError {
-    fn from(value: ControlError) -> Self {
-        Self::Control(value)
-    }
-}
-fn ensure(original: Instant) -> Result<(), LoginError> {
+fn ensure(original: Instant) -> Result<(), StepError> {
     if Instant::now() >= original {
-        Err(ControlError::Deadline.into())
+        Err(Error::deadline().into())
     } else {
         Ok(())
     }
@@ -330,15 +148,15 @@ fn ensure(original: Instant) -> Result<(), LoginError> {
 async fn input<T: for<'de> Deserialize<'de>>(
     request: Request,
     original: Instant,
-) -> Result<T, LoginError> {
+) -> Result<T, StepError> {
     ensure(original)?;
     let result = tokio::time::timeout_at(original.into(), Json::<T>::from_request(request, &()))
         .await
-        .map_err(|_| ControlError::Deadline)?;
+        .map_err(|_| Error::deadline())?;
     ensure(original)?;
     // The native wire contract treats JSON data/schema rejection as 400.
     let Json(value) = result.map_err(|error| {
-        LoginError::Input(match error.status() {
+        StepError::Input(match error.status() {
             StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
             status => status,
         })
@@ -365,7 +183,7 @@ fn serialized<T: Serialize>(
     value: &T,
     limit: usize,
     original: Instant,
-) -> Result<Vec<u8>, LoginError> {
+) -> Result<Vec<u8>, StepError> {
     ensure(original)?;
     let mut writer = ResponseBytes {
         bytes: Vec::new(),
@@ -373,15 +191,11 @@ fn serialized<T: Serialize>(
     };
     let result = serde_json::to_writer(&mut writer, value);
     ensure(original)?;
-    result.map_err(|_| ControlError::Configuration)?;
+    result.map_err(|_| Error::invalid("configuration", "response limit"))?;
     Ok(writer.bytes)
 }
-fn failure(status: StatusCode, code: &'static str, message: &'static str, id: &str) -> Response {
-    let value = serde_json::json!({"error":{"code":code,"message":message},"request_id":id});
-    super::admin_session::response(status, value.to_string().into_bytes(), id)
-}
 fn denied(id: &str, continuing: bool) -> Response {
-    failure(
+    error_body(
         StatusCode::UNAUTHORIZED,
         if continuing {
             "local_login_step_failed"
@@ -393,7 +207,7 @@ fn denied(id: &str, continuing: bool) -> Response {
     )
 }
 fn limited(duration: Duration, id: &str) -> Response {
-    let mut response = failure(
+    let mut response = error_body(
         StatusCode::TOO_MANY_REQUESTS,
         "authentication_rate_limited",
         "Local authentication is rate limited",
@@ -408,93 +222,49 @@ fn limited(duration: Duration, id: &str) -> Response {
     }
     response
 }
-fn auth_error(error: LocalAuthError, id: &str, continuing: bool) -> Response {
+fn error(error: StepError, id: &str, continuing: bool, original: Instant, cap: usize) -> Response {
     match error {
-        LocalAuthError::Control(error) => {
-            super::admin_session::failure(AdminBrokerSessionError::Control(error), id)
-        }
-        LocalAuthError::MfaRateLimited(duration) => limited(duration, id),
-        LocalAuthError::MfaBusy => limited(Duration::from_secs(1), id),
-        LocalAuthError::MfaCapacity | LocalAuthError::MfaUnavailable => failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "authentication_unavailable",
-            "Local authentication is unavailable",
-            id,
-        ),
-        LocalAuthError::Unauthenticated
-        | LocalAuthError::InvalidChallenge
-        | LocalAuthError::InvalidMfaCode => denied(id, continuing),
-        LocalAuthError::PasswordUnchanged
-        | LocalAuthError::Password(LocalPasswordError::InvalidPassword) => failure(
+        StepError::Login(LoginError::Denied) => denied(id, continuing),
+        StepError::Login(LoginError::RateLimited(duration)) => limited(duration, id),
+        StepError::Login(LoginError::InvalidPassword) => error_body(
             StatusCode::BAD_REQUEST,
             "local_login_step_failed",
             "The new password is invalid or unchanged",
             id,
         ),
-        _ => failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "local_login_failed",
-            "Could not complete local login",
-            id,
-        ),
-    }
-}
-fn error(error: LoginError, id: &str, continuing: bool, original: Instant, cap: usize) -> Response {
-    match error {
-        LoginError::Control(error) => {
-            super::admin_session::failure(AdminBrokerSessionError::Control(error), id)
-        }
-        LoginError::Auth(error)
-        | LoginError::Admission(LocalPasswordAdmissionError::LocalAuth(error)) => {
-            auth_error(error, id, continuing)
-        }
-        LoginError::Admission(LocalPasswordAdmissionError::Control(error)) => {
-            super::admin_session::failure(AdminBrokerSessionError::Control(error), id)
-        }
-        LoginError::Admission(LocalPasswordAdmissionError::Unauthenticated) => {
-            denied(id, continuing)
-        }
-        LoginError::Admission(LocalPasswordAdmissionError::RateLimited(duration)) => {
-            limited(duration, id)
-        }
-        LoginError::Admission(LocalPasswordAdmissionError::Capacity) => failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "authentication_unavailable",
-            "Local authentication is unavailable",
-            id,
-        ),
-        LoginError::Admission(LocalPasswordAdmissionError::CaptchaRequired(challenge)) => {
+        StepError::Login(LoginError::CaptchaRequired(challenge)) => {
             let value = serde_json::json!({"error":{"code":"captcha_required","message":"Local authentication requires CAPTCHA"},"captcha":challenge,"request_id":id});
             match serialized(&value, cap, original) {
-                Ok(bytes) => super::admin_session::response(StatusCode::FORBIDDEN, bytes, id),
-                Err(LoginError::Control(error)) => {
-                    super::admin_session::failure(AdminBrokerSessionError::Control(error), id)
-                }
-                _ => failure(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "local_login_failed",
-                    "Could not complete local login",
-                    id,
-                ),
+                Ok(bytes) => response(StatusCode::FORBIDDEN, bytes, id),
+                Err(_) => failure(&Error::deadline(), id),
             }
         }
-        LoginError::Admission(LocalPasswordAdmissionError::Password(_)) => failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "local_login_failed",
-            "Local password verification unavailable",
-            id,
-        ),
-        LoginError::Cookie(AdminCookieSessionError::Control(error)) => {
-            super::admin_session::failure(AdminBrokerSessionError::Control(error), id)
+        StepError::Login(LoginError::Failed(error)) => match error.code {
+            "authentication_unavailable" => error_body(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "authentication_unavailable",
+                "Local authentication is unavailable",
+                id,
+            ),
+            "administration_unavailable" => error_body(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "administration_unavailable",
+                "Administration unavailable",
+                id,
+            ),
+            "mfa" | "password_hashing" | "invalid_password" => error_body(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "local_login_failed",
+                "Could not complete local login",
+                id,
+            ),
+            _ => failure(&error, id),
+        },
+        StepError::Cookie(error) if error.kind == ErrorKind::Unauthenticated => {
+            denied(id, continuing)
         }
-        LoginError::Cookie(
-            AdminCookieSessionError::Forbidden | AdminCookieSessionError::CsrfFailed,
-        ) => super::admin_session::failure(AdminBrokerSessionError::Forbidden, id),
-        LoginError::Cookie(AdminCookieSessionError::Entropy) => {
-            super::admin_session::failure(AdminBrokerSessionError::Entropy, id)
-        }
-        LoginError::Cookie(_) => denied(id, continuing),
-        LoginError::Input(status) => failure(
+        StepError::Cookie(error) => failure(&error, id),
+        StepError::Input(status) => error_body(
             status,
             if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
                 "content_type_required"
@@ -506,24 +276,17 @@ fn error(error: LoginError, id: &str, continuing: bool, original: Instant, cap: 
         ),
     }
 }
-fn original(state: &LoginState) -> Result<Instant, ControlError> {
-    Instant::now()
-        .checked_add(state.config.request_timeout)
-        .ok_or(ControlError::Configuration)
+fn original(state: &LoginState) -> Instant {
+    Instant::now() + state.config.request_timeout
 }
 async fn options(State(state): State<Arc<LoginState>>, request: Request) -> Response {
-    let end = match original(&state) {
-        Ok(end) => end,
-        Err(error) => {
-            return super::admin_session::failure(AdminBrokerSessionError::Control(error), "");
-        }
-    };
-    let id = match super::admin_session::request_id(request.headers()) {
+    let end = original(&state);
+    let id = match request_id(request.headers()) {
         Ok(id) => id,
-        Err(error) => return super::admin_session::failure(error, ""),
+        Err(error) => return failure(&error, ""),
     };
     let head = request.method() == Method::HEAD;
-    let result = (|| -> Result<Response, LoginError> {
+    let result = (|| -> Result<Response, StepError> {
         #[derive(Serialize)]
         struct Options<'a> {
             oidc_providers: Vec<UpstreamBrowserOption>,
@@ -531,17 +294,17 @@ async fn options(State(state): State<Arc<LoginState>>, request: Request) -> Resp
             #[serde(skip_serializing_if = "Option::is_none")]
             captcha: Option<&'a LocalCaptchaChallenge>,
         }
-        let challenge = state.backend.next_challenge()?;
+        let challenge = state.next_challenge()?;
         let bytes = serialized(
             &Options {
-                oidc_providers: state.backend.browser_options(end)?,
-                local: state.backend.enabled(),
+                oidc_providers: state.browser_options(end)?,
+                local: state.local.is_some(),
                 captcha: challenge.as_ref(),
             },
             state.config.response_json_bytes.get(),
             end,
         )?;
-        let response = super::admin_session::response(StatusCode::OK, bytes, &id);
+        let response = response(StatusCode::OK, bytes, &id);
         ensure(end)?;
         Ok(response)
     })();
@@ -561,18 +324,12 @@ async fn options(State(state): State<Arc<LoginState>>, request: Request) -> Resp
     response
 }
 async fn page(State(state): State<Arc<LoginState>>, request: Request) -> Response {
-    let end = match original(&state) {
-        Ok(end) => end,
-        Err(e) => return super::admin_session::failure(e.into(), ""),
-    };
-    let id = match super::admin_session::request_id(request.headers()) {
+    let end = original(&state);
+    let id = match request_id(request.headers()) {
         Ok(id) => id,
-        Err(e) => return super::admin_session::failure(e, ""),
+        Err(e) => return failure(&e, ""),
     };
-    let provider = state
-        .backend
-        .challenge()
-        .map(|challenge| challenge.provider());
+    let provider = state.challenge().map(|challenge| challenge.provider());
     use broker_control::LocalCaptchaProvider;
     let (scripts, frames, connect) = match provider {
         None => ("", "'none'", ""),
@@ -587,7 +344,7 @@ async fn page(State(state): State<Arc<LoginState>>, request: Request) -> Respons
             " https://www.google.com/recaptcha/",
         ),
     };
-    let mut response = super::admin_session::response(StatusCode::OK, Vec::new(), &id);
+    let mut response = response(StatusCode::OK, Vec::new(), &id);
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -597,7 +354,10 @@ async fn page(State(state): State<Arc<LoginState>>, request: Request) -> Respons
         "default-src 'self'; script-src 'unsafe-inline'{scripts}; style-src 'unsafe-inline'; connect-src 'self'{connect}; img-src 'self' data:; frame-src {frames}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     );
     let Ok(csp) = HeaderValue::from_str(&csp) else {
-        return super::admin_session::failure(ControlError::Configuration.into(), &id);
+        return failure(
+            &Error::internal("configuration", "invalid page policy"),
+            &id,
+        );
     };
     headers.insert("content-security-policy", csp);
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
@@ -610,7 +370,7 @@ async fn page(State(state): State<Arc<LoginState>>, request: Request) -> Respons
         *response.body_mut() = Body::from(include_str!("../assets/admin/index.html"));
     }
     if Instant::now() >= end {
-        return super::admin_session::failure(ControlError::Deadline.into(), &id);
+        return failure(&Error::deadline(), &id);
     }
     response
 }
@@ -621,26 +381,23 @@ async fn continuation(State(state): State<Arc<LoginState>>, request: Request) ->
     login(state, request, true).await
 }
 async fn login(state: Arc<LoginState>, request: Request, continuing: bool) -> Response {
-    let end = match original(&state) {
-        Ok(end) => end,
-        Err(error) => {
-            return super::admin_session::failure(AdminBrokerSessionError::Control(error), "");
-        }
-    };
-    let id = match super::admin_session::request_id(request.headers()) {
+    let end = original(&state);
+    let id = match request_id(request.headers()) {
         Ok(id) => id,
-        Err(error) => return super::admin_session::failure(error, ""),
+        Err(error) => return failure(&error, ""),
     };
-    if !state.backend.enabled() {
-        return failure(
+    if state.local.is_none() {
+        return error_body(
             StatusCode::SERVICE_UNAVAILABLE,
             "administration_unavailable",
             "Administration unavailable",
             &id,
         );
     };
-
     let result = async {
+        let local = state.local()?;
+        let control = &state.control;
+        let binding = LocalAuthBinding::AdminLogin;
         let step = if continuing {
             let input: ContinuationInput = input(request, end).await?;
             let new = input
@@ -648,31 +405,41 @@ async fn login(state: Arc<LoginState>, request: Request, continuing: bool) -> Re
                 .as_ref()
                 .filter(|value| !value.0.is_empty());
             let code = input.code.as_ref().filter(|value| !value.0.is_empty());
+            let challenge = &input.challenge_token.0;
             match (new, code) {
                 (Some(password), None) => {
                     if password.0.len() > LOCAL_PASSWORD_MAX_BYTES
                         || password.0.chars().count() < 15
                     {
-                        return Err(LoginError::Input(StatusCode::BAD_REQUEST));
+                        return Err(StepError::Input(StatusCode::BAD_REQUEST));
                     }
-                    state
-                        .backend
-                        .change_password(&input.challenge_token.0, &password.0, end)
-                        .await?
+                    within(
+                        end,
+                        local.change_password(control, challenge, binding, &password.0),
+                    )
+                    .await?
                 }
                 (None, Some(code)) => {
-                    state
-                        .backend
-                        .complete_mfa(&input.challenge_token.0, &code.0, end)
-                        .await?
+                    within(end, local.mfa(control, challenge, binding, &code.0)).await?
                 }
-                _ => return Err(LoginError::Input(StatusCode::BAD_REQUEST)),
+                _ => return Err(StepError::Input(StatusCode::BAD_REQUEST)),
             }
         } else {
             let input: PasswordInput = input(request, end).await?;
-            state.backend.begin(input, end).await?
+            let captcha = input.captcha_token.as_ref().map(|s| s.0.as_str());
+            within(
+                end,
+                local.password(
+                    control,
+                    &input.username,
+                    &input.password.0,
+                    captcha,
+                    binding,
+                ),
+            )
+            .await?
         };
-        finish(&state, step, end, &id).await
+        finish(&state, local, step, end, &id).await
     }
     .await;
     match result {
@@ -680,12 +447,22 @@ async fn login(state: Arc<LoginState>, request: Request, continuing: bool) -> Re
         Err(value) => error(value, &id, continuing, end, state.config.body_bytes.get()),
     }
 }
+/// Runs a login step until `end`.
+async fn within<T>(
+    end: Instant,
+    work: impl Future<Output = Result<T, LoginError>>,
+) -> Result<T, LoginError> {
+    tokio::time::timeout_at(end.into(), work)
+        .await
+        .unwrap_or_else(|_| Err(LoginError::Failed(Error::deadline())))
+}
 async fn finish(
     state: &LoginState,
+    local: &LocalLogin,
     step: LocalAuthStep,
     end: Instant,
     id: &str,
-) -> Result<Response, LoginError> {
+) -> Result<Response, StepError> {
     match step {
         LocalAuthStep::Pending(pending) => {
             #[derive(Serialize)]
@@ -717,15 +494,19 @@ async fn finish(
                 end,
             )?;
             ensure(end)?;
-            Ok(super::admin_session::response(StatusCode::OK, bytes, id))
+            Ok(response(StatusCode::OK, bytes, id))
         }
         LocalAuthStep::Complete(mut login) => {
+            // Recovery codes are shown once, in this response.
             let codes = login.take_recovery_codes();
-            let prepared = PreparedAdminLogin::try_from(login)
-                .map_err(|_| LocalAuthError::InvalidChallenge)?;
-            let config = state.config.cookie.ok_or(ControlError::Configuration)?;
-            let cookie = state.backend.issue(prepared, config, end).await?;
-            cookie.check()?;
+            let config = state.config.cookie.ok_or_else(|| {
+                Error::unavailable("administration_unavailable", "Administration unavailable")
+            })?;
+            let cookie = state
+                .control
+                .issue_local_admin_cookie(&login, local.mfa_required(), config.ttl)
+                .await
+                .map_err(StepError::Cookie)?;
             let (status, bytes) = if let Some(codes) = &codes {
                 #[derive(Serialize)]
                 struct Completed<'a> {
@@ -746,11 +527,9 @@ async fn finish(
             } else {
                 (StatusCode::NO_CONTENT, Vec::new())
             };
-            let header = admin_cookie_header(&cookie, config.secure)?;
-            let mut response = super::admin_session::response(status, bytes, id);
-            cookie.check()?;
+            let header = admin_cookie_header(&cookie, config.secure).map_err(StepError::Cookie)?;
+            let mut response = response(status, bytes, id);
             response.headers_mut().insert(header::SET_COOKIE, header);
-            cookie.check()?;
             Ok(response)
         }
     }
@@ -795,7 +574,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             input::<PasswordInput>(request, Instant::now() + Duration::from_secs(1)).await,
-            Err(LoginError::Input(StatusCode::UNSUPPORTED_MEDIA_TYPE))
+            Err(StepError::Input(StatusCode::UNSUPPORTED_MEDIA_TYPE))
         ));
         let request = Request::builder()
             .header(header::CONTENT_TYPE, "application/json")
@@ -803,7 +582,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             input::<PasswordInput>(request, Instant::now()).await,
-            Err(LoginError::Control(ControlError::Deadline))
+            Err(StepError::Login(LoginError::Failed(e))) if e.code == "deadline"
         ));
         let request = Request::builder()
             .header(header::CONTENT_TYPE, "application/json")
@@ -811,7 +590,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             input::<PasswordInput>(request, Instant::now() + Duration::from_secs(1)).await,
-            Err(LoginError::Input(StatusCode::BAD_REQUEST))
+            Err(StepError::Input(StatusCode::BAD_REQUEST))
         ));
     }
     #[tokio::test]
@@ -830,7 +609,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             input::<LateRejectedData>(request, Instant::now() + Duration::from_millis(10)).await,
-            Err(LoginError::Control(ControlError::Deadline))
+            Err(StepError::Login(LoginError::Failed(e))) if e.code == "deadline"
         ));
     }
     #[test]
@@ -848,7 +627,7 @@ mod tests {
                 4,
                 Instant::now() + Duration::from_millis(10)
             ),
-            Err(LoginError::Control(ControlError::Deadline))
+            Err(StepError::Login(LoginError::Failed(e))) if e.code == "deadline"
         ));
     }
     #[test]
@@ -856,11 +635,11 @@ mod tests {
         let value = serde_json::json!({"test":"bounded data"});
         assert!(matches!(
             serialized(&value, 4, Instant::now() + Duration::from_secs(1)),
-            Err(LoginError::Control(ControlError::Configuration))
+            Err(StepError::Login(LoginError::Failed(e))) if e.code == "configuration"
         ));
         assert!(matches!(
             serialized(&value, 1024, Instant::now()),
-            Err(LoginError::Control(ControlError::Deadline))
+            Err(StepError::Login(LoginError::Failed(e))) if e.code == "deadline"
         ));
     }
 }

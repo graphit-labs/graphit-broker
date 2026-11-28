@@ -244,6 +244,7 @@ async fn register(
     let accept = broker_control::Accept {
         native: native.is_some(),
         local: native.is_none().then(|| "explicit-audience".to_owned()),
+        upstream: false,
         scopes: scopes(),
     };
     let principal = control.authenticate(raw, &accept).await.unwrap();

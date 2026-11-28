@@ -1,17 +1,8 @@
-//! PostgreSQL and MySQL login flows and administrative session metadata; current local identity, SQL role snapshots and atomic role definition replacement.
-//! Both SQL backends provide role definition replacement with fixed built-ins and known commit outcomes.
-//! Owns SQL persistence; callers must authenticate and authorize administrative writes. Fetched identity/role data is not authority.
+//! The Broker's control plane: authentication, authorization, administration and local
+//! sign-in over one database layer for SQLite, PostgreSQL, MySQL and MariaDB.
 
 #[cfg(test)]
 extern crate self as broker_control;
-#[cfg(test)]
-#[path = "../tests/support/admin_cookie.rs"]
-#[allow(
-    dead_code,
-    reason = "genuine shared LOCAL fixture also serves cookie and admission cases"
-)]
-mod admin_cookie_fixture;
-mod admin_cookie_session;
 // Unit tests compile this crate twice over, so they include the shared fixture source
 // instead of linking broker-test-support (whose broker_control would be a distinct crate).
 #[cfg(test)]
@@ -24,67 +15,57 @@ mod command;
     reason = "shared owned PostgreSQL fixture for private CAPTCHA protocol tests"
 )]
 mod support;
-pub use admin_cookie_session::{
-    ADMIN_COOKIE_MAX_LIFETIME, AdminCookieLogout, AdminCookieLogoutDisposition,
-    AdminCookieReadSession, AdminCookieSessionError, AdminCookieSessionLimits,
-    AdminCookieSessionPolicy, AdminLoginPreparationError, IssuedAdminCookie, PreparedAdminLogin,
+
+mod admin;
+mod admin_grants;
+mod admin_rbac;
+mod admin_read;
+mod admin_users;
+pub use admin::{
+    ADMIN_COOKIE_MAX_LIFETIME, AdminAccess, AdminCookie, AdminCredential, AdminSession,
+    csrf_failed, new_admin_request_id,
 };
-pub use service::PostgresAdminCookieSessions;
+pub use admin_grants::{
+    AdminGrantInput, AdminGrantRequest, AdminGrantRoutes, parse_grant_if_match,
+};
+pub use admin_read::{AdminDocument, AdminReadKind, AdminReadRequest, grants_document};
+pub use admin_users::{
+    AdminServiceCredentialInput, AdminUserInput, IssuedCredential, ServiceCredential,
+};
+/// The errors of local user administration, for request bodies that fail to parse.
+pub mod admin_errors {
+    pub use crate::admin_users::{
+        credential_create_failed, credential_revoke_failed, credentials_read_failed,
+        invalid_credential, mfa_reset_failed, user_create_failed, user_delete_failed,
+        user_update_failed,
+    };
+}
+
 mod model_admission;
-pub use model_admission::{ModelAdmission, ModelAdmissionError, ModelAdmissionLimits, ModelKind};
+pub use model_admission::{ModelAdmission, ModelKind};
 mod embedding_cache;
 pub use embedding_cache::{
     EmbeddingCacheEntry, EmbeddingCacheError, EmbeddingCacheKey, EmbeddingCacheLimits,
     EmbeddingCacheProvenance, EmbeddingCacheWrite,
 };
 pub use service::PostgresEmbeddingCache;
-pub use service::PostgresModelAdmissions;
-mod admin_broker_session;
-mod admin_grants;
-mod admin_rbac;
-mod admin_read;
-mod admin_users;
-pub use admin_grants::{
-    AdminGrantError, AdminGrantInput, AdminGrantRequest, AdminGrantResult, AdminGrantRoutes,
-    parse_grant_if_match,
-};
-pub use admin_rbac::{AdminRbacError, AdminRbacRequest, AdminRbacResult};
-pub use admin_read::{
-    AdminReadAuthentication, AdminReadError, AdminReadKind, AdminReadLimits, AdminReadRequest,
-    AdminReadResult,
-};
-pub use admin_users::{
-    AdminServiceCredentialInput, AdminUserInput, AdminUsersError, AdminUsersLimits,
-    AdminUsersRequest, AdminUsersResult,
-};
-pub use service::PostgresAdminRbac;
-pub use service::PostgresAdminReads;
-pub use service::{PostgresAdminGrants, PostgresAdminUsers};
-mod admin_local_bearer_session;
-mod admin_upstream_session;
+
 mod upstream_oidc;
-pub use admin_broker_session::{
-    AdminBrokerSession, AdminBrokerSessionError, AdminBrokerSessionLimits, new_admin_request_id,
-};
-pub use admin_local_bearer_session::AdminLocalBearerSession;
-pub use admin_upstream_session::AdminUpstreamSession;
 pub use jsonwebtoken::Algorithm as UpstreamSignatureAlgorithm;
-pub use service::PostgresAdminBrokerSessions;
-pub use service::PostgresAdminLocalBearerSessions;
-pub use service::PostgresAdminUpstreamSessions;
-pub use service::{
-    PostgresUpstreamLogins, UPSTREAM_LOGIN_STATE_BYTES, upstream_login_purpose_hint,
-};
 pub use upstream_oidc::{
-    IssuedUpstreamAuthorization, UpstreamAccessPolicy, UpstreamBearerVerifier,
+    IssuedUpstreamAuthorization, SessionProfile, UpstreamAccessPolicy, UpstreamBearerVerifier,
     UpstreamBrowserClaimsSource, UpstreamBrowserClient, UpstreamBrowserOption,
-    UpstreamClaimPredicate, UpstreamClaimSelectors, UpstreamLoginCallback, UpstreamLoginError,
-    UpstreamLoginFailure, UpstreamProviderConfig, UpstreamReadLimits, VerifiedUpstreamLogin,
+    UpstreamClaimPredicate, UpstreamClaimSelectors, UpstreamError, UpstreamLoginCallback,
+    UpstreamLoginError, UpstreamLoginFailure, UpstreamProviderConfig, UpstreamReadLimits,
+    VerifiedUpstreamLogin,
 };
+mod login_flow;
+pub use login_flow::{UPSTREAM_LOGIN_STATE_BYTES, upstream_login_purpose_hint};
+
 mod config;
 mod control;
 pub use control::{
-    Accept, Action, Capability, Control, Module, NativeClaims, PresenceOp, Principal,
+    Accept, Action, Capability, Control, Module, NativeClaims, PresenceOp, Principal, UpstreamUser,
 };
 pub mod db;
 mod error;
@@ -94,7 +75,7 @@ mod identity;
 mod instance_registry;
 mod instances;
 mod local_bearer;
-mod local_bearer_verifier;
+mod local_users;
 mod mysql;
 mod oidc_access_grant;
 mod resource_grants;
@@ -104,45 +85,30 @@ mod storage_policy;
 pub use hub_access::HubAccess;
 pub use resource_policy::{HubProjectSelector, Policy};
 pub use storage_admission::{StorageGrant, StorageOperation, StorageScope};
-mod schema;
 mod service;
-mod session;
 pub use config::{
     ConnectionLimits, PoolConfig, PostgresConfig, PostgresCredentials, PostgresEndpoint,
 };
 pub use error::{ControlError, Error, ErrorKind};
 pub use flow::{FlowContinuation, FlowLimits, FlowPurpose, OidcFlow};
-pub use identity::{
-    IdentityInputError, IdentityReadLimits, LocalIdentityKind, LocalIdentityRead,
-    LocalIdentityReference, LocalIdentitySnapshot, LocalIdentityUnavailable, SystemAction,
-    SystemPermission,
-};
+pub use identity::{LocalIdentityKind, SystemAction, SystemPermission};
 pub use instance_registry::{
     InstanceInventory, InstanceOwner, InstanceProjectVersions, RegistrationChange,
     RegistrationResult,
 };
 pub use instances::{InstanceList, InstanceListItem, InstanceListQuery, StoredInstanceInventory};
 pub use local_bearer::{LocalBearerKind, LocalUser};
-pub use local_bearer_verifier::{
-    LocalBearerStateError, LocalBearerVerificationError, LocalBearerVerifier, VerifiedLocalBearer,
-};
 pub use oidc_access_grant::{
     OidcAccessGrantReadError, OidcAccessGrantSnapshot, OidcClientApplicationType,
     OidcCurrentLocalUser, OidcDynamicClientRegistration, StoredOidcPrincipal,
 };
-pub use resource_grants::{ResourceGrantReadError, ResourceGrantRule, ResourceGrantSnapshot};
-pub use service::{PostgresControlStore, PostgresLocalIdentities, PostgresOidcAccessGrants};
-
-pub use session::{
-    AdminSession, AdminSessions, NewAdminSession, SessionClaimRoles, SessionLimits,
-    SessionPrincipal, SessionProfile, SessionRevocation,
-};
+pub use resource_grants::{ResourceGrantRule, ResourceGrantSnapshot};
+pub use service::{PostgresControlStore, PostgresOidcAccessGrants};
 
 pub use mysql::{
-    CleanupReason, MySqlAdminSessions, MySqlControlConfig, MySqlControlError, MySqlControlStore,
-    MySqlLocalIdentities, MysqlAdmissionLimits, MysqlBudgets, MysqlCatalogLimits,
-    MysqlConnectionLimits, MysqlCredentials, MysqlEndpoint, RequiredCapability, SchemaReason,
-    UnprovenReason,
+    CleanupReason, MySqlControlConfig, MySqlControlError, MysqlAdmissionLimits, MysqlBudgets,
+    MysqlCatalogLimits, MysqlConnectionLimits, MysqlCredentials, MysqlEndpoint, RequiredCapability,
+    SchemaReason, UnprovenReason,
 };
 
 mod broker_access;
@@ -175,32 +141,23 @@ pub use service::PostgresOidcRevocation;
 pub use service::PostgresOidcTokenExchange;
 
 mod local_administrator;
+mod local_auth;
 mod local_captcha;
+mod local_login;
 mod local_password;
-pub use local_administrator::{
-    LocalAdministratorBootstrapError, validate_initial_administrator_password,
+mod local_password_admission;
+pub use local_administrator::validate_initial_administrator_password;
+pub use local_auth::{
+    CompletedLocalLogin, LocalAuthPolicy, LocalAuthStage, LocalAuthStep, LocalMfaAttemptLimiter,
+    LocalMfaAttemptPolicy, LoginError, OidcLoginPreparationError, PendingLocalAuth,
+    PreparedOidcLogin,
 };
 pub use local_captcha::{
     LocalCaptcha, LocalCaptchaChallenge, LocalCaptchaConfiguration, LocalCaptchaProvider,
 };
-mod local_password_admission;
-pub use local_password::{
-    LocalPasswordEngine, LocalPasswordVerificationError, VerifiedLocalPassword,
-};
-pub use local_password_admission::{
-    AdmittedLocalPasswordChange, LocalPasswordAdmission, LocalPasswordAdmissionError,
-    LocalPasswordAdmissionPolicy, LocalPasswordChange, PasswordWorkLease,
-};
-pub use service::PostgresAdmittedLocalPasswords;
-pub use service::PostgresLocalPasswordVerifier;
-
-mod local_auth;
-pub use local_auth::{
-    CompletedLocalLogin, LocalAuthError, LocalAuthPolicy, LocalAuthStage, LocalAuthStep,
-    LocalMfaAttemptLimiter, LocalMfaAttemptPolicy, OidcLoginPreparationError, PendingLocalAuth,
-    PreparedOidcLogin,
-};
-pub use service::PostgresLocalAuthService;
+pub use local_login::LocalLogin;
+pub use local_password::LocalPasswordEngine;
+pub use local_password_admission::{LocalPasswordAdmission, LocalPasswordAdmissionPolicy};
 
 mod oidc_registration;
 pub use oidc_registration::{
@@ -230,13 +187,8 @@ pub use service::PostgresDeviceAuthorizations;
 
 mod sqlite;
 pub use sqlite::{
-    SqliteAdminBrokerSessions, SqliteAdminCookieSessions, SqliteAdminGrants,
-    SqliteAdminLocalBearerSessions, SqliteAdminRbac, SqliteAdminReads, SqliteAdminSessions,
-    SqliteAdminUpstreamSessions, SqliteAdminUsers, SqliteAdmittedLocalPasswords,
     SqliteControlConfig, SqliteControlError, SqliteControlStore, SqliteDeviceAuthorizations,
-    SqliteEmbeddingCache, SqliteLocalAdminCookieSessions, SqliteLocalAdminReads,
-    SqliteLocalAuthService, SqliteLocalIdentities, SqliteLocalPasswordVerifier,
-    SqliteModelAdmissions, SqliteOidcAuthorizationService, SqliteOidcEndSession,
+    SqliteEmbeddingCache, SqliteOidcAuthorizationService, SqliteOidcEndSession,
     SqliteOidcIntrospection, SqliteOidcRefresh, SqliteOidcRegistrationService,
-    SqliteOidcRevocation, SqliteOidcTokenExchange, SqliteOidcUserInfo, SqliteUpstreamLogins,
+    SqliteOidcRevocation, SqliteOidcTokenExchange, SqliteOidcUserInfo,
 };

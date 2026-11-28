@@ -391,16 +391,6 @@ impl Drop for LiteTx {
     }
 }
 
-pub(super) fn select(conn: &Connection, sql: &str) -> Result<Vec<Row>, Error> {
-    let mut statement = conn.prepare(sql).map_err(error_of)?;
-    let width = statement.column_count();
-    statement
-        .query_map([], |row| (0..width).map(|i| value(row, i)).collect())
-        .map_err(error_of)?
-        .map(|row| row.map(Row).map_err(error_of))
-        .collect()
-}
-
 fn value(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Value> {
     Ok(match row.get_ref(index)? {
         ValueRef::Null => Value::Null,

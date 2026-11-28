@@ -130,11 +130,15 @@ pub async fn proof(
     v: &UpstreamBearerVerifier,
     continuation: FlowContinuation,
 ) -> VerifiedUpstreamLogin {
-    let login = f.store.upstream_logins(v);
-    let issued = login.begin(continuation, deadline()).await.unwrap();
+    let login = f.store.control(None);
+    let issued = login
+        .begin_upstream_login(v, continuation, deadline())
+        .await
+        .unwrap();
     let code = issuer.authorize(&issued).await;
     login
-        .complete(
+        .complete_upstream_login(
+            v,
             issued.state(),
             issued.browser_binding(),
             UpstreamLoginCallback::Code(&code),

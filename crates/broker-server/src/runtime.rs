@@ -1,12 +1,12 @@
-use crate::config::{OwnedLocalLogin, PreparedDatabase, PreparedPresenceAuthentication};
+use crate::config::{PreparedDatabase, PreparedPresenceAuthentication};
 use crate::{PreparedConfig, ServerError};
 use axum::{Json, Router, http::StatusCode, routing::get};
-use broker_control::{LocalPasswordEngine, PostgresControlStore, SqliteControlStore};
+use broker_control::{LocalLogin, LocalPasswordEngine, PostgresControlStore, SqliteControlStore};
 use broker_presence::{
-    AdminLocalLoginHttpConfig, AdminUpstreamLoginHttpConfig, OidcBrowserHttpConfig,
-    OidcRevocationHttpConfig, OidcUpstreamLoginHttpConfig, OidcUserInfoHttpConfig,
-    RealtimeServerRuntime, StorageCredentialsHttpConfig, UpstreamLoginHttpConfig,
-    admin_local_login_router, admin_read_router, admin_session_router_with_cookie,
+    AdminHttpConfig, AdminLocalLoginHttpConfig, AdminUpstreamLoginHttpConfig,
+    OidcBrowserHttpConfig, OidcRevocationHttpConfig, OidcUpstreamLoginHttpConfig,
+    OidcUserInfoHttpConfig, RealtimeServerRuntime, StorageCredentialsHttpConfig,
+    UpstreamLoginHttpConfig, admin_local_login_router, admin_router,
     broker_project_authorization_router, inventory_router, oidc_browser_router,
     oidc_registration_router, oidc_revocation_router, oidc_token_router, oidc_userinfo_router,
     realtime_router, storage_credentials_router, upstream_login_router,
@@ -35,11 +35,11 @@ enum OwnedDatabase {
 impl OwnedDatabase {
     fn control(
         &self,
-        native: Arc<broker_control::BrokerAccessVerifier>,
+        native: Option<Arc<broker_control::BrokerAccessVerifier>>,
     ) -> broker_control::Control {
         match self {
-            Self::Postgres(store) => store.control(Some(native)),
-            Self::Sqlite(store) => store.control(Some(native)),
+            Self::Postgres(store) => store.control(native),
+            Self::Sqlite(store) => store.control(native),
         }
     }
     async fn shutdown(&self, end: Instant) -> Result<(), ServerError> {
@@ -51,7 +51,7 @@ impl OwnedDatabase {
 }
 
 async fn close_local(
-    local: Option<&OwnedLocalLogin>,
+    local: Option<&Arc<LocalLogin>>,
     passwords: Option<&Arc<LocalPasswordEngine>>,
 ) {
     if let Some(local) = local {
@@ -63,7 +63,7 @@ async fn close_local(
 async fn close_partial(
     store: &OwnedDatabase,
     timeout: Duration,
-    local: Option<&OwnedLocalLogin>,
+    local: Option<&Arc<LocalLogin>>,
     passwords: Option<&Arc<LocalPasswordEngine>>,
 ) {
     let end = Instant::now().checked_add(timeout);
@@ -96,7 +96,7 @@ async fn close_partial_presence(
     store: &OwnedDatabase,
     runtime: Option<RealtimeServerRuntime>,
     timeout: Duration,
-    local: Option<&OwnedLocalLogin>,
+    local: Option<&Arc<LocalLogin>>,
     passwords: Option<&Arc<LocalPasswordEngine>>,
 ) {
     let end = Instant::now().checked_add(timeout);
@@ -136,23 +136,17 @@ pub async fn bootstrap_local_administrator(
         .ok_or(ServerError::AdministratorConfiguration)?
         .start(startup)
         .await
-        .map_err(|error| match error {
-            broker_control::LocalPasswordVerificationError::Control(
-                broker_control::ControlError::Deadline,
-            ) => ServerError::Startup,
+        .map_err(|error| match error.code {
+            "deadline" => ServerError::Startup,
             _ => ServerError::Configuration,
         })?;
     let hash = match passwords.hash(password, startup).await {
         Ok(hash) => hash,
         Err(error) => {
             passwords.close().await;
-            return Err(match error {
-                broker_control::LocalPasswordVerificationError::Control(
-                    broker_control::ControlError::Deadline,
-                ) => ServerError::Startup,
-                broker_control::LocalPasswordVerificationError::Password(
-                    broker_security::LocalPasswordError::InvalidPassword,
-                ) => ServerError::AdministratorInput,
+            return Err(match error.code {
+                "deadline" => ServerError::Startup,
+                "invalid_password" => ServerError::AdministratorInput,
                 _ => ServerError::Administrator,
             });
         }
@@ -190,22 +184,16 @@ pub async fn bootstrap_local_administrator(
             return Err(error);
         }
     };
-    let result = match &store {
-        OwnedDatabase::Postgres(store) => store.bootstrap_local_administrator(&hash, startup).await,
-        OwnedDatabase::Sqlite(store) => store.bootstrap_local_administrator(&hash, startup).await,
-    }
-    .map_err(|error| match error {
-        broker_control::LocalAdministratorBootstrapError::AlreadyInitialized => {
-            ServerError::AdministratorExists
-        }
-        broker_control::LocalAdministratorBootstrapError::Control(
-            broker_control::ControlError::Deadline,
-        ) => ServerError::Startup,
-        broker_control::LocalAdministratorBootstrapError::Control(
-            broker_control::ControlError::OutcomeUncertain,
-        ) => ServerError::AdministratorOutcomeUncertain,
-        _ => ServerError::Administrator,
-    });
+    let result = store
+        .control(None)
+        .bootstrap_local_administrator(&hash)
+        .await
+        .map_err(|error| match error.code {
+            "already_initialized" => ServerError::AdministratorExists,
+            "deadline" => ServerError::Startup,
+            "outcome_uncertain" => ServerError::AdministratorOutcomeUncertain,
+            _ => ServerError::Administrator,
+        });
     // Use one shutdown Original for the physical engine and SQL drain.
     let shutdown = Instant::now().checked_add(shutdown_timeout);
     passwords.close().await;
@@ -337,7 +325,7 @@ async fn serve_inner(
     let local_login = match local_login {
         Some(prepared) => {
             let engine = local_password.as_ref().ok_or(ServerError::Configuration)?;
-            match prepared.start(engine.clone(), &database) {
+            match prepared.start(engine.clone()) {
                 Ok(local) => Some(local),
                 Err(error) => {
                     engine.close().await;
@@ -402,7 +390,11 @@ async fn serve_inner(
         }
         None => None,
     };
-    let control = Arc::new(store.control(verifier.clone()));
+    let control = Arc::new(
+        store
+            .control(Some(verifier.clone()))
+            .with_upstream(upstream.clone()),
+    );
     let prepared = (|| {
         let catalog_router = match &credentials {
             Some(service) => broker_presence::hub_catalog_router(
@@ -434,53 +426,38 @@ async fn serve_inner(
             },
         )
         .map_err(|_| ServerError::Configuration)?;
+        let upstream_config = UpstreamLoginHttpConfig {
+            input_bytes: server.body_bytes(),
+            cookie_secure: upstream_cookie_secure,
+            administration: administration
+                .as_ref()
+                .map(|config| AdminUpstreamLoginHttpConfig {
+                    response_json_bytes: config.response_json_bytes,
+                    request_timeout: config.request_timeout,
+                    cookie: config.cookie,
+                }),
+            oidc: oidc.as_ref().map(|config| OidcUpstreamLoginHttpConfig {
+                authorization: config.authorization.clone(),
+                request_timeout: config.request_timeout,
+            }),
+        };
         let upstream_login = match &store {
-            OwnedDatabase::Postgres(store) => upstream_login_router(
-                store.clone(),
-                upstream.clone(),
-                UpstreamLoginHttpConfig {
-                    input_bytes: server.body_bytes(),
-                    cookie_secure: upstream_cookie_secure,
-                    administration: administration.as_ref().map(|config| {
-                        AdminUpstreamLoginHttpConfig {
-                            response_json_bytes: config.read_limits.response_json_bytes,
-                            request_timeout: config.http.request_timeout,
-                            cookie: config.cookie,
-                        }
-                    }),
-                    oidc: oidc.as_ref().map(|config| OidcUpstreamLoginHttpConfig {
-                        authorization: config.authorization.clone(),
-                        request_timeout: config.request_timeout,
-                    }),
-                },
-            )
-            .map_err(|_| ServerError::Configuration),
+            OwnedDatabase::Postgres(store) => {
+                upstream_login_router(control.clone(), store.clone(), upstream_config)
+            }
             OwnedDatabase::Sqlite(store) => broker_presence::sqlite_upstream_login_router(
+                control.clone(),
                 store.clone(),
-                upstream.clone(),
-                UpstreamLoginHttpConfig {
-                    input_bytes: server.body_bytes(),
-                    cookie_secure: upstream_cookie_secure,
-                    administration: administration.as_ref().map(|config| {
-                        AdminUpstreamLoginHttpConfig {
-                            response_json_bytes: config.read_limits.response_json_bytes,
-                            request_timeout: config.http.request_timeout,
-                            cookie: config.cookie,
-                        }
-                    }),
-                    oidc: oidc.as_ref().map(|config| OidcUpstreamLoginHttpConfig {
-                        authorization: config.authorization.clone(),
-                        request_timeout: config.request_timeout,
-                    }),
-                },
-            )
-            .map_err(|_| ServerError::Configuration),
-        }?;
+                upstream_config,
+            ),
+        }
+        .map_err(|_| ServerError::Configuration)?;
         let token_router = match oidc {
             Some(config) => {
                 let device_available = local_login.is_some();
                 let device = match &store {
                     OwnedDatabase::Postgres(store) => broker_presence::oidc_device_router(
+                        control.clone(),
                         store.clone(),
                         broker_presence::OidcDeviceHttpConfig {
                             authorization: config.authorization.clone(),
@@ -494,15 +471,12 @@ async fn serve_inner(
                             body_bytes: config.body_bytes,
                             request_timeout: config.request_timeout,
                         },
-                        match local_login.as_ref() {
-                            Some(OwnedLocalLogin::Postgres(owner)) => Some(owner.clone()),
-                            None => None,
-                            Some(_) => return Err(ServerError::Configuration),
-                        },
+                        local_login.clone(),
                     )
                     .map_err(|_| ServerError::Configuration),
                     OwnedDatabase::Sqlite(store) => {
                         broker_presence::sqlite_local_oidc_device_router(
+                            control.clone(),
                             store.clone(),
                             broker_presence::OidcDeviceHttpConfig {
                                 authorization: config.authorization.clone(),
@@ -516,17 +490,14 @@ async fn serve_inner(
                                 body_bytes: config.body_bytes,
                                 request_timeout: config.request_timeout,
                             },
-                            match local_login.as_ref() {
-                                Some(OwnedLocalLogin::Sqlite(owner)) => Some(owner.clone()),
-                                None => None,
-                                Some(_) => return Err(ServerError::Configuration),
-                            },
+                            local_login.clone(),
                         )
                         .map_err(|_| ServerError::Configuration)
                     }
                 }?;
                 let browser = match &store {
                     OwnedDatabase::Postgres(store) => oidc_browser_router(
+                        control.clone(),
                         store.clone(),
                         OidcBrowserHttpConfig {
                             authorization: config.authorization.clone(),
@@ -534,16 +505,13 @@ async fn serve_inner(
                             request_timeout: config.request_timeout,
                             cookie_secure: upstream_cookie_secure,
                         },
-                        match local_login.as_ref() {
-                            Some(OwnedLocalLogin::Postgres(owner)) => Some(owner.clone()),
-                            None => None,
-                            Some(_) => return Err(ServerError::Configuration),
-                        },
+                        local_login.clone(),
                         upstream.clone(),
                     )
                     .map_err(|_| ServerError::Configuration),
                     OwnedDatabase::Sqlite(store) => match upstream.as_ref() {
                         Some(upstream) => broker_presence::sqlite_oidc_browser_router(
+                            control.clone(),
                             store.clone(),
                             OidcBrowserHttpConfig {
                                 authorization: config.authorization.clone(),
@@ -551,15 +519,12 @@ async fn serve_inner(
                                 request_timeout: config.request_timeout,
                                 cookie_secure: upstream_cookie_secure,
                             },
-                            match local_login.as_ref() {
-                                Some(OwnedLocalLogin::Sqlite(owner)) => Some(owner.clone()),
-                                None => None,
-                                Some(_) => return Err(ServerError::Configuration),
-                            },
+                            local_login.clone(),
                             upstream.clone(),
                         )
                         .map_err(|_| ServerError::Configuration),
                         None => broker_presence::sqlite_local_oidc_browser_router(
+                            control.clone(),
                             store.clone(),
                             OidcBrowserHttpConfig {
                                 authorization: config.authorization.clone(),
@@ -567,11 +532,7 @@ async fn serve_inner(
                                 request_timeout: config.request_timeout,
                                 cookie_secure: upstream_cookie_secure,
                             },
-                            match local_login.as_ref() {
-                                Some(OwnedLocalLogin::Sqlite(owner)) => Some(owner.clone()),
-                                None => None,
-                                Some(_) => return Err(ServerError::Configuration),
-                            },
+                            local_login.clone(),
                         )
                         .map_err(|_| ServerError::Configuration),
                     },
@@ -754,17 +715,15 @@ async fn serve_inner(
         let embeddings_router = match embeddings {
             Some(prepared) => match &store {
                 OwnedDatabase::Postgres(store) => broker_presence::postgres_embeddings_router(
+                    control.clone(),
                     store.clone(),
-                    verifier.clone(),
-                    upstream.clone(),
                     prepared.http,
                     prepared.backend,
                 )
                 .map_err(|_| ServerError::Configuration),
                 OwnedDatabase::Sqlite(store) => broker_presence::sqlite_embeddings_router(
+                    control.clone(),
                     store.clone(),
-                    verifier.clone(),
-                    upstream.clone(),
                     prepared.http,
                     prepared.backend,
                 )
@@ -773,248 +732,59 @@ async fn serve_inner(
             None => broker_presence::disabled_embeddings_router(),
         };
         let rerank_router = match rerank {
-            Some(prepared) => match &store {
-                OwnedDatabase::Postgres(store) => broker_presence::postgres_rerank_router(
-                    store.clone(),
-                    verifier.clone(),
-                    upstream.clone(),
-                    prepared.http,
-                    prepared.backend,
-                ),
-                OwnedDatabase::Sqlite(store) => broker_presence::sqlite_rerank_router(
-                    store.clone(),
-                    verifier.clone(),
-                    upstream.clone(),
-                    prepared.http,
-                    prepared.backend,
-                ),
+            Some(prepared) => {
+                broker_presence::rerank_router(control.clone(), prepared.http, prepared.backend)
+                    .map_err(|_| ServerError::Configuration)?
             }
-            .map_err(|_| ServerError::Configuration)?,
             None => broker_presence::disabled_rerank_router(),
         };
         let administration_router = match administration {
             Some(config) => {
                 let instructions = match config.cookie {
-                    Some(cookie) => broker_presence::instruction_overrides_router(
-                        match &store {
-                            OwnedDatabase::Postgres(store) => {
-                                broker_presence::InstructionStore::Postgres(store.clone())
-                            }
-                            OwnedDatabase::Sqlite(store) => {
-                                broker_presence::InstructionStore::Sqlite(store.clone())
-                            }
-                        },
-                        verifier.clone(),
-                        upstream.clone(),
+                    Some(_) => broker_presence::instruction_overrides_router(
+                        control.clone(),
                         broker_presence::InstructionHttpConfig {
                             file: instruction_overrides_file,
-                            timeout: config.http.request_timeout,
+                            timeout: config.request_timeout,
                             audience: audience.clone(),
-                            identity_json_bytes: config.http.limits.profile_json_bytes,
-                            cookie,
                         },
                     ),
                     None => Router::new(),
                 };
-                let reads = match &store {
-                    OwnedDatabase::Postgres(store) => admin_read_router(
-                        store.clone(),
-                        verifier.clone(),
-                        config.http,
-                        broker_presence::AdminReadHttpConfig {
-                            limits: config.read_limits,
-                            provider_command: config.provider_command,
-                            configuration_yaml: configuration_yaml
-                                .ok_or(ServerError::Configuration)?,
-                        },
-                        config.local_bearer.clone(),
-                        upstream.clone(),
-                        config.cookie,
-                    )
-                    .map_err(|_| ServerError::Configuration),
-                    OwnedDatabase::Sqlite(store) => broker_presence::sqlite_admin_read_router(
-                        store.clone(),
-                        verifier.clone(),
-                        config.http,
-                        broker_presence::AdminReadHttpConfig {
-                            limits: config.read_limits,
-                            provider_command: config.provider_command,
-                            configuration_yaml: configuration_yaml
-                                .ok_or(ServerError::Configuration)?,
-                        },
-                        config.local_bearer.clone(),
-                        upstream.clone(),
-                        config.cookie,
-                    )
-                    .map_err(|_| ServerError::Configuration),
-                }?;
-                let rbac = match &store {
-                    OwnedDatabase::Postgres(store) => broker_presence::admin_rbac_router(
-                        store.clone(),
-                        verifier.clone(),
-                        config.http,
-                        server.body_bytes(),
-                        config.local_bearer.clone(),
-                        upstream.clone(),
-                        config.cookie,
-                    )
-                    .map_err(|_| ServerError::Configuration),
-                    OwnedDatabase::Sqlite(store) => broker_presence::sqlite_admin_rbac_router(
-                        store.clone(),
-                        verifier.clone(),
-                        config.http,
-                        server.body_bytes(),
-                        config.local_bearer.clone(),
-                        upstream.clone(),
-                        config.cookie,
-                    )
-                    .map_err(|_| ServerError::Configuration),
-                }?;
-                let grants = match &store {
-                    OwnedDatabase::Postgres(store) => broker_presence::admin_grants_router(
-                        store.clone(),
-                        verifier.clone(),
-                        broker_presence::AdminGrantsHttpConfig {
-                            session: config.http,
-                            body_bytes: server.body_bytes(),
-                            grants_json_bytes: config.read_limits.grants_json_bytes,
-                            response_json_bytes: config.read_limits.response_json_bytes,
-                            local: config.local_bearer.clone(),
-                            upstream: upstream.clone(),
-                            cookie: config.cookie,
-                            routes: grant_routes,
-                        },
-                    )
-                    .map_err(|_| ServerError::Configuration),
-                    OwnedDatabase::Sqlite(store) => broker_presence::sqlite_admin_grants_router(
-                        store.clone(),
-                        verifier.clone(),
-                        broker_presence::AdminGrantsHttpConfig {
-                            session: config.http,
-                            body_bytes: server.body_bytes(),
-                            grants_json_bytes: config.read_limits.grants_json_bytes,
-                            response_json_bytes: config.read_limits.response_json_bytes,
-                            local: config.local_bearer.clone(),
-                            upstream: upstream.clone(),
-                            cookie: config.cookie,
-                            routes: grant_routes,
-                        },
-                    )
-                    .map_err(|_| ServerError::Configuration),
-                }?;
-                let users = match &store {
-                    OwnedDatabase::Postgres(store) => broker_presence::admin_users_router(
-                        store.clone(),
-                        verifier.clone(),
-                        local_password
-                            .as_ref()
-                            .ok_or(ServerError::Configuration)?
-                            .clone(),
-                        broker_presence::AdminUsersHttpConfig {
-                            session: config.http,
-                            body_bytes: server.body_bytes(),
-                            response_json_bytes: config.read_limits.response_json_bytes,
-                            local: config.local_bearer.clone(),
-                            upstream: upstream.clone(),
-                            cookie: config.cookie,
-                            service_credential_audience: audience,
-                            service_credential_max_ttl,
-                        },
-                    )
-                    .map_err(|_| ServerError::Configuration),
-                    OwnedDatabase::Sqlite(store) => broker_presence::sqlite_admin_users_router(
-                        store.clone(),
-                        verifier.clone(),
-                        local_password
-                            .as_ref()
-                            .ok_or(ServerError::Configuration)?
-                            .clone(),
-                        broker_presence::AdminUsersHttpConfig {
-                            session: config.http,
-                            body_bytes: server.body_bytes(),
-                            response_json_bytes: config.read_limits.response_json_bytes,
-                            local: config.local_bearer.clone(),
-                            upstream: upstream.clone(),
-                            cookie: config.cookie,
-                            service_credential_audience: audience,
-                            service_credential_max_ttl,
-                        },
-                    )
-                    .map_err(|_| ServerError::Configuration),
-                }?;
-                let session = match &store {
-                    OwnedDatabase::Postgres(store) => admin_session_router_with_cookie(
-                        store.clone(),
-                        verifier.clone(),
-                        config.http,
-                        config.local_bearer,
-                        upstream.clone(),
-                        config.cookie,
-                    )
-                    .map_err(|_| ServerError::Configuration),
-                    OwnedDatabase::Sqlite(store) => {
-                        broker_presence::sqlite_admin_session_router_with_cookie(
-                            store.clone(),
-                            verifier.clone(),
-                            config.http,
-                            config.local_bearer,
-                            upstream.clone(),
-                            config.cookie,
-                        )
-                        .map_err(|_| ServerError::Configuration)
-                    }
-                }?;
-                let login = match &store {
-                    OwnedDatabase::Postgres(store) => admin_local_login_router(
-                        store.clone(),
-                        AdminLocalLoginHttpConfig {
-                            body_bytes: server.body_bytes(),
-                            response_json_bytes: config.read_limits.response_json_bytes,
-                            request_timeout: config.http.request_timeout,
-                            cookie: config.cookie,
-                        },
-                        if config.cookie.is_some() {
-                            match local_login.as_ref() {
-                                Some(OwnedLocalLogin::Postgres(owner)) => Some(owner.clone()),
-                                None => None,
-                                Some(_) => return Err(ServerError::Configuration),
-                            }
-                        } else {
-                            None
-                        },
-                        upstream.clone(),
-                    )
-                    .map_err(|_| ServerError::Configuration),
-                    OwnedDatabase::Sqlite(store) => {
-                        broker_presence::sqlite_admin_local_login_router_with_upstream(
-                            store.clone(),
-                            AdminLocalLoginHttpConfig {
-                                body_bytes: server.body_bytes(),
-                                response_json_bytes: config.read_limits.response_json_bytes,
-                                request_timeout: config.http.request_timeout,
-                                cookie: config.cookie,
-                            },
-                            if config.cookie.is_some() {
-                                match local_login.as_ref() {
-                                    Some(OwnedLocalLogin::Sqlite(owner)) => Some(owner.clone()),
-                                    None => None,
-                                    Some(_) => return Err(ServerError::Configuration),
-                                }
-                            } else {
-                                None
-                            },
-                            upstream.clone(),
-                        )
-                        .map_err(|_| ServerError::Configuration)
-                    }
-                }?;
-                session
-                    .merge(login)
-                    .merge(reads)
-                    .merge(rbac)
-                    .merge(grants)
-                    .merge(users)
-                    .merge(instructions)
+                let engine = local_password
+                    .as_ref()
+                    .ok_or(ServerError::Configuration)?
+                    .clone();
+                let api = admin_router(
+                    control.clone(),
+                    engine,
+                    AdminHttpConfig {
+                        request_timeout: config.request_timeout,
+                        body_bytes: server.body_bytes(),
+                        response_json_bytes: config.response_json_bytes,
+                        local_audience: config.local_audience.clone(),
+                        local_scopes: config.local_scopes.clone(),
+                        cookie: config.cookie,
+                        provider_command: config.provider_command.clone(),
+                        configuration_yaml: configuration_yaml.ok_or(ServerError::Configuration)?,
+                        routes: grant_routes,
+                        service_credential_audience: audience,
+                        service_credential_max_ttl,
+                    },
+                )
+                .map_err(|_| ServerError::Configuration)?;
+                let login = admin_local_login_router(
+                    control.clone(),
+                    AdminLocalLoginHttpConfig {
+                        body_bytes: server.body_bytes(),
+                        response_json_bytes: config.response_json_bytes,
+                        request_timeout: config.request_timeout,
+                        cookie: config.cookie,
+                    },
+                    config.cookie.and(local_login.clone()),
+                )
+                .map_err(|_| ServerError::Configuration)?;
+                api.merge(login).merge(instructions)
             }
             None => Router::new(),
         };

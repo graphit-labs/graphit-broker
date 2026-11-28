@@ -252,6 +252,7 @@ fn authorizer(
         accept: Accept {
             native: !local,
             local: local.then(|| "explicit-audience".to_owned()),
+            upstream: false,
             scopes: scopes(),
         },
     }
