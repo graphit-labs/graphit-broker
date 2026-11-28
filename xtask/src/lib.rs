@@ -185,107 +185,6 @@ const TEST: Check = Check {
         "--no-fail-fast",
     ],
 };
-const FILESYSTEM_SESSION: Check = Check {
-    program: "cargo",
-    args: &[
-        "test",
-        "--locked",
-        "-p",
-        "broker-storage",
-        "--test",
-        "filesystem_sessions",
-        "--",
-        "--ignored",
-        "--exact",
-        "filesystem_sessions_postgres_contract",
-        "--test-threads=1",
-    ],
-};
-const FILESYSTEM_OBJECTS: Check = Check {
-    program: "cargo",
-    args: &[
-        "test",
-        "--locked",
-        "--offline",
-        "-p",
-        "broker-storage",
-        "--test",
-        "filesystem_objects",
-        "--",
-        "--ignored",
-        "--exact",
-        "filesystem_objects_postgres_contract",
-        "--test-threads=1",
-    ],
-};
-const FILESYSTEM_LISTING: Check = Check {
-    program: "cargo",
-    args: &[
-        "test",
-        "--locked",
-        "--offline",
-        "-p",
-        "broker-storage",
-        "--test",
-        "filesystem_listing",
-        "--",
-        "--ignored",
-        "--exact",
-        "filesystem_listing_postgres_contract",
-        "--test-threads=1",
-    ],
-};
-const FILESYSTEM_MULTIPART: Check = Check {
-    program: "cargo",
-    args: &[
-        "test",
-        "--locked",
-        "--offline",
-        "-p",
-        "broker-storage",
-        "--test",
-        "filesystem_multipart",
-        "--",
-        "--ignored",
-        "--exact",
-        "filesystem_multipart_postgres_contract",
-        "--test-threads=1",
-    ],
-};
-const FILESYSTEM_S3_GATEWAY: Check = Check {
-    program: "cargo",
-    args: &[
-        "test",
-        "--locked",
-        "--offline",
-        "-p",
-        "broker-storage",
-        "--test",
-        "filesystem_s3_gateway",
-        "--",
-        "--ignored",
-        "--exact",
-        "filesystem_s3_gateway_postgres_contract",
-        "--test-threads=1",
-    ],
-};
-const MIXED_STORAGE_HTTP_STS: Check = Check {
-    program: "cargo",
-    args: &[
-        "test",
-        "--locked",
-        "--offline",
-        "-p",
-        "broker-presence",
-        "--test",
-        "mixed_storage_credentials_http",
-        "--",
-        "--ignored",
-        "--exact",
-        "mixed_storage_credentials_http_contract",
-        "--test-threads=1",
-    ],
-};
 const BROKER_STORAGE_SERVER_STARTUP: Check = Check {
     program: "cargo",
     args: &[
@@ -1146,8 +1045,6 @@ const SQLITE_LOCAL_AUTH: Check = Check {
         "--test",
         "sqlite_admin_rbac_write_http",
         "--test",
-        "sqlite_hub_access_http",
-        "--test",
         "sqlite_storage_admission",
         "--test",
         "sqlite_storage_credentials_http",
@@ -1281,12 +1178,6 @@ pub fn qualification_checks() -> Vec<Check> {
         USER_MEMORY_HTTP_STS,
         GLOBAL_HUB_HTTP_STS,
         PROJECT_HUB_METADATA_EVENTS_STS,
-        FILESYSTEM_SESSION,
-        FILESYSTEM_OBJECTS,
-        FILESYSTEM_LISTING,
-        FILESYSTEM_MULTIPART,
-        FILESYSTEM_S3_GATEWAY,
-        MIXED_STORAGE_HTTP_STS,
         BROKER_STORAGE_SERVER_STARTUP,
         OIDC_CODE_HTTP,
         OIDC_REFRESH_HTTP,
@@ -1517,12 +1408,6 @@ mod tests {
                 USER_MEMORY_HTTP_STS,
                 GLOBAL_HUB_HTTP_STS,
                 PROJECT_HUB_METADATA_EVENTS_STS,
-                FILESYSTEM_SESSION,
-                FILESYSTEM_OBJECTS,
-                FILESYSTEM_LISTING,
-                FILESYSTEM_MULTIPART,
-                FILESYSTEM_S3_GATEWAY,
-                MIXED_STORAGE_HTTP_STS,
                 BROKER_STORAGE_SERVER_STARTUP,
                 OIDC_CODE_HTTP,
                 OIDC_REFRESH_HTTP,
@@ -1968,60 +1853,54 @@ mod tests {
         assert_eq!(phases[2], USER_MEMORY_HTTP_STS);
         assert_eq!(phases[3], GLOBAL_HUB_HTTP_STS);
         assert_eq!(phases[4], PROJECT_HUB_METADATA_EVENTS_STS);
-        assert_eq!(phases[5], FILESYSTEM_SESSION);
-        assert_eq!(phases[6], FILESYSTEM_OBJECTS);
-        assert_eq!(phases[7], FILESYSTEM_LISTING);
-        assert_eq!(phases[8], FILESYSTEM_MULTIPART);
-        assert_eq!(phases[9], FILESYSTEM_S3_GATEWAY);
-        assert_eq!(phases[10], MIXED_STORAGE_HTTP_STS);
-        assert_eq!(phases[11], BROKER_STORAGE_SERVER_STARTUP);
-        assert_eq!(phases[12], OIDC_CODE_HTTP);
-        assert_eq!(phases[13], OIDC_REFRESH_HTTP);
-        assert_eq!(phases[14], OIDC_FEDERATED_PG);
-        assert_eq!(phases[15], OIDC_FEDERATED_HTTP);
-        assert_eq!(phases[16], LOCAL_FEDERATED_ISOLATION_PG);
-        assert_eq!(phases[17], ADMIN_SESSION_HTTP);
-        assert_eq!(phases[18], ADMIN_LOCAL_BEARER_HTTP);
-        assert_eq!(phases[19], ADMIN_UPSTREAM_BEARER_HTTP);
-        assert_eq!(phases[20], ADMIN_COOKIE_PG);
-        assert_eq!(phases[21], ADMIN_COOKIE_HTTP);
-        assert_eq!(phases[22], LOCAL_PASSWORD_ADMISSION_PG);
-        assert_eq!(phases[23], LOCAL_PASSWORD_ADMISSION_UNCERTAIN);
-        assert_eq!(phases[24], LOCAL_PASSWORD_CAPTCHA_SQL);
-        assert_eq!(phases[25], LOCAL_PASSWORD_CAPACITY_PG);
-        assert_eq!(phases[26], ADMIN_LOCAL_LOGIN_HTTP);
-        assert_eq!(phases[27], ADMIN_LOCAL_LOGIN_FAILURE_HTTP);
-        assert_eq!(phases[28], ADMIN_LOCAL_LOGIN_UNCERTAINTY_HTTP);
-        assert_eq!(phases[29], ADMIN_LOCAL_LOGIN_CONFIG);
-        assert_eq!(phases[30], UPSTREAM_BROWSER_LOGIN_PG);
-        assert_eq!(phases[31], UPSTREAM_BROWSER_UNCERTAINTY_PG);
-        assert_eq!(phases[32], ADMIN_FEDERATED_COOKIE_PG);
-        assert_eq!(phases[33], ADMIN_FEDERATED_COOKIE_UNCERTAINTY_PG);
-        assert_eq!(phases[34], ADMIN_READ_PG);
-        assert_eq!(phases[35], ADMIN_READ_HTTP);
-        assert_eq!(phases[36], PROJECT_ACCESS_HTTP);
-        assert_eq!(phases[37], PRESENCE_SERVER_HTTP);
-        assert_eq!(phases[38], ADMIN_UPSTREAM_LOGIN_HTTP);
-        assert_eq!(phases[39], ADMIN_UPSTREAM_LOGIN_UNCERTAINTY);
-        assert_eq!(phases[40], ADMIN_UPSTREAM_LOGIN_CONFIG);
-        assert_eq!(phases[41], HUB_STORAGE_FIXTURE_BUILD);
-        assert_eq!(phases[42], OIDC_REGISTRATION_HTTP);
-        assert_eq!(phases[43], OIDC_REGISTRATION_UNCERTAINTY);
-        assert_eq!(phases[44], OIDC_BROWSER_CALLBACK_HTTP);
-        assert_eq!(phases[45], LOCAL_LOGIN_RUNTIME_HTTP);
-        assert_eq!(phases[46], OIDC_BROWSER_ADMISSION_PG);
-        assert_eq!(phases[47], OIDC_BROWSER_AUTHORIZATION_HTTP);
-        assert_eq!(phases[48], OIDC_DISCOVERY_HTTP);
-        assert_eq!(phases[49], SERVER_EMBEDDINGS_HTTP_SQL);
-        assert_eq!(phases[50], OIDC_REVOCATION_PG);
-        assert_eq!(phases[51], OIDC_REVOCATION_FEDERATED_PG);
-        assert_eq!(phases[52], OIDC_REVOCATION_HTTP);
-        assert_eq!(phases[53], OIDC_USERINFO_HTTP);
-        assert_eq!(phases[54], OIDC_INTROSPECTION_HTTP);
-        assert_eq!(phases[55], OIDC_END_SESSION_HTTP);
-        assert_eq!(phases[56], DEVICE_PG);
-        assert_eq!(phases[57], SQLITE_LOCAL_AUTH);
-        assert_eq!(phases[58], AUDIT);
+        assert_eq!(phases[5], BROKER_STORAGE_SERVER_STARTUP);
+        assert_eq!(phases[6], OIDC_CODE_HTTP);
+        assert_eq!(phases[7], OIDC_REFRESH_HTTP);
+        assert_eq!(phases[8], OIDC_FEDERATED_PG);
+        assert_eq!(phases[9], OIDC_FEDERATED_HTTP);
+        assert_eq!(phases[10], LOCAL_FEDERATED_ISOLATION_PG);
+        assert_eq!(phases[11], ADMIN_SESSION_HTTP);
+        assert_eq!(phases[12], ADMIN_LOCAL_BEARER_HTTP);
+        assert_eq!(phases[13], ADMIN_UPSTREAM_BEARER_HTTP);
+        assert_eq!(phases[14], ADMIN_COOKIE_PG);
+        assert_eq!(phases[15], ADMIN_COOKIE_HTTP);
+        assert_eq!(phases[16], LOCAL_PASSWORD_ADMISSION_PG);
+        assert_eq!(phases[17], LOCAL_PASSWORD_ADMISSION_UNCERTAIN);
+        assert_eq!(phases[18], LOCAL_PASSWORD_CAPTCHA_SQL);
+        assert_eq!(phases[19], LOCAL_PASSWORD_CAPACITY_PG);
+        assert_eq!(phases[20], ADMIN_LOCAL_LOGIN_HTTP);
+        assert_eq!(phases[21], ADMIN_LOCAL_LOGIN_FAILURE_HTTP);
+        assert_eq!(phases[22], ADMIN_LOCAL_LOGIN_UNCERTAINTY_HTTP);
+        assert_eq!(phases[23], ADMIN_LOCAL_LOGIN_CONFIG);
+        assert_eq!(phases[24], UPSTREAM_BROWSER_LOGIN_PG);
+        assert_eq!(phases[25], UPSTREAM_BROWSER_UNCERTAINTY_PG);
+        assert_eq!(phases[26], ADMIN_FEDERATED_COOKIE_PG);
+        assert_eq!(phases[27], ADMIN_FEDERATED_COOKIE_UNCERTAINTY_PG);
+        assert_eq!(phases[28], ADMIN_READ_PG);
+        assert_eq!(phases[29], ADMIN_READ_HTTP);
+        assert_eq!(phases[30], PROJECT_ACCESS_HTTP);
+        assert_eq!(phases[31], PRESENCE_SERVER_HTTP);
+        assert_eq!(phases[32], ADMIN_UPSTREAM_LOGIN_HTTP);
+        assert_eq!(phases[33], ADMIN_UPSTREAM_LOGIN_UNCERTAINTY);
+        assert_eq!(phases[34], ADMIN_UPSTREAM_LOGIN_CONFIG);
+        assert_eq!(phases[35], HUB_STORAGE_FIXTURE_BUILD);
+        assert_eq!(phases[36], OIDC_REGISTRATION_HTTP);
+        assert_eq!(phases[37], OIDC_REGISTRATION_UNCERTAINTY);
+        assert_eq!(phases[38], OIDC_BROWSER_CALLBACK_HTTP);
+        assert_eq!(phases[39], LOCAL_LOGIN_RUNTIME_HTTP);
+        assert_eq!(phases[40], OIDC_BROWSER_ADMISSION_PG);
+        assert_eq!(phases[41], OIDC_BROWSER_AUTHORIZATION_HTTP);
+        assert_eq!(phases[42], OIDC_DISCOVERY_HTTP);
+        assert_eq!(phases[43], SERVER_EMBEDDINGS_HTTP_SQL);
+        assert_eq!(phases[44], OIDC_REVOCATION_PG);
+        assert_eq!(phases[45], OIDC_REVOCATION_FEDERATED_PG);
+        assert_eq!(phases[46], OIDC_REVOCATION_HTTP);
+        assert_eq!(phases[47], OIDC_USERINFO_HTTP);
+        assert_eq!(phases[48], OIDC_INTROSPECTION_HTTP);
+        assert_eq!(phases[49], OIDC_END_SESSION_HTTP);
+        assert_eq!(phases[50], DEVICE_PG);
+        assert_eq!(phases[51], SQLITE_LOCAL_AUTH);
+        assert_eq!(phases[52], AUDIT);
         for (phase, target) in [
             (
                 ADMIN_LOCAL_LOGIN_HTTP,
@@ -2124,107 +2003,6 @@ mod tests {
                 "--ignored",
                 "--exact",
                 "broker_storage_server_startup_contract",
-                "--test-threads=1"
-            ]
-        );
-        assert_eq!(
-            MIXED_STORAGE_HTTP_STS.args,
-            &[
-                "test",
-                "--locked",
-                "--offline",
-                "-p",
-                "broker-presence",
-                "--test",
-                "mixed_storage_credentials_http",
-                "--",
-                "--ignored",
-                "--exact",
-                "mixed_storage_credentials_http_contract",
-                "--test-threads=1"
-            ]
-        );
-        assert_eq!(
-            FILESYSTEM_S3_GATEWAY.args,
-            &[
-                "test",
-                "--locked",
-                "--offline",
-                "-p",
-                "broker-storage",
-                "--test",
-                "filesystem_s3_gateway",
-                "--",
-                "--ignored",
-                "--exact",
-                "filesystem_s3_gateway_postgres_contract",
-                "--test-threads=1"
-            ]
-        );
-        assert_eq!(
-            FILESYSTEM_MULTIPART.args,
-            &[
-                "test",
-                "--locked",
-                "--offline",
-                "-p",
-                "broker-storage",
-                "--test",
-                "filesystem_multipart",
-                "--",
-                "--ignored",
-                "--exact",
-                "filesystem_multipart_postgres_contract",
-                "--test-threads=1"
-            ]
-        );
-        assert_eq!(
-            FILESYSTEM_LISTING.args,
-            &[
-                "test",
-                "--locked",
-                "--offline",
-                "-p",
-                "broker-storage",
-                "--test",
-                "filesystem_listing",
-                "--",
-                "--ignored",
-                "--exact",
-                "filesystem_listing_postgres_contract",
-                "--test-threads=1"
-            ]
-        );
-        assert_eq!(
-            FILESYSTEM_OBJECTS.args,
-            &[
-                "test",
-                "--locked",
-                "--offline",
-                "-p",
-                "broker-storage",
-                "--test",
-                "filesystem_objects",
-                "--",
-                "--ignored",
-                "--exact",
-                "filesystem_objects_postgres_contract",
-                "--test-threads=1"
-            ]
-        );
-        assert_eq!(
-            FILESYSTEM_SESSION.args,
-            &[
-                "test",
-                "--locked",
-                "-p",
-                "broker-storage",
-                "--test",
-                "filesystem_sessions",
-                "--",
-                "--ignored",
-                "--exact",
-                "filesystem_sessions_postgres_contract",
                 "--test-threads=1"
             ]
         );

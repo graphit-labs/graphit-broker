@@ -252,12 +252,7 @@ async fn broker_native_container_contract() {
             .as_object()
             .unwrap()
             .len(),
-        2
-    );
-    assert!(
-        image_state[0]["Config"]["Volumes"]
-            .get("/var/lib/graphit/hub")
-            .is_some()
+        1
     );
     let environment = image_state[0]["Config"]["Env"].as_array().unwrap();
     assert!(

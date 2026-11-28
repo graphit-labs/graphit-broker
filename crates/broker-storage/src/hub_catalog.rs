@@ -1,8 +1,7 @@
 //! Metadata-only discovery. No caller-selected storage route or issued S3 grant.
-use crate::{FilesystemStore, FilesystemStoreError, StorageCredentialsService, service::Issuer};
+use crate::StorageCredentialsService;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{HubAccessResolution, StorageAdmissionError};
-use cap_fs_ext::DirExt;
 use futures_util::StreamExt;
 use object_store::{
     ObjectStoreExt,
@@ -11,14 +10,7 @@ use object_store::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-    io::{self, Read},
-    num::NonZeroUsize,
-    sync::Arc,
-    time::Instant,
-};
+use std::{collections::BTreeSet, fmt, num::NonZeroUsize, sync::Arc, time::Instant};
 
 #[derive(Debug)]
 pub enum HubCatalogError {
@@ -99,24 +91,15 @@ fn route_error(e: StorageAdmissionError) -> HubCatalogError {
         HubCatalogError::Authorization
     }
 }
-/// Retains configured services/stores; never exposes a generic object-store handle.
+/// Retains configured services; never exposes a generic object-store handle.
 pub struct HubCatalogReader {
     service: Arc<StorageCredentialsService>,
-    stores: BTreeMap<String, Arc<FilesystemStore>>,
     metadata_bytes: NonZeroUsize,
 }
 impl HubCatalogReader {
-    pub fn new(
-        service: Arc<StorageCredentialsService>,
-        stores: Vec<Arc<FilesystemStore>>,
-        metadata_bytes: NonZeroUsize,
-    ) -> Self {
+    pub fn new(service: Arc<StorageCredentialsService>, metadata_bytes: NonZeroUsize) -> Self {
         Self {
             service,
-            stores: stores
-                .into_iter()
-                .map(|s| (s.config.bucket.clone(), s))
-                .collect(),
             metadata_bytes,
         }
     }
@@ -194,8 +177,7 @@ impl HubCatalogReader {
             loop {
                 checked(resolved, end)?;
                 let (ids, more) = if all {
-                    self.candidates(route, &after, q.limit.min(999) + 1, end)
-                        .await?
+                    self.candidates(route, &after, q.limit.min(999) + 1).await?
                 } else {
                     let mut ids = BTreeSet::new();
                     if let Some(id) = q.id.as_ref() {
@@ -226,7 +208,7 @@ impl HubCatalogReader {
                     {
                         continue;
                     }
-                    let Some(project) = self.project(route, id, end).await? else {
+                    let Some(project) = self.project(route, id).await? else {
                         continue;
                     };
                     checked(resolved, end)?;
@@ -273,176 +255,77 @@ impl HubCatalogReader {
         route: &str,
         after: &str,
         limit: usize,
-        end: Instant,
     ) -> Result<(Vec<String>, bool), HubCatalogError> {
-        let issuer = self
-            .service
-            .routes
-            .get(route)
-            .and_then(|i| self.service.issuers.get(*i))
-            .ok_or(HubCatalogError::Storage)?;
-        match issuer {
-            Issuer::Aws(issuer) => {
-                let (store, base) = issuer
-                    .catalog(route)
-                    .await
-                    .map_err(|_| HubCatalogError::Storage)?;
-                let prefix = format!("{base}/v1/projects/");
-                let result = store
-                    .list_paginated(
-                        Some(&prefix),
-                        PaginatedListOptions {
-                            delimiter: Some("/".into()),
-                            offset: (!after.is_empty()).then(|| format!("{prefix}{after}/")),
-                            max_keys: Some(limit.min(1000)),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(|_| HubCatalogError::Storage)?;
-                if !result.result.objects.is_empty() {
-                    return Err(HubCatalogError::InvalidMetadata);
-                }
-                let more = result.page_token.is_some();
-                let mut ids = Vec::new();
-                for common in result.result.common_prefixes {
-                    let id = common
-                        .as_ref()
-                        .strip_prefix(&prefix)
-                        .map(|s| s.trim_end_matches('/'))
-                        .unwrap_or("");
-                    if !project_id(id) || id <= after {
-                        return Err(HubCatalogError::InvalidMetadata);
-                    }
-                    ids.push(id.into());
-                }
-                ids.sort();
-                ids.dedup();
-                if ids.is_empty() && more {
-                    return Err(HubCatalogError::Storage);
-                }
-                Ok((ids, more))
-            }
-            Issuer::Filesystem(issuer) => {
-                let config = issuer
-                    .gateway_routes()
-                    .find(|r| r.name == route)
-                    .ok_or(HubCatalogError::Storage)?;
-                let store = self
-                    .stores
-                    .get(&config.bucket)
-                    .ok_or(HubCatalogError::Storage)?;
-                let prefix = format!("{}/v1/projects", config.base_prefix);
-                let (parent, name) = match FilesystemStore::parent(&store.data, &prefix, false) {
-                    Ok(v) => v,
-                    Err(FilesystemStoreError::NotFound) => return Ok((Vec::new(), false)),
-                    Err(_) => return Err(HubCatalogError::Storage),
-                };
-                let dir = match parent.open_dir_nofollow(&name) {
-                    Ok(d) => d,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        return Ok((Vec::new(), false));
-                    }
-                    Err(_) => return Err(HubCatalogError::Storage),
-                };
-                let mut ids = BTreeSet::new();
-                for entry in dir.entries().map_err(|_| HubCatalogError::Storage)? {
-                    if Instant::now() >= end {
-                        return Err(HubCatalogError::Deadline);
-                    }
-                    let entry = entry.map_err(|_| HubCatalogError::Storage)?;
-                    let name = entry.file_name();
-                    let id = name.to_str().ok_or(HubCatalogError::InvalidMetadata)?;
-                    if !project_id(id)
-                        || !entry
-                            .file_type()
-                            .map_err(|_| HubCatalogError::Storage)?
-                            .is_dir()
-                    {
-                        return Err(HubCatalogError::InvalidMetadata);
-                    }
-                    if id > after {
-                        ids.insert(id.to_owned());
-                        if ids.len() > limit {
-                            ids.pop_last();
-                        }
-                    }
-                }
-                let more = ids.len() == limit;
-                Ok((ids.into_iter().collect(), more))
-            }
+        let issuer = self.service.issuer(route).ok_or(HubCatalogError::Storage)?;
+        let (store, base) = issuer
+            .catalog(route)
+            .await
+            .map_err(|_| HubCatalogError::Storage)?;
+        let prefix = format!("{base}/v1/projects/");
+        let result = store
+            .list_paginated(
+                Some(&prefix),
+                PaginatedListOptions {
+                    delimiter: Some("/".into()),
+                    offset: (!after.is_empty()).then(|| format!("{prefix}{after}/")),
+                    max_keys: Some(limit.min(1000)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|_| HubCatalogError::Storage)?;
+        if !result.result.objects.is_empty() {
+            return Err(HubCatalogError::InvalidMetadata);
         }
+        let more = result.page_token.is_some();
+        let mut ids = Vec::new();
+        for common in result.result.common_prefixes {
+            let id = common
+                .as_ref()
+                .strip_prefix(&prefix)
+                .map(|s| s.trim_end_matches('/'))
+                .unwrap_or("");
+            if !project_id(id) || id <= after {
+                return Err(HubCatalogError::InvalidMetadata);
+            }
+            ids.push(id.into());
+        }
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() && more {
+            return Err(HubCatalogError::Storage);
+        }
+        Ok((ids, more))
     }
     async fn project(
         &self,
         route: &str,
         id: &str,
-        end: Instant,
     ) -> Result<Option<HubCatalogProject>, HubCatalogError> {
-        let issuer = self
-            .service
-            .routes
-            .get(route)
-            .and_then(|i| self.service.issuers.get(*i))
-            .ok_or(HubCatalogError::Storage)?;
-        let bytes = match issuer {
-            Issuer::Aws(issuer) => {
-                let (store, base) = issuer
-                    .catalog(route)
-                    .await
-                    .map_err(|_| HubCatalogError::Storage)?;
-                let got = match store.get(&Path::from(key(base, id))).await {
-                    Ok(v) => v,
-                    Err(object_store::Error::NotFound { .. }) => return Ok(None),
-                    Err(_) => return Err(HubCatalogError::Storage),
-                };
-                if got.meta.size > self.metadata_bytes.get() as u64 {
+        let issuer = self.service.issuer(route).ok_or(HubCatalogError::Storage)?;
+        let bytes = {
+            let (store, base) = issuer
+                .catalog(route)
+                .await
+                .map_err(|_| HubCatalogError::Storage)?;
+            let got = match store.get(&Path::from(key(base, id))).await {
+                Ok(v) => v,
+                Err(object_store::Error::NotFound { .. }) => return Ok(None),
+                Err(_) => return Err(HubCatalogError::Storage),
+            };
+            if got.meta.size > self.metadata_bytes.get() as u64 {
+                return Err(HubCatalogError::InvalidMetadata);
+            }
+            let mut bytes = Vec::new();
+            let mut stream = got.into_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|_| HubCatalogError::Storage)?;
+                if chunk.len() > self.metadata_bytes.get() - bytes.len() {
                     return Err(HubCatalogError::InvalidMetadata);
                 }
-                let mut bytes = Vec::new();
-                let mut stream = got.into_stream();
-                while let Some(chunk) = stream.next().await {
-                    let chunk = chunk.map_err(|_| HubCatalogError::Storage)?;
-                    if chunk.len() > self.metadata_bytes.get() - bytes.len() {
-                        return Err(HubCatalogError::InvalidMetadata);
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                bytes
+                bytes.extend_from_slice(&chunk);
             }
-            Issuer::Filesystem(issuer) => {
-                let config = issuer
-                    .gateway_routes()
-                    .find(|r| r.name == route)
-                    .ok_or(HubCatalogError::Storage)?;
-                let store = self
-                    .stores
-                    .get(&config.bucket)
-                    .ok_or(HubCatalogError::Storage)?;
-                let key = key(&config.base_prefix, id);
-                // Share the writer's existing shard so data/meta publication is
-                // observed only after its critical section, without forging S3 authority.
-                let _guard = store.shards[FilesystemStore::shard(&key)]
-                    .try_lock_until(end)
-                    .ok_or(HubCatalogError::Deadline)?;
-                if Instant::now() >= end {
-                    return Err(HubCatalogError::Deadline);
-                }
-                let file = match store.data_file(&key) {
-                    Ok(f) => f,
-                    Err(FilesystemStoreError::NotFound) => return Ok(None),
-                    Err(_) => return Err(HubCatalogError::Storage),
-                };
-                let mut bytes = Vec::new();
-                file.take(
-                    (self.metadata_bytes.get() as u64)
-                        .checked_add(1)
-                        .ok_or(HubCatalogError::InvalidMetadata)?,
-                )
-                .read_to_end(&mut bytes)
-                .map_err(|_| HubCatalogError::Storage)?;
-                bytes
-            }
+            bytes
         };
         if bytes.len() > self.metadata_bytes.get() {
             return Err(HubCatalogError::InvalidMetadata);

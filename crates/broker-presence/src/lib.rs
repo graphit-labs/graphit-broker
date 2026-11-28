@@ -100,9 +100,7 @@ pub use broker_inventory::{
     BrokerInventoryHttpConfigurationError, BrokerOwnReadHttpConfig, BrokerPublishHttpConfig,
     broker_instance_inventory_router, sqlite_broker_instance_inventory_router,
 };
-mod filesystem_storage;
 mod storage_credentials;
-pub use filesystem_storage::FilesystemStorageHttp;
 pub use storage_credentials::{
     BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig,
     StorageCredentialsHttpConfigError, sqlite_storage_credentials_router,

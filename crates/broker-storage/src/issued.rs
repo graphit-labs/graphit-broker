@@ -8,7 +8,6 @@ use zeroize::Zeroizing;
 #[serde(rename_all = "snake_case")]
 pub enum StorageCopyIfNotExists {
     Multipart,
-    IfNoneMatch,
 }
 
 /// Issued storage credentials are DATA, not reusable Broker admission.

@@ -17,9 +17,7 @@ use broker_presence::{
 use broker_security::{CredentialDigester, DigestLimits, LocalMfaProtector, LocalPasswordHasher};
 use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
-    AwsStorageRouteConfig, FilesystemStorageIssuer, FilesystemStorageRoute,
-    FilesystemStorageRouteConfig, FilesystemStoreConfig, PrivateStaticCredentials,
-    StorageCredentialsService, StorageIssuer,
+    AwsStorageRouteConfig, PrivateStaticCredentials, StorageCredentialsService,
 };
 use regex::Regex;
 use rustls_pki_types::{CertificateDer, pem::PemObject};
@@ -57,11 +55,6 @@ pub enum ServerError {
     Certificate,
     Database,
     SqliteDatabase(broker_control::SqliteControlError),
-    Storage,
-    StorageIo {
-        kind: std::io::ErrorKind,
-        code: Option<i32>,
-    },
     Bind,
     Startup,
     Listener,
@@ -83,14 +76,6 @@ impl fmt::Display for ServerError {
             Self::Certificate => "invalid configured PostgreSQL CA",
             Self::Database => "PostgreSQL startup failed",
             Self::SqliteDatabase(error) => return write!(f, "SQLite startup failed: {error}"),
-            Self::Storage => "storage startup failed",
-            Self::StorageIo { kind, code } => {
-                write!(f, "storage startup failed: {kind:?}")?;
-                if let Some(code) = code {
-                    write!(f, " (OS error {code})")?;
-                }
-                return Ok(());
-            }
             Self::Bind => "listener bind failed",
             Self::Startup => "server startup deadline",
             Self::Listener => "listener failed",
@@ -146,9 +131,6 @@ fn body_bytes() -> NonZeroUsize {
 }
 fn hour() -> Budget {
     Budget(Duration::from_secs(3600))
-}
-fn object_bytes() -> NonZeroU64 {
-    NonZeroU64::new(5 * 1024 * 1024 * 1024).expect("constant")
 }
 fn region() -> String {
     "us-east-1".into()
@@ -1199,27 +1181,15 @@ pub(crate) struct Storage {
     pub identity_json_bytes: NonZeroUsize,
     pub grants_json_bytes: NonZeroUsize,
     pub head_bytes: NonZeroUsize,
-    token_bytes: NonZeroUsize,
-    metadata_bytes: NonZeroUsize,
-}
-#[derive(Deserialize, Default, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum Driver {
-    #[default]
-    S3,
-    Filesystem,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Route {
-    #[serde(default)]
-    driver: Driver,
     bucket: String,
     base_prefix: String,
     #[serde(default = "region")]
     region: String,
     endpoint: Option<String>,
-    directory: Option<PathBuf>,
     role_arn: Option<String>,
     sts_endpoint: Option<String>,
     access_key_id: Option<Secret>,
@@ -1227,7 +1197,6 @@ struct Route {
     #[serde(default = "hour")]
     session_duration: Budget,
     session_name: Option<String>,
-    max_object_bytes: Option<NonZeroU64>,
     allow_loopback_http: Option<bool>,
     conditional_delete: Option<bool>,
 }
@@ -1351,7 +1320,6 @@ pub struct PreparedConfig {
     pub(crate) upstream: Option<Arc<broker_control::UpstreamBearerVerifier>>,
     pub(crate) jwks: serde_json::Value,
     pub(crate) credentials: Option<Arc<StorageCredentialsService>>,
-    pub(crate) stores: Vec<FilesystemStoreConfig>,
     pub(crate) storage: Storage,
     pub(crate) default_route: String,
     pub(crate) grant_routes: Arc<broker_control::AdminGrantRoutes>,
@@ -1569,16 +1537,6 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
             isize::try_from(cap.get()).map_err(|_| ServerError::Configuration)?;
             i64::try_from(cap.get()).map_err(|_| ServerError::Configuration)?;
         }
-        if storage
-            .routes
-            .values()
-            .any(|route| route.driver == Driver::Filesystem)
-        {
-            u64::try_from(storage.metadata_bytes.get())
-                .ok()
-                .and_then(|value| value.checked_add(1))
-                .ok_or(ServerError::Configuration)?;
-        }
     }
     let mut configuration_view = administration
         .as_ref()
@@ -1754,166 +1712,82 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
         )
         .map_err(|_| ServerError::Configuration)?,
     );
-    for route in storage.routes.values() {
-        let incompatible = match route.driver {
-            Driver::S3 => {
-                route.directory.is_some()
-                    || route.max_object_bytes.is_some()
-                    || route.access_key_id.is_some() != route.secret_access_key.is_some()
-            }
-            Driver::Filesystem => {
-                route.role_arn.is_some()
-                    || route.sts_endpoint.is_some()
-                    || route.access_key_id.is_some()
-                    || route.secret_access_key.is_some()
-                    || route.session_name.is_some()
-                    || route.allow_loopback_http.is_some()
-                    || route.conditional_delete.is_some()
-            }
-        };
-        if incompatible {
-            return Err(ServerError::Configuration);
-        }
+    if storage
+        .routes
+        .values()
+        .any(|route| route.access_key_id.is_some() != route.secret_access_key.is_some())
+    {
+        return Err(ServerError::Configuration);
     }
     let mut aws = Vec::new();
-    let mut fs = Vec::new();
-    let mut stores = Vec::new();
     // Disabled capability validates the schema but does not construct credential chains or volumes.
     if storage.enabled {
         for (name, r) in std::mem::take(&mut storage.routes) {
-            match r.driver {
-                Driver::S3 => {
-                    if r.directory.is_some() || r.max_object_bytes.is_some() {
-                        return Err(ServerError::Configuration);
-                    }
-                    let session_name = r.session_name.unwrap_or_else(session_name);
-                    let allow_loopback_http = r.allow_loopback_http.unwrap_or(false);
-                    let conditional_delete = r.conditional_delete.unwrap_or(false);
-                    let role_arn = r.role_arn.ok_or(ServerError::Configuration)?;
-                    if let Some(view) = configuration_view.as_mut() {
-                        view.route(
-                            name.clone(),
-                            admin_config_view::RouteView::S3 {
-                                bucket: r.bucket.clone(),
-                                base_prefix: r.base_prefix.clone(),
-                                region: r.region.clone(),
-                                endpoint: r.endpoint.clone(),
-                                role_arn: role_arn.clone(),
-                                sts_endpoint: r.sts_endpoint.clone(),
-                                session_duration: admin_config_view::Time(r.session_duration.0),
-                                session_name: session_name.clone(),
-                                allow_loopback_http,
-                                conditional_delete,
-                                access_key_id: r
-                                    .access_key_id
-                                    .as_ref()
-                                    .map(admin_config_view::secret_marker),
-                                secret_access_key: r
-                                    .secret_access_key
-                                    .as_ref()
-                                    .map(admin_config_view::secret_marker),
-                            },
-                        )?;
-                    }
-                    let source = match (r.access_key_id, r.secret_access_key) {
-                        (None, None) => AwsCredentialSource::DefaultChain,
-                        (Some(key), Some(secret)) => AwsCredentialSource::StaticPair(
-                            PrivateStaticCredentials::new(key.0, secret.0)
-                                .map_err(|_| ServerError::Configuration)?,
-                        ),
-                        _ => return Err(ServerError::Configuration),
-                    };
-                    aws.push(
-                        AwsStorageRoute::new(AwsStorageRouteConfig {
-                            name,
-                            region: r.region,
-                            bucket: r.bucket,
-                            base_prefix: r.base_prefix,
-                            s3_endpoint: r.endpoint,
-                            conditional_delete,
-                            sts_endpoint: r.sts_endpoint,
-                            role_arn,
-                            session_name,
-                            session_duration: r.session_duration.0,
-                            credential_source: source,
-                            endpoint_transport: if allow_loopback_http {
-                                AwsEndpointTransport::LoopbackHttp
-                            } else {
-                                AwsEndpointTransport::HttpsOnly
-                            },
-                        })
-                        .map_err(|_| ServerError::Configuration)?,
-                    );
-                }
-                Driver::Filesystem => {
-                    if r.role_arn.is_some()
-                        || r.sts_endpoint.is_some()
-                        || r.access_key_id.is_some()
-                        || r.secret_access_key.is_some()
-                        || r.session_name.is_some()
-                        || r.allow_loopback_http.is_some()
-                        || r.conditional_delete.is_some()
-                        || storage.token_bytes > storage.head_bytes
-                    {
-                        return Err(ServerError::Configuration);
-                    }
-                    let directory = resolve(base, r.directory.ok_or(ServerError::Configuration)?)?;
-                    let max_object_bytes = r.max_object_bytes.unwrap_or_else(object_bytes);
-                    let endpoint = r
-                        .endpoint
-                        .unwrap_or_else(|| server.public_url.trim_end_matches('/').into());
-                    if let Some(view) = configuration_view.as_mut() {
-                        view.route(
-                            name.clone(),
-                            admin_config_view::RouteView::Filesystem {
-                                bucket: r.bucket.clone(),
-                                base_prefix: r.base_prefix.clone(),
-                                region: r.region.clone(),
-                                endpoint: endpoint.clone(),
-                                directory: directory.clone(),
-                                session_duration: admin_config_view::Time(r.session_duration.0),
-                                max_object_bytes,
-                            },
-                        )?;
-                    }
-                    stores.push(FilesystemStoreConfig {
-                        directory,
+            let session_name = r.session_name.unwrap_or_else(session_name);
+            let allow_loopback_http = r.allow_loopback_http.unwrap_or(false);
+            let conditional_delete = r.conditional_delete.unwrap_or(false);
+            let role_arn = r.role_arn.ok_or(ServerError::Configuration)?;
+            if let Some(view) = configuration_view.as_mut() {
+                view.route(
+                    name.clone(),
+                    admin_config_view::RouteView::S3 {
                         bucket: r.bucket.clone(),
-                        max_object_bytes,
-                        metadata_bytes: storage.metadata_bytes,
-                    });
-                    fs.push(
-                        FilesystemStorageRoute::new(FilesystemStorageRouteConfig {
-                            name,
-                            bucket: r.bucket,
-                            region: r.region,
-                            base_prefix: r.base_prefix,
-                            endpoint,
-                            session_duration: r.session_duration.0,
-                            token_bytes: storage.token_bytes,
-                        })
-                        .map_err(|_| ServerError::Configuration)?,
-                    );
-                }
+                        base_prefix: r.base_prefix.clone(),
+                        region: r.region.clone(),
+                        endpoint: r.endpoint.clone(),
+                        role_arn: role_arn.clone(),
+                        sts_endpoint: r.sts_endpoint.clone(),
+                        session_duration: admin_config_view::Time(r.session_duration.0),
+                        session_name: session_name.clone(),
+                        allow_loopback_http,
+                        conditional_delete,
+                        access_key_id: r
+                            .access_key_id
+                            .as_ref()
+                            .map(admin_config_view::secret_marker),
+                        secret_access_key: r
+                            .secret_access_key
+                            .as_ref()
+                            .map(admin_config_view::secret_marker),
+                    },
+                )?;
             }
+            let source = match (r.access_key_id, r.secret_access_key) {
+                (None, None) => AwsCredentialSource::DefaultChain,
+                (Some(key), Some(secret)) => AwsCredentialSource::StaticPair(
+                    PrivateStaticCredentials::new(key.0, secret.0)
+                        .map_err(|_| ServerError::Configuration)?,
+                ),
+                _ => return Err(ServerError::Configuration),
+            };
+            aws.push(
+                AwsStorageRoute::new(AwsStorageRouteConfig {
+                    name,
+                    region: r.region,
+                    bucket: r.bucket,
+                    base_prefix: r.base_prefix,
+                    s3_endpoint: r.endpoint,
+                    conditional_delete,
+                    sts_endpoint: r.sts_endpoint,
+                    role_arn,
+                    session_name,
+                    session_duration: r.session_duration.0,
+                    credential_source: source,
+                    endpoint_transport: if allow_loopback_http {
+                        AwsEndpointTransport::LoopbackHttp
+                    } else {
+                        AwsEndpointTransport::HttpsOnly
+                    },
+                })
+                .map_err(|_| ServerError::Configuration)?,
+            );
         }
     }
     let credentials = if storage.enabled {
-        let mut issuers = Vec::new();
-        if !aws.is_empty() {
-            issuers.push(StorageIssuer::Aws(
-                AwsStorageIssuer::new(aws, storage.sts_timeout.0)
-                    .map_err(|_| ServerError::Configuration)?,
-            ));
-        }
-        if !fs.is_empty() {
-            issuers.push(StorageIssuer::Filesystem(
-                FilesystemStorageIssuer::new(fs, Zeroizing::new(auth.pepper.0.as_bytes().to_vec()))
-                    .map_err(|_| ServerError::Configuration)?,
-            ));
-        }
+        let issuer = AwsStorageIssuer::new(aws, storage.sts_timeout.0)
+            .map_err(|_| ServerError::Configuration)?;
         Some(Arc::new(
-            StorageCredentialsService::new(issuers).map_err(|_| ServerError::Configuration)?,
+            StorageCredentialsService::new(vec![issuer]).map_err(|_| ServerError::Configuration)?,
         ))
     } else {
         None
@@ -1963,7 +1837,6 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
         upstream,
         jwks,
         credentials,
-        stores,
         storage,
         default_route,
         grant_routes,
@@ -2070,10 +1943,6 @@ mod tests {
                 assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
                 assert!(document.is_none());
             }
-            assert!(
-                !root.path().join("volumes/native-storage").exists(),
-                "discovery preparation must not open the filesystem volume"
-            );
         }
     }
 

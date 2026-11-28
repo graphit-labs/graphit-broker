@@ -213,10 +213,6 @@ pub fn report_error(error: &ServerError, operation: &Operation) {
             "database",
             "Check database availability, credentials, permissions, and configured TLS.",
         ),
-        ServerError::Storage | ServerError::StorageIo { .. } => (
-            "storage",
-            "Check storage permissions, configuration, and whether another process owns the volume.",
-        ),
         ServerError::Bind => (
             "bind",
             "Check the listener address, permissions, and whether the port is already in use.",

@@ -6,6 +6,9 @@
 mod fixture;
 #[path = "support/storage_routers.rs"]
 mod storage_routers;
+#[path = "../../broker-storage/tests/support_aws/mod.rs"]
+#[allow(dead_code, reason = "shared MinIO fixture serves other suites")]
+mod support_aws;
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -13,13 +16,12 @@ use axum::{
 };
 use broker_control::{StorageModule, StorageScope};
 use broker_presence::{
-    BrokerStorageCredentialsHttpConfig, FilesystemStorageHttp, LocalStorageCredentialsHttpConfig,
+    BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig,
     sqlite_storage_credentials_router,
 };
 use broker_storage::{
-    FilesystemGatewayConfig, FilesystemStorageIssuer, FilesystemStorageRoute,
-    FilesystemStorageRouteConfig, FilesystemStore, FilesystemStoreConfig,
-    StorageCredentialsService, StorageIssuer,
+    AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
+    AwsStorageRouteConfig, PrivateStaticCredentials, StorageCredentialsService,
 };
 use fixture::*;
 use http_body_util::BodyExt;
@@ -33,10 +35,10 @@ use object_store::{
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
-    num::NonZeroU64,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use support_aws::Minio;
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::oneshot,
@@ -294,25 +296,31 @@ fn local_config(enabled: bool) -> LocalStorageCredentialsHttpConfig {
         enabled,
     }
 }
-fn issuer(endpoint: &str) -> StorageCredentialsService {
-    StorageCredentialsService::new(vec![StorageIssuer::Filesystem(
-        FilesystemStorageIssuer::new(
-            vec![
-                FilesystemStorageRoute::new(FilesystemStorageRouteConfig {
-                    name: "configured".into(),
-                    bucket: "private-bucket".into(),
-                    region: "us-east-1".into(),
-                    base_prefix: "tenant".into(),
-                    endpoint: endpoint.into(),
-                    session_duration: Duration::from_secs(900),
-                    token_bytes: n(65536),
-                })
-                .unwrap(),
-            ],
-            Zeroizing::new(vec![31; 32]),
-        )
-        .unwrap(),
-    )])
+fn issuer(endpoint: &str, key: &str, secret: &str, bucket: &str) -> StorageCredentialsService {
+    let route = AwsStorageRoute::new(AwsStorageRouteConfig {
+        name: "configured".into(),
+        region: "us-east-1".into(),
+        bucket: bucket.into(),
+        base_prefix: "tenant".into(),
+        conditional_delete: false,
+        s3_endpoint: Some(endpoint.into()),
+        sts_endpoint: None,
+        role_arn: "arn:aws:iam::123456789012:role/fixture".into(),
+        session_name: "graphit-broker".into(),
+        session_duration: Duration::from_secs(900),
+        endpoint_transport: AwsEndpointTransport::LoopbackHttp,
+        credential_source: AwsCredentialSource::StaticPair(
+            PrivateStaticCredentials::new(
+                Zeroizing::new(key.into()),
+                Zeroizing::new(secret.into()),
+            )
+            .unwrap(),
+        ),
+    })
+    .unwrap();
+    StorageCredentialsService::new(vec![
+        AwsStorageIssuer::new(vec![route], Duration::from_secs(5)).unwrap(),
+    ])
     .unwrap()
 }
 fn objects(keys: &Value) -> AmazonS3 {
@@ -340,40 +348,9 @@ fn objects(keys: &Value) -> AmazonS3 {
         .build()
         .unwrap()
 }
-async fn gateway(
-    service: &StorageCredentialsService,
-    directory: &std::path::Path,
-) -> (FilesystemStorageHttp, Arc<FilesystemStore>) {
-    let disk = Arc::new(
-        FilesystemStore::open(FilesystemStoreConfig {
-            directory: directory.into(),
-            bucket: "private-bucket".into(),
-            max_object_bytes: NonZeroU64::new(1024 * 1024).unwrap(),
-            metadata_bytes: n(8192),
-        })
-        .unwrap(),
-    );
-    let gateways = service
-        .filesystem_gateways(
-            vec![disk.clone()],
-            FilesystemGatewayConfig {
-                request_timeout: Duration::from_secs(2),
-                request_head_bytes: n(70000),
-            },
-        )
-        .unwrap();
-    (
-        FilesystemStorageHttp::new(
-            gateways.into_iter().map(Arc::new).collect(),
-            Duration::from_secs(3),
-        )
-        .unwrap(),
-        disk,
-    )
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "real TCP mixed SQLite admission and mature Filesystem credentials/S3 gateway"]
+#[ignore = "real TCP SQLite admission and actual MinIO STS/S3 required"]
 async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
     let f = Fixture::new().await;
     f.grant("all", &Rule::all());
@@ -382,10 +359,13 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
     let access = Zeroizing::new(format!("Bearer {}", f.access.as_str()));
     let service = Zeroizing::new(format!("Bearer {}", f.service.as_str()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let issuer = Arc::new(issuer(&endpoint));
-    let volume = tempfile::tempdir().unwrap();
-    let (s3, disk) = gateway(&issuer, volume.path()).await;
+    let mut minio = Minio::start().await;
+    let issuer = Arc::new(issuer(
+        &minio.endpoint,
+        &minio.caller_key,
+        &minio.caller_secret,
+        &minio.bucket,
+    ));
     let verifier = Arc::new(f.signer.verifier());
     let router = sqlite_storage_credentials_router(
         f.store.clone(),
@@ -394,8 +374,7 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
         native_config(true),
         local_config(true),
     )
-    .unwrap()
-    .merge(s3.router());
+    .unwrap();
     let server = Server::listener(listener, router).await;
     let all_scopes = scopes();
     let mut retained = None;
@@ -534,11 +513,8 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
 
     drop(previous);
     drop(reader);
-    s3.shutdown(end()).await.unwrap();
     server.close().await;
-    drop(s3);
-    drop(disk);
-    drop(volume);
+    minio.shutdown().unwrap();
     f.close().await;
 }
 fn raw_token(value: &str) -> &str {
@@ -550,7 +526,12 @@ fn raw_token(value: &str) -> &str {
 async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
     let f = Fixture::new().await;
     f.grant("all", &Rule::all());
-    let issuer = Arc::new(issuer("http://127.0.0.1:1"));
+    let issuer = Arc::new(issuer(
+        "http://127.0.0.1:1",
+        "fixture-key",
+        "fixture-secret",
+        "private-bucket",
+    ));
     let verifier = Arc::new(f.signer.verifier());
     let raw = f.signer.sign(&f.signer.claims());
     let bearer = Zeroizing::new(format!("Bearer {}", raw.as_str()));

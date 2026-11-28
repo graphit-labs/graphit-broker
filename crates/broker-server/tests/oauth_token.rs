@@ -1,5 +1,7 @@
 #[path = "support/oidc_http.rs"]
 mod http;
+#[path = "support/sts.rs"]
+mod sts;
 use http::*;
 #[path = "../../broker-control/tests/support/oidc_exchange.rs"]
 #[allow(
@@ -67,6 +69,10 @@ fn refresh_body(raw: &str, dynamic: bool, scope: Option<&str>) -> String {
     }
     form.finish()
 }
+const ROLE: &str = "      role_arn: arn:aws:iam::123456789012:role/native-storage\n";
+fn with_sts(config: String, sts: &sts::Sts) -> String {
+    config.replace(ROLE, &format!("{ROLE}{}", sts.route_yaml()))
+}
 async fn storage(address: SocketAddr, raw: &str) -> reqwest::Response {
     reqwest::Client::new()
         .post(format!("http://{address}/v1/s3/credentials"))
@@ -78,7 +84,7 @@ async fn storage(address: SocketAddr, raw: &str) -> reqwest::Response {
         .unwrap()
 }
 async fn grant(f: &mut OidcFixture, subject: &str) {
-    sqlx_core::query::query("INSERT INTO public.resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at) VALUES('oidc-grant','OIDC fixture','subject',$1,'native-fs',0,0)").bind(subject).execute(&mut f.admin).await.unwrap();
+    sqlx_core::query::query("INSERT INTO public.resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at) VALUES('oidc-grant','OIDC fixture','subject',$1,'primary',0,0)").bind(subject).execute(&mut f.admin).await.unwrap();
     for (table, values) in [
         ("grant_capabilities", vec!["s3"]),
         ("grant_projects", vec![PROJECT]),
@@ -154,7 +160,8 @@ async fn broker_oidc_authorization_code_http_contract() {
     let root = tempfile::tempdir().unwrap();
     let addr = address();
     let issuer = files(root.path(), &f.fixture.ca, &format!("http://{addr}"));
-    let config = yaml(addr, f.fixture.port);
+    let sts = sts::Sts::start().await;
+    let config = with_sts(yaml(addr, f.fixture.port), &sts);
     let path = write(root.path(), &config);
     let child = start(&path, addr).await;
     let client = reqwest::Client::new();
@@ -413,7 +420,8 @@ async fn broker_oidc_refresh_http_contract() {
     let root = tempfile::tempdir().unwrap();
     let addr = address();
     let issuer = files(root.path(), &f.fixture.ca, &format!("http://{addr}"));
-    let path = write(root.path(), &yaml(addr, f.fixture.port));
+    let sts = sts::Sts::start().await;
+    let path = write(root.path(), &with_sts(yaml(addr, f.fixture.port), &sts));
     let child = start(&path, addr).await;
     let code = f.code(true, true).await;
     grant(&mut f, code.oidc_subject()).await;

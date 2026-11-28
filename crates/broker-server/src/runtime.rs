@@ -4,16 +4,15 @@ use axum::{Json, Router, http::StatusCode, routing::get};
 use broker_control::{LocalPasswordEngine, PostgresControlStore, SqliteControlStore};
 use broker_presence::{
     AdminLocalLoginHttpConfig, AdminUpstreamLoginHttpConfig, BrokerStorageCredentialsHttpConfig,
-    FilesystemStorageHttp, InstanceInventoryReadHttpConfig, InstanceRegistryHttpConfig,
-    LocalRealtimeHttpConfig, LocalStorageCredentialsHttpConfig, OidcBrowserHttpConfig,
-    OidcRevocationHttpConfig, OidcUpstreamLoginHttpConfig, OidcUserInfoHttpConfig,
-    RealtimeServerRuntime, UpstreamLoginHttpConfig, admin_local_login_router, admin_read_router,
+    InstanceInventoryReadHttpConfig, InstanceRegistryHttpConfig, LocalRealtimeHttpConfig,
+    LocalStorageCredentialsHttpConfig, OidcBrowserHttpConfig, OidcRevocationHttpConfig,
+    OidcUpstreamLoginHttpConfig, OidcUserInfoHttpConfig, RealtimeServerRuntime,
+    UpstreamLoginHttpConfig, admin_local_login_router, admin_read_router,
     admin_session_router_with_cookie, broker_instance_inventory_router,
     broker_project_authorization_router, broker_realtime_router, instance_inventory_router,
     local_realtime_router, oidc_browser_router, oidc_registration_router, oidc_revocation_router,
     oidc_token_router, oidc_userinfo_router, storage_credentials_router, upstream_login_router,
 };
-use broker_storage::{FilesystemGatewayConfig, FilesystemStore, FilesystemStoreError};
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -275,7 +274,6 @@ async fn serve_inner(
         upstream,
         jwks,
         credentials,
-        stores: configs,
         storage,
         default_route,
         grant_routes,
@@ -373,34 +371,6 @@ async fn serve_inner(
             return Err(error);
         }
     };
-    let mut stores = Vec::new();
-    for config in configs {
-        match FilesystemStore::open(config) {
-            Ok(volume) => stores.push(Arc::new(volume)),
-            Err(error) => {
-                close_partial(
-                    &store,
-                    server.shutdown_timeout(),
-                    local_login.as_ref(),
-                    local_password.as_ref(),
-                )
-                .await;
-                if let Some(backend) = embeddings_backend.as_ref() {
-                    backend.stop();
-                }
-                if let Some(backend) = rerank_backend.as_ref() {
-                    backend.stop();
-                }
-                return Err(match error {
-                    FilesystemStoreError::Io(error) => ServerError::StorageIo {
-                        kind: error.kind(),
-                        code: error.raw_os_error(),
-                    },
-                    _ => ServerError::Storage,
-                });
-            }
-        }
-    }
     let realtime_runtime = match presence.as_ref() {
         Some(config) => {
             match RealtimeServerRuntime::new(config.heartbeat_timeout, config.broadcast_capacity) {
@@ -426,23 +396,6 @@ async fn serve_inner(
         None => None,
     };
     let prepared = (|| {
-        let gateways = match &credentials {
-            Some(service) => service
-                .filesystem_gateways(
-                    stores.clone(),
-                    FilesystemGatewayConfig {
-                        request_timeout: storage.request_timeout(),
-                        request_head_bytes: storage.head_bytes,
-                    },
-                )
-                .map_err(|_| ServerError::Storage)?,
-            None => Vec::new(),
-        };
-        let filesystem = FilesystemStorageHttp::new(
-            gateways.into_iter().map(Arc::new).collect(),
-            storage.request_timeout(),
-        )
-        .map_err(|_| ServerError::Storage)?;
         let catalog_router = match &credentials {
             Some(service) => match &store {
                 OwnedDatabase::Postgres(store) => broker_presence::hub_catalog_router(
@@ -450,7 +403,6 @@ async fn serve_inner(
                     verifier.clone(),
                     Arc::new(broker_storage::HubCatalogReader::new(
                         service.clone(),
-                        stores.clone(),
                         server.body_bytes(),
                     )),
                     broker_presence::HubCatalogHttpConfig {
@@ -468,7 +420,6 @@ async fn serve_inner(
                     verifier.clone(),
                     Arc::new(broker_storage::HubCatalogReader::new(
                         service.clone(),
-                        stores.clone(),
                         server.body_bytes(),
                     )),
                     broker_presence::HubCatalogHttpConfig {
@@ -1263,7 +1214,6 @@ async fn serve_inner(
             None => (Router::new(), Router::new()),
         };
         Ok::<_, ServerError>((
-            filesystem,
             credentials_router.merge(catalog_router.reset_fallback()),
             token_router,
             administration_router.merge(upstream_login),
@@ -1273,7 +1223,6 @@ async fn serve_inner(
         ))
     })();
     let (
-        filesystem,
         credentials_router,
         token_router,
         administration_router,
@@ -1349,7 +1298,6 @@ async fn serve_inner(
         .merge(project_router)
         .merge(inventory_router)
         .merge(realtime_router)
-        .merge(filesystem.router())
         .layer(RequestBodyTimeoutLayer::new(server.read_timeout()))
         .layer(ResponseBodyTimeoutLayer::new(server.write_timeout()));
     let listener =
@@ -1370,8 +1318,6 @@ async fn serve_inner(
                 let end = Instant::now()
                     .checked_add(server.shutdown_timeout())
                     .ok_or(ServerError::Configuration)?;
-                let _ = filesystem.shutdown(end).await;
-                let _ = filesystem.join_closed().await;
                 let _ = shutdown_realtime(realtime_runtime, end).await;
                 close_local(local_login.as_ref(), local_password.as_ref()).await;
                 let _ = store.shutdown(end).await;
@@ -1428,8 +1374,7 @@ async fn serve_inner(
     let _ = http_stop.send(true);
     drop(http_stop);
     drop(http_stopped);
-    let (fs_result, http_result, realtime_result) = tokio::join!(
-        filesystem.shutdown(end),
+    let (http_result, realtime_result) = tokio::join!(
         tokio::time::timeout_at(end.into(), async {
             while connections.join_next().await.is_some() {}
         }),
@@ -1439,18 +1384,10 @@ async fn serve_inner(
         connections.abort_all();
     }
     while connections.join_next().await.is_some() {}
-    let fs_join = filesystem.join_closed().await;
     close_local(local_login.as_ref(), local_password.as_ref()).await;
     let db_result = store.shutdown(end).await;
-    drop(filesystem);
     drop(store);
-    drop(stores);
-    if fs_result.is_err()
-        || fs_join.is_err()
-        || http_result.is_err()
-        || realtime_result.is_err()
-        || db_result.is_err()
-    {
+    if http_result.is_err() || realtime_result.is_err() || db_result.is_err() {
         return Err(ServerError::Shutdown);
     }
     outcome

@@ -130,8 +130,6 @@ enum StorageView {
         identity_json_bytes: NonZeroUsize,
         grants_json_bytes: NonZeroUsize,
         head_bytes: NonZeroUsize,
-        token_bytes: NonZeroUsize,
-        metadata_bytes: NonZeroUsize,
         routes: BTreeMap<String, RouteView>,
     },
 }
@@ -155,15 +153,6 @@ pub(super) enum RouteView {
         access_key_id: Option<&'static str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         secret_access_key: Option<&'static str>,
-    },
-    Filesystem {
-        bucket: String,
-        base_prefix: String,
-        region: String,
-        endpoint: String,
-        directory: PathBuf,
-        session_duration: Time,
-        max_object_bytes: NonZeroU64,
     },
 }
 #[derive(Serialize)]
@@ -569,8 +558,6 @@ impl Deployment {
                     identity_json_bytes: storage.identity_json_bytes,
                     grants_json_bytes: storage.grants_json_bytes,
                     head_bytes: storage.head_bytes,
-                    token_bytes: storage.token_bytes,
-                    metadata_bytes: storage.metadata_bytes,
                     routes: BTreeMap::new(),
                 }
             } else {

@@ -1,5 +1,3 @@
-#[path = "support/storage_routers.rs"]
-mod storage_routers;
 #[allow(
     dead_code,
     reason = "shared PostgreSQL TLS fixture serves other control suites"
@@ -16,7 +14,6 @@ use broker_control::{
     BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
     PostgresCredentials, PostgresEndpoint,
 };
-use broker_security::TokenKind;
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -26,7 +23,7 @@ use sqlx_postgres::PgConnection;
 use std::{
     num::NonZeroU16,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use support::{Fixture, deadline, n};
 use tokio::net::{TcpListener, TcpStream};
@@ -34,7 +31,6 @@ const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
 const ISSUER: &str = "https://broker.example.test";
 const RESOURCE: &str = "https://broker.example.test/v1";
-const RAW: &str = "gb_at_ephemeral-http-hub";
 struct Signer {
     key: EncodingKey,
     keys: jsonwebtoken::jwk::JwkSet,
@@ -108,14 +104,6 @@ async fn grant(
             .unwrap();
     }
 }
-async fn seed(c: &mut PgConnection) {
-    c.execute("INSERT INTO public.local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES('alice','local-subject','human','','current-name','','current-org','[]',1,0,1,0,0)").await.unwrap();
-    let digest = support::digester()
-        .token(TokenKind::LocalAccess, RAW.as_bytes())
-        .unwrap();
-    let principal=json!({"issuer":"local","subject":"local-subject","username":"stale-user","auth_method":"local-token","local_user_revision":1}).to_string();
-    sqlx_core::query::query("INSERT INTO public.local_tokens(token_hash,token_id,token_kind,subject,oidc_subject,principal_json,client_id,audience,resource,scopes_json,local_user_revision,family_id,auth_time,expires_at,created_at) VALUES($1,'http-hub-token','access','local-subject','pseudonym-other',$2,'explicit-client','explicit-audience','','[]',1,'',0,$3,0)").bind(digest.to_sql_hex()).bind(principal).bind(i64::try_from(seconds()).unwrap()*1_000_000+600_000_000).execute(&mut *c).await.unwrap();
-}
 struct Server {
     address: std::net::SocketAddr,
     stop: tokio::sync::oneshot::Sender<()>,
@@ -161,7 +149,6 @@ impl Drop for Driver {
 struct Reply {
     status: StatusCode,
     json: Value,
-    no_store: bool,
 }
 async fn exchange(
     address: std::net::SocketAddr,
@@ -197,10 +184,6 @@ async fn exchange(
     .unwrap()
     .unwrap();
     let status = reply.status();
-    let no_store = reply
-        .headers()
-        .get(header::CACHE_CONTROL)
-        .is_some_and(|v| v == "no-store");
     assert_eq!(
         reply.headers().get(header::CONTENT_TYPE).unwrap(),
         "application/json"
@@ -213,11 +196,7 @@ async fn exchange(
         .unwrap()
         .unwrap()
         .unwrap();
-    Reply {
-        status,
-        json,
-        no_store,
-    }
+    Reply { status, json }
 }
 
 #[path = "hub_access_http/catalog.rs"]

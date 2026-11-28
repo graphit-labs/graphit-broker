@@ -65,8 +65,8 @@ fn config(root: &Path, addr: SocketAddr) -> Value {
     value["auth"]["issuer"] = json!(format!("http://{addr}"));
     value["auth"]["pepper"] = json!(PEPPER);
     value["auth"].as_object_mut().unwrap().remove("resource");
-    value["storage"]["routes"] = json!({"native-fs":{"driver":"filesystem","bucket":"native-storage","base_prefix":"graphit","directory":"volume"}});
-    value["storage"]["default_route"] = json!("native-fs");
+    value["storage"]["routes"] = json!({"primary":{"bucket":"native-storage","base_prefix":"graphit","role_arn":"arn:aws:iam::123456789012:role/native-storage"}});
+    value["storage"]["default_route"] = json!("primary");
     value
 }
 fn write(root: &Path, value: &Value) -> PathBuf {

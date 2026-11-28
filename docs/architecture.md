@@ -63,8 +63,8 @@ client ──HTTPS──> broker-presence router
 - **SQL** holds all mutable state. PostgreSQL and SQLite are selected by `database.backend`;
   each has its own store implementation in `broker-control` behind the same operations. MySQL
   has a library implementation that the server does not select yet.
-- **Object storage** is never proxied for S3 routes. The Broker only issues short-lived STS
-  credentials scoped to the caller's grants; clients talk to S3 directly.
+- **Object storage** is S3 or an S3-compatible service and is never proxied. The Broker only
+  issues short-lived STS credentials scoped to the caller's grants; clients talk to S3 directly.
 - **Memory** holds the rerank response cache, upstream JWKS caches, the realtime hub and the
   password-hashing queue. All are rebuilt after a restart.
 - **Files**: `config.yaml`, the signing key, CA files, local model bundles and the

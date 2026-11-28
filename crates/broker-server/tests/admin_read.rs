@@ -370,8 +370,8 @@ async fn broker_admin_config_configuration_contract() {
         let local=include_str!("fixtures/admin-local-login.yaml")
             .strip_prefix("auth:\n").unwrap()
             .replace("      enabled: false",&format!("      enabled: true\n      provider: turnstile\n      site_key: public-site-key\n      secret_key: {CAPTCHA}"));
-        config.replace("storage:\n",&format!("{local}storage:\n  default_route: native-fs\n"))
-            .replace("      directory: volumes/native-storage",&format!("      directory: volumes/native-storage\n    remote:\n      driver: s3\n      bucket: native-remote\n      base_prefix: graphit\n      role_arn: arn:aws:iam::123456789012:role/native-test\n      access_key_id: {ACCESS}\n      secret_access_key: {SECRET}\n    remote-conditional:\n      driver: s3\n      bucket: native-conditional\n      base_prefix: graphit\n      role_arn: arn:aws:iam::123456789012:role/native-test\n      conditional_delete: true"))
+        config.replace("storage:\n",&format!("{local}storage:\n  default_route: primary\n"))
+            .replace("      role_arn: arn:aws:iam::123456789012:role/native-storage",&format!("      role_arn: arn:aws:iam::123456789012:role/native-storage\n    remote:\n      bucket: native-remote\n      base_prefix: graphit\n      role_arn: arn:aws:iam::123456789012:role/native-test\n      access_key_id: {ACCESS}\n      secret_access_key: {SECRET}\n    remote-conditional:\n      bucket: native-conditional\n      base_prefix: graphit\n      role_arn: arn:aws:iam::123456789012:role/native-test\n      conditional_delete: true"))
     }).await;
     let cookie = h.f.cookie().await;
     h.action(SystemAction::ConfigurationRead).await;
@@ -415,8 +415,8 @@ async fn broker_admin_config_configuration_contract() {
         false
     );
     assert_eq!(
-        view["storage"]["routes"]["native-fs"]["max_object_bytes"],
-        5368709120u64
+        view["storage"]["routes"]["primary"]["role_arn"],
+        "arn:aws:iam::123456789012:role/native-storage"
     );
     assert_eq!(view["server"]["read_timeout"], "15s");
     assert_eq!(view["server"]["body_bytes"], 4194304);

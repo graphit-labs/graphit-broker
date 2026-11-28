@@ -156,8 +156,6 @@ storage:
   identity_json_bytes: 8192
   grants_json_bytes: 262144
   head_bytes: 16384
-  token_bytes: 8192
-  metadata_bytes: 65536
   routes:
     primary:
       bucket: graphit-projects
@@ -368,7 +366,7 @@ The Broker's own OpenID Provider, used by Graphit Code to sign people in.
 | `enabled` | required | Serves `/v1/s3/credentials` and the Hub catalog |
 | `routes` | required | Map of route name to S3 route |
 | `default_route` | the only route | Route used by grants that name none. Required with two or more routes |
-| `required_scopes`, `request_timeout`, `sts_timeout`, `identity_json_bytes`, `grants_json_bytes`, `head_bytes`, `token_bytes`, `metadata_bytes` | required | Limits |
+| `required_scopes`, `request_timeout`, `sts_timeout`, `identity_json_bytes`, `grants_json_bytes`, `head_bytes` | required | Limits |
 
 Route keys:
 

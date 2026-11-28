@@ -192,7 +192,7 @@ async fn broker_admin_session_http_contract() {
     let issuer = files(root.path(), &f.fixture.ca, &origin);
     let config = yaml(addr, f.fixture.port, &origin);
     let path = write(root.path(), &config);
-    // Validate the actual CLI before any pool, socket or filesystem volume effect.
+    // Validate the actual CLI before any pool or socket effect.
     let checked = command()
         .args(["--config", path.to_str().unwrap(), "check-config"])
         .output()

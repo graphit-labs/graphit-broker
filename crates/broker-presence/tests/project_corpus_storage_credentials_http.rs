@@ -22,7 +22,7 @@ use broker_presence::{BrokerStorageCredentialsHttpConfig, LocalStorageCredential
 use broker_security::TokenKind;
 use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
-    AwsStorageRouteConfig, PrivateStaticCredentials, StorageCredentialsService, StorageIssuer,
+    AwsStorageRouteConfig, PrivateStaticCredentials, StorageCredentialsService,
 };
 use futures_util::TryStreamExt;
 use http_body_util::BodyExt;
@@ -604,13 +604,13 @@ async fn project_corpus_storage_credentials_http_contract() {
     );
     let mut service = Minio::start().await;
     let issuer = Arc::new(
-        StorageCredentialsService::new(vec![StorageIssuer::Aws(
+        StorageCredentialsService::new(vec![
             AwsStorageIssuer::new(
                 vec![route(&service, &service.caller_key, &service.caller_secret)],
                 Duration::from_secs(5),
             )
             .unwrap(),
-        )])
+        ])
         .unwrap(),
     );
     let native = Server::start(
@@ -1114,13 +1114,13 @@ async fn project_corpus_storage_credentials_http_contract() {
         "task",
     );
     let bad_issuer = Arc::new(
-        StorageCredentialsService::new(vec![StorageIssuer::Aws(
+        StorageCredentialsService::new(vec![
             AwsStorageIssuer::new(
                 vec![route(&service, &service.caller_key, "wrong-server-secret")],
                 Duration::from_secs(5),
             )
             .unwrap(),
-        )])
+        ])
         .unwrap(),
     );
     let bad = Server::start(

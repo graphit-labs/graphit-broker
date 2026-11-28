@@ -51,7 +51,7 @@ make docker-build                               # builds graphit-broker:dev
 
 The image runs as `graphit:graphit` (UID/GID 10001). Its working directory,
 `/home/graphit/.graphit/broker`, is a volume that holds `config.yaml`, the signing key and,
-with SQLite, the database. `/var/lib/graphit/hub` is a second volume.
+with SQLite, the database.
 
 ```sh
 docker run --rm --name graphit-broker -p 127.0.0.1:8080:8080 \

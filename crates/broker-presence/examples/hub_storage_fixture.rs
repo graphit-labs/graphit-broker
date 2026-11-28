@@ -27,15 +27,13 @@ use broker_control::{
 };
 use broker_presence::{
     BrokerOwnReadHttpConfig, BrokerProjectAuthorizationHttpConfig, BrokerPublishHttpConfig,
-    BrokerStorageCredentialsHttpConfig, FilesystemStorageHttp, LocalStorageCredentialsHttpConfig,
-    RealtimeHttpConfig, RealtimeServerRuntime, broker_instance_inventory_router,
-    broker_project_authorization_router, broker_realtime_router, storage_credentials_router,
+    BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig, RealtimeHttpConfig,
+    RealtimeServerRuntime, broker_instance_inventory_router, broker_project_authorization_router,
+    broker_realtime_router, storage_credentials_router,
 };
 use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
-    AwsStorageRouteConfig, FilesystemGatewayConfig, FilesystemStorageIssuer,
-    FilesystemStorageRoute, FilesystemStorageRouteConfig, FilesystemStore, FilesystemStoreConfig,
-    PrivateStaticCredentials, StorageCredentialsService, StorageIssuer,
+    AwsStorageRouteConfig, PrivateStaticCredentials, StorageCredentialsService,
 };
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
@@ -1081,9 +1079,7 @@ struct LiveFixture {
     postgres: Fixture,
     control: PgConnection,
     store: Arc<PostgresControlStore>,
-    minio: Option<Minio>,
-    filesystem_directory: Option<tempfile::TempDir>,
-    filesystem_http: Option<FilesystemStorageHttp>,
+    minio: Minio,
     storage_bucket: String,
     storage_endpoint: String,
     standalone_storage: Option<StandaloneStorage>,
@@ -1108,16 +1104,6 @@ fn phase(name: &'static str) {
 }
 impl LiveFixture {
     async fn start(setup: Setup) -> Result<Self, Failure> {
-        // An explicit alternative uses the same Broker SQL/JWT/HTTP owners and wire protocol.
-        let filesystem = match std::env::var_os("GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BACKEND") {
-            None => false,
-            Some(value) if value == "minio" => false,
-            Some(value) if value == "filesystem" => true,
-            Some(_) => return Err(Failure::InvalidCommand),
-        };
-        if filesystem && setup.standalone {
-            return Err(Failure::InvalidCommand);
-        }
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|_| Failure::Server)?;
@@ -1140,9 +1126,7 @@ impl LiveFixture {
         );
         grants(&mut control, &setup, &origin).await?;
         phase("sql-end-minio-begin");
-        let minio = if filesystem {
-            None
-        } else {
+        let minio = {
             let mut minio = Minio::start().await;
             // Each fixture owns its MinIO process and private volume. Short names
             // leave room for the unchanged scoped policy under the real STS limit.
@@ -1162,18 +1146,14 @@ impl LiveFixture {
             ]);
             minio.admin(&["rb", &format!("fixture/{}", minio.bucket)]);
             minio.bucket = bucket.into();
-            Some(minio)
+            minio
         };
-        let storage_bucket = minio
-            .as_ref()
-            .map_or_else(|| "hub".to_owned(), |s| s.bucket.clone());
-        let storage_endpoint = minio
-            .as_ref()
-            .map_or_else(|| origin.clone(), |s| s.endpoint.clone());
+        let storage_bucket = minio.bucket.clone();
+        let storage_endpoint = minio.endpoint.clone();
         phase("minio-end-standalone-begin");
         let standalone_storage = if setup.standalone {
             Some(StandaloneStorage::create(
-                minio.as_ref().ok_or(Failure::Setup)?,
+                &minio,
                 &setup.project_id,
                 setup.standalone_catalog,
                 false,
@@ -1183,7 +1163,7 @@ impl LiveFixture {
         };
         let standalone_publisher_storage = if setup.standalone_catalog {
             Some(StandaloneStorage::create(
-                minio.as_ref().ok_or(Failure::Setup)?,
+                &minio,
                 &setup.project_id,
                 true,
                 true,
@@ -1192,62 +1172,7 @@ impl LiveFixture {
             None
         };
         phase("minio-end-auth-begin");
-        let mut filesystem_directory = None;
-        let mut filesystem_http = None;
-        let storage = if filesystem {
-            let directory = tempfile::tempdir().map_err(|_| Failure::Setup)?;
-            let mut pepper = Zeroizing::new(vec![0u8; 32]);
-            getrandom::fill(pepper.as_mut()).map_err(|_| Failure::Setup)?;
-            let issuer = FilesystemStorageIssuer::new(
-                vec![
-                    FilesystemStorageRoute::new(FilesystemStorageRouteConfig {
-                        name: ROUTE.into(),
-                        bucket: storage_bucket.clone(),
-                        region: REGION.into(),
-                        base_prefix: prefix.clone(),
-                        endpoint: origin.clone(),
-                        session_duration: Duration::from_secs(900),
-                        token_bytes: n(65536),
-                    })
-                    .map_err(|_| Failure::Setup)?,
-                ],
-                pepper,
-            )
-            .map_err(|_| Failure::Setup)?;
-            let service = Arc::new(
-                StorageCredentialsService::new(vec![StorageIssuer::Filesystem(issuer)])
-                    .map_err(|_| Failure::Setup)?,
-            );
-            let volume = Arc::new(
-                FilesystemStore::open(FilesystemStoreConfig {
-                    directory: directory.path().join("volume"),
-                    bucket: storage_bucket.clone(),
-                    max_object_bytes: std::num::NonZeroU64::new(1024 * 1024)
-                        .ok_or(Failure::Setup)?,
-                    metadata_bytes: n(8192),
-                })
-                .map_err(|_| Failure::Setup)?,
-            );
-            let gateways = service
-                .filesystem_gateways(
-                    vec![volume],
-                    FilesystemGatewayConfig {
-                        request_timeout: Duration::from_secs(10),
-                        request_head_bytes: n(70000),
-                    },
-                )
-                .map_err(|_| Failure::Setup)?;
-            filesystem_http = Some(
-                FilesystemStorageHttp::new(
-                    gateways.into_iter().map(Arc::new).collect(),
-                    Duration::from_secs(10),
-                )
-                .map_err(|_| Failure::Setup)?,
-            );
-            filesystem_directory = Some(directory);
-            service
-        } else {
-            let minio = minio.as_ref().ok_or(Failure::Setup)?;
+        let storage = {
             let route = AwsStorageRoute::new(AwsStorageRouteConfig {
                 name: ROUTE.into(),
                 conditional_delete: false,
@@ -1270,10 +1195,10 @@ impl LiveFixture {
             })
             .map_err(|_| Failure::Setup)?;
             Arc::new(
-                StorageCredentialsService::new(vec![StorageIssuer::Aws(
+                StorageCredentialsService::new(vec![
                     AwsStorageIssuer::new(vec![route], Duration::from_secs(5))
                         .map_err(|_| Failure::Setup)?,
-                )])
+                ])
                 .map_err(|_| Failure::Setup)?,
             )
         };
@@ -1351,7 +1276,6 @@ impl LiveFixture {
             verifier.clone(),
             Arc::new(broker_storage::HubCatalogReader::new(
                 storage.clone(),
-                Vec::new(),
                 n(65536),
             )),
             broker_presence::HubCatalogHttpConfig {
@@ -1474,11 +1398,6 @@ impl LiveFixture {
             .reset_fallback()
             .merge(project_access)
             .merge(authentication)
-            .merge(
-                filesystem_http
-                    .as_ref()
-                    .map_or_else(axum::Router::new, FilesystemStorageHttp::router),
-            )
             .layer(axum::middleware::from_fn_with_state(
                 Arc::clone(&sts_barrier),
                 retain_sts_response,
@@ -1497,8 +1416,6 @@ impl LiveFixture {
             control,
             store,
             minio,
-            filesystem_directory,
-            filesystem_http,
             storage_bucket,
             storage_endpoint,
             standalone_storage,
@@ -1544,13 +1461,11 @@ impl LiveFixture {
                 standalone_storage: self
                     .standalone_storage
                     .as_ref()
-                    .zip(self.minio.as_ref())
-                    .map(|(s, minio)| s.ready(minio)),
+                    .map(|s| s.ready(&self.minio)),
                 standalone_publisher_storage: self
                     .standalone_publisher_storage
                     .as_ref()
-                    .zip(self.minio.as_ref())
-                    .map(|(s, minio)| s.ready(minio)),
+                    .map(|s| s.ready(&self.minio)),
                 project_id: &self.setup.project_id,
                 second_project_id: self.setup.second_project_id.as_deref(),
                 bucket: &self.storage_bucket,
@@ -1566,8 +1481,6 @@ impl LiveFixture {
             control,
             store,
             mut minio,
-            filesystem_directory,
-            filesystem_http,
             realtime,
             web,
             stop,
@@ -1579,13 +1492,6 @@ impl LiveFixture {
             web.local.stop_admission();
         }
         sts_barrier.release().await;
-        let filesystem_closed = match &filesystem_http {
-            Some(http) => http
-                .shutdown(deadline())
-                .await
-                .map_err(|_| Failure::Shutdown),
-            None => Ok(()),
-        };
         let _ = stop.send(());
         phase("shutdown-now-begin");
         let realtime = realtime.shutdown().await.map_err(|_| Failure::Shutdown);
@@ -1599,12 +1505,6 @@ impl LiveFixture {
                 Err(Failure::Shutdown)
             }
         };
-        let filesystem_joined = match &filesystem_http {
-            Some(http) => http.join_closed().await.map_err(|_| Failure::Shutdown),
-            None => Ok(()),
-        };
-        drop(filesystem_http);
-        drop(filesystem_directory);
         if let Some(web) = &web {
             web.local.close().await;
         }
@@ -1618,10 +1518,7 @@ impl LiveFixture {
         phase("shutdown-sql-end-postgres-begin");
         let pg = postgres.shutdown().map_err(|_| Failure::Shutdown);
         phase("shutdown-postgres-end-minio-begin");
-        let s3 = match &mut minio {
-            Some(minio) => minio.shutdown().map_err(|_| Failure::Shutdown),
-            None => Ok(()),
-        };
+        let s3 = minio.shutdown().map_err(|_| Failure::Shutdown);
         phase("shutdown-minio-end");
         realtime
             .and(served)
@@ -1629,8 +1526,6 @@ impl LiveFixture {
             .and(connection)
             .and(pg)
             .and(s3)
-            .and(filesystem_closed)
-            .and(filesystem_joined)
     }
 }
 async fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), Failure> {

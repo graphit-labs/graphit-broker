@@ -1,8 +1,9 @@
+#[path = "support/sts.rs"]
+mod sts;
 use broker_control::{FlowLimits, LocalPasswordEngine, SqliteControlConfig, SqliteControlStore};
 use broker_security::{CredentialDigester, DigestLimits, LocalPasswordHasher};
 use broker_server::{ServerError, load_config};
 use futures_util::{SinkExt, StreamExt};
-use object_store::{ClientOptions, ObjectStoreExt, aws::AmazonS3Builder, path::Path as ObjectPath};
 use rcgen::KeyPair;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use std::{
     process::Stdio,
     time::{Duration, Instant},
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::{
     net::TcpStream,
     process::{Child, Command},
@@ -23,53 +24,6 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 use zeroize::Zeroizing;
-fn signed_stall(keys: &Value, url: &str) -> String {
-    use aws_sigv4::http_request::{
-        PayloadChecksumKind, PercentEncodingMode, SignableBody, SignableRequest, SigningSettings,
-        UriPathNormalizationMode, sign,
-    };
-    let field = |name: &str| keys[name].as_str().unwrap();
-    let identity = aws_credential_types::Credentials::new(
-        field("access_key_id"),
-        field("secret_access_key"),
-        Some(field("session_token").into()),
-        None,
-        "startup-fixture",
-    )
-    .into();
-    let mut settings = SigningSettings::default();
-    settings.percent_encoding_mode = PercentEncodingMode::Single;
-    settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
-    settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
-    let params = aws_sigv4::sign::v4::SigningParams::builder()
-        .identity(&identity)
-        .region(field("region"))
-        .name("s3")
-        .time(std::time::SystemTime::now())
-        .settings(settings)
-        .build()
-        .unwrap()
-        .into();
-    let host = url::Url::parse(url).unwrap().authority().to_string();
-    let request = SignableRequest::new(
-        "PUT",
-        url,
-        [("host", host.as_str())].into_iter(),
-        SignableBody::UnsignedPayload,
-    )
-    .unwrap();
-    let (instructions, _) = sign(request, &params).unwrap().into_parts();
-    let parsed = url::Url::parse(url).unwrap();
-    let mut wire = format!(
-        "PUT {} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 10000\r\n",
-        parsed.path()
-    );
-    for (name, value) in instructions.headers() {
-        wire.push_str(&format!("{name}: {value}\r\n"));
-    }
-    wire.push_str("\r\na");
-    wire
-}
 const PEPPER: &str = "ephemeral-sqlite-server-pepper-32bytes";
 fn n(v: usize) -> NonZeroUsize {
     NonZeroUsize::new(v).unwrap()
@@ -111,8 +65,8 @@ fn config(root: &Path, addr: SocketAddr) -> Value {
     value["auth"]["issuer"] = json!(format!("http://{addr}"));
     value["auth"]["pepper"] = json!(PEPPER);
     value["auth"].as_object_mut().unwrap().remove("resource");
-    value["storage"]["routes"] = json!({"native-fs":{"driver":"filesystem","bucket":"native-storage","base_prefix":"graphit","directory":"volume"}});
-    value["storage"]["default_route"] = json!("native-fs");
+    value["storage"]["routes"] = json!({"primary":{"bucket":"native-storage","base_prefix":"graphit","role_arn":"arn:aws:iam::123456789012:role/native-storage"}});
+    value["storage"]["default_route"] = json!("primary");
     value
 }
 fn write(root: &Path, value: &Value) -> PathBuf {
@@ -299,49 +253,6 @@ async fn post_form(
         .await
         .unwrap()
 }
-async fn stalled_put(root: &Path, addr: SocketAddr, keys: &Value) -> TcpStream {
-    let prefix = keys["prefixes"][0].as_str().unwrap();
-    let wire = signed_stall(
-        keys,
-        &format!(
-            "http://{addr}/native-storage/{prefix}/v1/projects/{PROJECT}/registry/stalled.bin"
-        ),
-    );
-    let mut stream = TcpStream::connect(addr).await.unwrap();
-    stream.write_all(wire.as_bytes()).await.unwrap();
-    let original = end();
-    loop {
-        if std::fs::read_dir(root.join("volume/tmp"))
-            .unwrap()
-            .next()
-            .is_some()
-        {
-            return stream;
-        }
-        assert!(
-            Instant::now() < original,
-            "signed PUT must hold real temporary IO"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-async fn joined_io(mut stream: TcpStream, root: &Path) {
-    let mut bytes = Vec::new();
-    let result = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut bytes))
-        .await
-        .unwrap();
-    assert!(
-        result.is_ok()
-            || result.is_err_and(|e| matches!(
-                e.kind(),
-                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
-            ))
-    );
-    assert_eq!(
-        std::fs::read_dir(root.join("volume/tmp")).unwrap().count(),
-        0
-    );
-}
 fn input(html: &str, name: &str) -> Zeroizing<String> {
     let prefix = format!("name=\"{name}\" value=\"");
     Zeroizing::new(
@@ -355,12 +266,14 @@ fn input(html: &str, name: &str) -> Zeroizing<String> {
     )
 }
 #[tokio::test]
-#[ignore = "real SQLite binary OP browser/PKCE/refresh/Device, signed filesystem S3 and Native inventory/WS"]
+#[ignore = "real SQLite binary OP browser/PKCE/refresh/Device, STS issuance and Native inventory/WS"]
 async fn sqlite_binary_op_storage_and_native_presence() {
     let root = tempfile::tempdir().unwrap();
     let addr = address();
     let base = format!("http://{addr}");
     let mut value = config(root.path(), addr);
+    let sts = sts::Sts::start().await;
+    sts.route(&mut value["storage"]["routes"]["primary"]);
     local_admin(&mut value);
     value["auth"]["local"]["mfa"]["required"] = json!(false);
     let oidc: Value = serde_saphyr::from_str(include_str!("fixtures/oidc.yaml")).unwrap();
@@ -563,7 +476,7 @@ async fn sqlite_binary_op_storage_and_native_presence() {
     // A real current subject receives fixture ACL rows; the Server must consume them fresh.
     let db = Connection::open(&dbpath).unwrap();
     db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-    db.execute("INSERT INTO resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at)VALUES('server-grant','fixture','subject',?1,'native-fs',0,0)",[subject]).unwrap();
+    db.execute("INSERT INTO resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at)VALUES('server-grant','fixture','subject',?1,'primary',0,0)",[subject]).unwrap();
     for (table, values) in [
         (
             "grant_capabilities",
@@ -639,34 +552,9 @@ async fn sqlite_binary_op_storage_and_native_presence() {
         200,
     )
     .await;
-    let field = |name: &str| keys[name].as_str().unwrap().to_owned();
-    let objects = AmazonS3Builder::new()
-        .with_bucket_name(field("bucket"))
-        .with_region(field("region"))
-        .with_endpoint(field("endpoint"))
-        .with_access_key_id(field("access_key_id"))
-        .with_secret_access_key(field("secret_access_key"))
-        .with_token(field("session_token"))
-        .with_virtual_hosted_style_request(false)
-        .with_client_options(
-            ClientOptions::new()
-                .with_allow_http(true)
-                .with_timeout(Duration::from_secs(5)),
-        )
-        .build()
-        .unwrap();
-    let prefix = keys["prefixes"][0].as_str().unwrap();
-    let object = ObjectPath::from(format!(
-        "{prefix}/v1/projects/{PROJECT}/registry/server.bin"
-    ));
-    objects
-        .put(&object, b"native SQLite signed storage".to_vec().into())
-        .await
-        .unwrap();
-    assert_eq!(
-        &objects.get(&object).await.unwrap().bytes().await.unwrap()[..],
-        b"native SQLite signed storage"
-    );
+    assert_eq!(keys["endpoint"], sts.endpoint.as_str());
+    assert_eq!(keys["access_key_id"], "ASIAFIXTURE");
+    assert_eq!(keys["bucket"], "native-storage");
     let inventory = format!("{base}/v1/instances/sqlite-station/inventory");
     assert_eq!(
         client
@@ -874,11 +762,8 @@ async fn sqlite_binary_op_storage_and_native_presence() {
             .unwrap(),
         Some(Ok(Message::Text(_)))
     ));
-    // A credential issued before ACL removal retains its captured FS authority to expiry.
-    let stalled = stalled_put(root.path(), addr, &keys).await;
     stop(child, true).await;
     drop(socket);
-    joined_io(stalled, root.path()).await;
     reopened(&dbpath).await;
     let restarted = start(&path, addr).await;
 
@@ -908,12 +793,6 @@ async fn sqlite_binary_op_storage_and_native_presence() {
         PROJECT
     );
     stop(restarted, true).await;
-    value["server"]["shutdown_timeout"] = json!("1ns");
-    let path = write(root.path(), &value);
-    let impatient = start(&path, addr).await;
-    let stalled = stalled_put(root.path(), addr, &keys).await;
-    stop(impatient, false).await;
-    joined_io(stalled, root.path()).await;
     assert!(TcpStream::connect(addr).await.is_err());
     reopened(&dbpath).await;
     let _ = stop_peer.send(());
@@ -1527,21 +1406,5 @@ async fn sqlite_binary_birth_reopen_and_partial_startup_cleanup() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("listener bind failed"));
     drop(held);
     reopened(&dbpath).await;
-    stop(start(&path, addr).await, true).await;
-    // The second volume cannot open after the first one has succeeded.
-    let mut bad = good.clone();
-    private(&root.path().join("occupied"), b"occupied");
-    bad["storage"]["routes"]["z-bad"] = json!({"driver":"filesystem","bucket":"blocked-storage","base_prefix":"graphit","directory":"occupied"});
-    let badpath = write(root.path(), &bad);
-    let output = output_until(
-        command(&qualification_binary()).args(["--config", badpath.to_str().unwrap()]),
-        end(),
-    )
-    .await;
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("storage startup failed"));
-    assert!(TcpStream::connect(addr).await.is_err());
-    reopened(&dbpath).await;
-    let path = write(root.path(), &good);
     stop(start(&path, addr).await, true).await;
 }

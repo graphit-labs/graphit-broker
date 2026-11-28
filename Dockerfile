@@ -13,8 +13,7 @@ RUN groupadd --gid 10001 graphit \
     && install -d -o graphit -g graphit -m 0700 \
         /home/graphit/.graphit \
         /home/graphit/.graphit/broker \
-        /var/lib/graphit \
-        /var/lib/graphit/hub
+        /var/lib/graphit
 
 # Preserve the release layout: optional module, relative runtime and notices.
 COPY --from=package --chown=graphit:graphit /package/graphit-broker-linux-amd64/ /usr/local/bin/
@@ -27,9 +26,7 @@ ENV GRAPHIT_GLOBAL_DIR=/home/graphit/.graphit \
 WORKDIR /home/graphit/.graphit/broker
 USER graphit:graphit
 EXPOSE 8080
-# The second volume holds Hub objects when a storage route uses the filesystem driver. It stays
-# empty otherwise, and its ownership is what lets a named volume be writable by graphit.
-VOLUME ["/home/graphit/.graphit/broker", "/var/lib/graphit/hub"]
+VOLUME ["/home/graphit/.graphit/broker"]
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
     CMD env -u GRAPHIT_BROKER_CONFIG /usr/local/bin/graphit-broker healthcheck --url "$GRAPHIT_BROKER_HEALTHCHECK_URL"
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

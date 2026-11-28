@@ -105,8 +105,8 @@ fn config(
         value["database"]["path"] = json!(root.join("private/broker.db"));
         value.as_object_mut().unwrap().remove("oidc");
     }
-    value["storage"]["routes"] = json!({"native-fs":{"driver":"filesystem","bucket":"native-storage","base_prefix":"graphit","directory":"volume"}});
-    value["storage"]["default_route"] = json!("native-fs");
+    value["storage"]["routes"] = json!({"primary":{"bucket":"native-storage","base_prefix":"graphit","role_arn":"arn:aws:iam::123456789012:role/native-storage"}});
+    value["storage"]["default_route"] = json!("primary");
     value["services"] = json!({"rerank":{
       "enabled":true,"revision":"server-rerank-v1","max_documents":8,"max_document_bytes":64,"max_batch":8,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,
       "upstream":{"protocol":"graphit-rerank-v1","service_revision":"upstream-service-v7","max_documents":8,"model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1","url":endpoint,"api_key":KEY,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}

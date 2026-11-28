@@ -35,8 +35,6 @@ storage:
   identity_json_bytes: 8192
   grants_json_bytes: 65536
   head_bytes: 16384
-  token_bytes: 8192
-  metadata_bytes: 65536
   routes: {}
 services:
   embeddings:
