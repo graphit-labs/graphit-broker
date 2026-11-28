@@ -3,17 +3,13 @@ mod commit;
 #[allow(dead_code, reason = "shared native cookie fixture also serves HTTP")]
 #[path = "support/admin_cookie.rs"]
 mod cookie;
-#[allow(
-    dead_code,
-    reason = "shared native TLS fixture is also consumed by actual HTTP tests"
-)]
-mod support;
 use broker_control::{
     AdminCookieLogoutDisposition, AdminCookieSessionError as Error, AdminLoginPreparationError,
     ControlError, LocalAuthStep, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy,
     PostgresControlStore, PreparedAdminLogin,
 };
 use broker_security::{LocalAuthBinding, TokenKind};
+use broker_test_support::postgres as support;
 use cookie::{CookieFixture, limits, policy};
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::{

@@ -1,13 +1,10 @@
+use broker_test_support::native;
+const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
 #[path = "../../broker-control/tests/support/oidc_exchange.rs"]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared real TLS PostgreSQL fixture serves other suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
 use broker_control::{BrokerAccessIssuer, BrokerAccessVerifier};
 use broker_presence::{BrokerProjectAuthorizationHttpConfig, broker_project_authorization_router};
+use broker_test_support::postgres as support;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use oidc::{AUDIENCE, ISSUER, OidcFixture, PEPPER, RESOURCE, VERIFIER};
 use rcgen::KeyPair;
@@ -16,15 +13,11 @@ use sqlx_core::executor::Executor;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use support::{deadline, n};
-use tokio::{
-    net::{TcpListener, TcpStream},
-    process::{Child, Command},
-};
+use tokio::net::{TcpListener, TcpStream};
 use zeroize::Zeroizing;
 
 const PROJECT: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
@@ -91,55 +84,6 @@ fn write(root: &Path, yaml: &str) -> PathBuf {
     let path = root.join("config.yaml");
     std::fs::write(&path, yaml).unwrap();
     path
-}
-fn command() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_graphit-broker"));
-    c.kill_on_drop(true);
-    c
-}
-async fn start(path: &Path, address: SocketAddr) -> Child {
-    let mut child = command()
-        .args(["--config", path.to_str().unwrap()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let end = deadline();
-    loop {
-        if reqwest::get(format!("http://{address}/readyz"))
-            .await
-            .is_ok_and(|r| r.status().is_success())
-        {
-            return child;
-        }
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "native Broker exited before readiness"
-        );
-        assert!(Instant::now() < end, "native Broker did not become ready");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-async fn stop(mut child: Child) {
-    #[cfg(unix)]
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &child.id().unwrap().to_string()])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    #[cfg(not(unix))]
-    child.kill().await.unwrap();
-    let exit = tokio::time::timeout(Duration::from_secs(20), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    #[cfg(unix)]
-    assert!(exit.success());
-    #[cfg(not(unix))]
-    let _ = exit;
 }
 async fn value(response: reqwest::Response) -> Value {
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
@@ -213,7 +157,7 @@ async fn broker_project_access_http_contract() {
     let project = project_yaml();
     let path = write(root.path(), &format!("{base}{project}"));
     assert!(
-        command()
+        native::command(BROKER)
             .args(["--config", path.to_str().unwrap(), "check-config"])
             .output()
             .await
@@ -242,7 +186,7 @@ async fn broker_project_access_http_contract() {
         project.replace("body_bytes: 4096", "body_bytes: 4096\n  body_bytes: 4097"),
     ] {
         write(root.path(), &format!("{base}{bad}"));
-        let out = command()
+        let out = native::command(BROKER)
             .args(["--config", path.to_str().unwrap(), "check-config"])
             .output()
             .await
@@ -253,7 +197,7 @@ async fn broker_project_access_http_contract() {
         assert!(!root.path().join("volumes").exists());
     }
     write(root.path(), &format!("{base}{project}"));
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let client = reqwest::Client::new();
     for route in ["/healthz", "/readyz", "/v1/oidc/keys"] {
         assert_eq!(
@@ -613,7 +557,7 @@ async fn broker_project_access_http_contract() {
         .await
         .unwrap()
         .unwrap();
-    stop(child).await;
+    native::stop(child, true).await;
     // Omitted/false route stays unmounted; missing required scopes denies on the actual server.
     for section in [
         String::new(),
@@ -621,14 +565,14 @@ async fn broker_project_access_http_contract() {
         project.replace("[openid]", "[project-sdk]"),
     ] {
         write(root.path(), &format!("{base}{section}"));
-        let child = start(&path, addr).await;
+        let child = native::start(BROKER, &path, addr).await;
         let response = authorize(addr, &access, PROJECT, "task", "read").await;
         if section.contains("project-sdk") {
             error(response, 403, "insufficient_scope").await;
         } else {
             assert_eq!(response.status(), 404);
         }
-        stop(child).await;
+        native::stop(child, true).await;
     }
     assert_eq!(f.token_count().await, token_count);
     f.close().await;

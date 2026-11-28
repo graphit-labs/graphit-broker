@@ -1,10 +1,9 @@
-#[path = "support/sqlite_oidc_fixture.rs"]
-pub mod fixture;
 use broker_presence::{
     OidcEndSessionHttpConfig, OidcIntrospectionHttpConfig, OidcRevocationHttpConfig,
     sqlite_oidc_end_session_router, sqlite_oidc_introspection_router,
     sqlite_oidc_revocation_router,
 };
+pub use broker_test_support::sqlite_oidc as fixture;
 use fixture::*;
 
 async fn server(f: &Fixture, timeout: Duration) -> Server {

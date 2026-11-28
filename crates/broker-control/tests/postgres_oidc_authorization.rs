@@ -1,11 +1,6 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 #[path = "../../broker-server/tests/support/upstream_commit.rs"]
 mod commit;
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture serves other suites"
-)]
-mod support;
 use broker_control::{
     ConnectionLimits, ControlError, OidcAuthorizationConfiguration,
     OidcAuthorizationError as Error, OidcAuthorizationInput, OidcAuthorizationLimits,
@@ -13,6 +8,7 @@ use broker_control::{
     PostgresEndpoint,
 };
 use broker_security::{CredentialDigester, TokenKind};
+use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor, row::Row};
 use sqlx_postgres::PgConnection;
 use std::{

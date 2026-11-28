@@ -1,15 +1,11 @@
 // Shared TLS fixture also serves other control suites.
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture serves other suites"
-)]
-mod support;
 use broker_control::{
     ConnectionLimits, ControlError, LocalIdentityKind, OidcAccessGrantReadError as Error,
     OidcAccessGrantSnapshot, OidcClientApplicationType, PostgresConfig, PostgresControlStore,
     PostgresCredentials, PostgresEndpoint,
 };
 use broker_security::{CredentialDigest, TokenKind};
+use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor};
 use sqlx_postgres::PgConnection;
 use std::{

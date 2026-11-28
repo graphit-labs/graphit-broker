@@ -7,12 +7,7 @@ mod http;
     reason = "shared genuine PostgreSQL fixture supports other protocol suites"
 )]
 mod oidc;
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(
-    dead_code,
-    reason = "shared TLS fixture supports independent SQL contracts"
-)]
-mod support;
+use broker_test_support::postgres as support;
 
 use serde_json::Value;
 use std::{

@@ -1,21 +1,11 @@
-#[path = "support/sqlite_oidc_fixture.rs"]
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "shared issuer fixture provides a real configured Broker verifier"
-)]
-mod issuer;
+use broker_test_support::sqlite_oidc as issuer;
 #[path = "support/sqlite_admin_fixture.rs"]
 #[allow(
     dead_code,
     reason = "shared genuine LOCAL human/service fixtures also serve administration"
 )]
 mod opaque;
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL support also serves other SQL tests"
-)]
-mod support;
+use broker_test_support::postgres as support;
 
 use broker_control::{
     ControlError, PostgresConfig, PostgresControlStore, PostgresCredentials, PostgresEndpoint,

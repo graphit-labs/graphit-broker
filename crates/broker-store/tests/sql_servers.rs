@@ -1,11 +1,10 @@
 //! Opt-in real-server schema qualification; no application pool or private file is exercised.
-#[path = "../../broker-control/tests/support/command.rs"]
-mod command;
 use broker_store::{
     schema::{Dialect, SchemaVersion, schema_statements},
     seeds::InitialSeeds,
     time::TimestampMicros,
 };
+use broker_test_support::command;
 use std::{
     process::{Command, Output},
     thread,

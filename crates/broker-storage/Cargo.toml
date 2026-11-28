@@ -24,6 +24,7 @@ url = "=2.5.8"
 tokio = { version = "=1.53.3", default-features = false, features = ["time", "sync", "rt", "io-util", "macros"] }
 
 [dev-dependencies]
+broker-test-support = { path = "../broker-test-support" }
 getrandom = "=0.4.3"
 broker-security = { path = "../broker-security" }
 base64 = "=0.22.1"

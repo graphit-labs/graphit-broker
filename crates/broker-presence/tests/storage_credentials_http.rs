@@ -1,15 +1,4 @@
-#[path = "support/storage_routers.rs"]
-mod storage_routers;
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture serves other suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
-#[path = "../../broker-storage/tests/support_aws/mod.rs"]
-mod support_aws;
 use axum::{
-    Router,
     body::{Body, Bytes},
     http::{Request, StatusCode, header},
 };
@@ -24,6 +13,10 @@ use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
     AwsStorageRouteConfig, PrivateStaticCredentials, StorageCredentialsService,
 };
+use broker_test_support::minio as support_aws;
+use broker_test_support::postgres as support;
+use broker_test_support::server::Server;
+use broker_test_support::storage_routers;
 use futures_util::TryStreamExt;
 use http_body_util::BodyExt;
 use hyper::body::Body as _;
@@ -44,7 +37,7 @@ use std::{
 };
 use support::{Fixture, deadline, n};
 use support_aws::Minio;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
@@ -266,54 +259,6 @@ async fn restricted(c: &mut PgConnection, operation: &str) {
         },
     )
     .await;
-}
-struct Server {
-    address: std::net::SocketAddr,
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
-    task: Option<tokio::task::JoinHandle<()>>,
-}
-impl Server {
-    async fn start(app: Router) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (stop, rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = rx.await;
-                })
-                .await
-                .unwrap();
-        });
-        Self {
-            address,
-            stop: Some(stop),
-            task: Some(task),
-        }
-    }
-    async fn stop(mut self) {
-        let _ = self.stop.take().unwrap().send(());
-        let task = self.task.as_mut().unwrap();
-        match tokio::time::timeout(Duration::from_secs(5), &mut *task).await {
-            Ok(result) => result.expect("owned HTTP server task failed"),
-            Err(_) => {
-                task.abort();
-                let _ = task.await;
-                panic!("owned HTTP server shutdown deadline");
-            }
-        }
-        self.task.take();
-    }
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
 }
 fn request(method: &str, path: &str, auth: &[&str], body: Body) -> Request<Body> {
     let mut r = Request::builder()

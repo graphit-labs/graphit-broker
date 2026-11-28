@@ -17,12 +17,6 @@ mod http;
     reason = "shared OIDC protocol fixtures supply native constants"
 )]
 mod oidc;
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(
-    dead_code,
-    reason = "shared TLS PostgreSQL fixture serves other contracts"
-)]
-mod support;
 use broker_control::{
     ControlError, LocalAuthPolicy, LocalAuthStep, LocalCaptcha, LocalCaptchaConfiguration,
     LocalMfaAttemptLimiter, LocalMfaAttemptPolicy, LocalPasswordAdmission,
@@ -31,6 +25,7 @@ use broker_control::{
 };
 use broker_presence::LocalLoginRuntime;
 use broker_security::{LocalAuthBinding, LocalAuthPurpose, LocalMfaProtector};
+use broker_test_support::postgres as support;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, num::NonZeroU32, path::Path, sync::Arc, time::Duration};
 use support::{deadline, n};

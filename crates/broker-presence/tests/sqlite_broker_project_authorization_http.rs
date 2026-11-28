@@ -1,5 +1,4 @@
 use axum::{
-    Router,
     body::{Body, Bytes},
     http::{Request, StatusCode, header},
 };
@@ -13,6 +12,7 @@ use broker_presence::{
     BrokerProjectAuthorizationHttpConfig, sqlite_broker_project_authorization_router,
 };
 use broker_security::{CredentialDigester, DigestLimits, TokenKind};
+use broker_test_support::server::Server;
 use http_body_util::BodyExt;
 use hyper::body::{Body as _, Frame};
 use hyper_util::rt::TokioIo;
@@ -26,7 +26,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
 const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
@@ -155,38 +155,6 @@ fn grant(db: &Connection, id: &str, kind: &str, principal: &str, caps: &[&str], 
 }
 fn input(project: &str, module: &str, action: &str) -> String {
     json!({"project_id":project,"module":module,"action":action}).to_string()
-}
-struct Server {
-    address: std::net::SocketAddr,
-    stop: tokio::sync::oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<()>,
-}
-impl Server {
-    async fn start(app: Router) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (stop, rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = rx.await;
-                })
-                .await
-                .unwrap();
-        });
-        Self {
-            address,
-            stop,
-            task,
-        }
-    }
-    async fn stop(self) {
-        self.stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(6), self.task)
-            .await
-            .unwrap()
-            .unwrap();
-    }
 }
 async fn exchange(
     address: std::net::SocketAddr,

@@ -6,11 +6,6 @@ mod commit;
 )]
 #[path = "support/oidc_exchange.rs"]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared actual TLS fixture supports independent suites"
-)]
-mod support;
 use broker_control::{
     BrokerAccessIssuer, BrokerAccessVerifier, CompletedLocalLogin, ControlError,
     DeviceAuthorizationCodes, DeviceAuthorizationPolicy, DeviceConsent, DeviceError as Error,
@@ -19,6 +14,7 @@ use broker_control::{
     ProjectResourceModule,
 };
 use broker_security::{LocalAuthBinding, LocalMfaProtector, TokenKind};
+use broker_test_support::postgres as support;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use oidc::{AUDIENCE, ISSUER, OidcFixture, PASSWORD};
 use serde_json::Value;

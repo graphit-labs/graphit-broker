@@ -19,12 +19,7 @@ mod federated;
     reason = "reads and writes share the actual native process and factor producers"
 )]
 mod native;
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(
-    dead_code,
-    reason = "shared owned PostgreSQL fixture supports other native contracts"
-)]
-mod support;
+use broker_test_support::postgres as support;
 #[path = "support/upstream.rs"]
 #[allow(
     dead_code,

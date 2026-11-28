@@ -19,11 +19,6 @@ mod cookie;
     reason = "shared genuine federated fixture also renders native HTTP configuration"
 )]
 mod federated;
-#[allow(
-    dead_code,
-    reason = "shared owned PostgreSQL fixture has other contract helpers"
-)]
-mod support;
 use broker_control::{
     AdminBrokerSessionError, AdminReadAuthentication, AdminServiceCredentialInput, AdminUserInput,
     AdminUsersError as Error, AdminUsersLimits, AdminUsersRequest, AdminUsersResult,
@@ -33,6 +28,7 @@ use broker_control::{
     PostgresControlStore, PreparedAdminLogin, PreparedOidcLogin, SystemAction,
 };
 use broker_security::LocalAuthBinding;
+use broker_test_support::postgres as support;
 use cookie::CookieFixture;
 use serde_json::{Value, json};
 use sqlx_core::{connection::Connection, executor::Executor};

@@ -9,5 +9,6 @@ license.workspace = true
 workspace = true
 
 [dev-dependencies]
+broker-test-support = { path = "../broker-test-support" }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
 tempfile = "=3.27.0"

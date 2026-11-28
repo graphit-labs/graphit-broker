@@ -1,5 +1,4 @@
-#[path = "support/sqlite_oidc_fixture.rs"]
-pub mod fixture;
+pub use broker_test_support::sqlite_oidc as fixture;
 use fixture::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -1,4 +1,3 @@
-mod support;
 use broker_control::{
     ControlError, FlowContinuation, InstanceInventory, InstanceOwner, InstanceProjectVersions,
     InstanceRegistrationError, InstanceRegistryError, LocalBearerKind, LocalBearerStateError,
@@ -6,6 +5,7 @@ use broker_control::{
     PresenceCapability, RegistrationChange, ResourceGrantReadError,
 };
 use broker_security::TokenKind;
+use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::{
     sync::Arc,

@@ -14,16 +14,12 @@ mod federated;
 )]
 #[path = "support/oidc_exchange.rs"]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared owned TLS SQL fixture serves multiple contracts"
-)]
-mod support;
 use broker_control::{
     BrokerAccessIssuer, BrokerAccessVerifier, ControlError, FlowContinuation,
     OidcAuthorizationError, OidcRefreshInput, OidcTokenExchangeError, OidcTokenExchangeInput,
     OidcTokenExchangePolicy, UpstreamBearerVerifier,
 };
+use broker_test_support::postgres as support;
 use browser::{BrowserIssuer, Fault};
 use federated as fed;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};

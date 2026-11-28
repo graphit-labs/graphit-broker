@@ -1,10 +1,3 @@
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture serves other suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
-mod support_aws;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
     BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
@@ -15,6 +8,8 @@ use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
     AwsStorageRouteConfig, IssuedStorageCredentials, PrivateStaticCredentials, StorageIssueError,
 };
+use broker_test_support::minio as support_aws;
+use broker_test_support::postgres as support;
 use futures_util::TryStreamExt;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use object_store::{

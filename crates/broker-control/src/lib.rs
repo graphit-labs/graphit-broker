@@ -12,8 +12,13 @@ extern crate self as broker_control;
 )]
 mod admin_cookie_fixture;
 mod admin_cookie_session;
+// Unit tests compile this crate twice over, so they include the shared fixture source
+// instead of linking broker-test-support (whose broker_control would be a distinct crate).
 #[cfg(test)]
-#[path = "../tests/support/mod.rs"]
+#[path = "../../broker-test-support/src/command.rs"]
+mod command;
+#[cfg(test)]
+#[path = "../../broker-test-support/src/postgres.rs"]
 #[allow(
     dead_code,
     reason = "shared owned PostgreSQL fixture for private CAPTCHA protocol tests"

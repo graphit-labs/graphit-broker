@@ -1,18 +1,15 @@
+use broker_test_support::native;
+const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
 #[path = "../../broker-control/tests/support/oidc_exchange.rs"]
 #[allow(
     dead_code,
     reason = "shared SQL producer fixture also serves contracts with a fixed issuer"
 )]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared TLS PostgreSQL fixture serves other suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
 use broker_control::BrokerAccessVerifier;
 use broker_now_wire::NowSnapshotData;
 use broker_security::TokenKind;
+use broker_test_support::postgres as support;
 use futures_util::{SinkExt, StreamExt};
 use oidc::{AUDIENCE, OidcFixture, PEPPER, RESOURCE, VERIFIER};
 use rcgen::KeyPair;
@@ -21,14 +18,10 @@ use sqlx_core::executor::Executor;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::Stdio,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use support::{deadline, n};
-use tokio::{
-    net::{TcpListener, TcpStream},
-    process::{Child, Command},
-};
+use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest},
@@ -106,55 +99,6 @@ fn write(root: &Path, yaml: &str) -> PathBuf {
     let path = root.join("config.yaml");
     std::fs::write(&path, yaml).unwrap();
     path
-}
-fn command() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_graphit-broker"));
-    c.kill_on_drop(true);
-    c
-}
-async fn start(path: &Path, addr: SocketAddr) -> Child {
-    let mut child = command()
-        .args(["--config", path.to_str().unwrap()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let end = deadline();
-    loop {
-        if reqwest::get(format!("http://{addr}/readyz"))
-            .await
-            .is_ok_and(|r| r.status().is_success())
-        {
-            return child;
-        }
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "native Broker exited before readiness"
-        );
-        assert!(Instant::now() < end, "native Broker readiness deadline");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-async fn stop(mut child: Child) {
-    #[cfg(unix)]
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &child.id().unwrap().to_string()])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    #[cfg(not(unix))]
-    child.kill().await.unwrap();
-    let exit = tokio::time::timeout(Duration::from_secs(20), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    #[cfg(unix)]
-    assert!(exit.success());
-    #[cfg(not(unix))]
-    let _ = exit;
 }
 async fn value(response: reqwest::Response) -> Value {
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
@@ -395,7 +339,7 @@ async fn broker_presence_server_http_ws_contract() {
     for section in [&native, &opaque] {
         write(root.path(), &format!("{base}{section}"));
         assert!(
-            command()
+            native::command(BROKER)
                 .args(["--config", path.to_str().unwrap(), "check-config"])
                 .output()
                 .await
@@ -431,7 +375,7 @@ async fn broker_presence_server_http_ws_contract() {
     .enumerate()
     {
         write(root.path(), &format!("{base}{bad}"));
-        let out = command()
+        let out = native::command(BROKER)
             .args(["--config", path.to_str().unwrap(), "check-config"])
             .output()
             .await
@@ -442,7 +386,7 @@ async fn broker_presence_server_http_ws_contract() {
         assert!(!root.path().join("volumes").exists());
     }
     write(root.path(), &format!("{base}{native}"));
-    let mut native_child = Some(start(&path, addr).await);
+    let mut native_child = Some(native::start(BROKER, &path, addr).await);
     let client = reqwest::Client::new();
     let code = f.code(true, true).await;
     let form = url::form_urlencoded::Serializer::new(String::new())
@@ -496,7 +440,7 @@ async fn broker_presence_server_http_ws_contract() {
     ] {
         let child = if opaque_mode {
             write(root.path(), &format!("{base}{section}"));
-            start(&path, addr).await
+            native::start(BROKER, &path, addr).await
         } else {
             native_child.take().unwrap()
         };
@@ -655,22 +599,22 @@ async fn broker_presence_server_http_ws_contract() {
             denied(&mut service, "unauthenticated", "revoked opaque service").await;
         }
         // The real binary receives SIGTERM while upgraded sockets remain live.
-        stop(child).await;
+        native::stop(child, true).await;
         closed(&mut live).await;
         closed(&mut reader).await;
         let rebound = TcpListener::bind(addr).await.unwrap();
         drop(rebound);
-        let restarted = start(&path, addr).await;
+        let restarted = native::start(BROKER, &path, addr).await;
         assert_eq!(own(addr, token, id).await.status(), 200);
         let (mut empty, view) = subscriber(addr, token, id).await;
         assert_eq!(view["instances"], json!([]));
         empty.close(None).await.unwrap();
-        stop(restarted).await;
+        native::stop(restarted, true).await;
     }
     // All projects are required; an empty inventory needs an explicit Any grant.
     policy(&mut f).await;
     write(root.path(), &format!("{base}{opaque}"));
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     assert_eq!(register(addr, ACCESS, "empty", &[]).await.status(), 403);
     grant(&mut f, "any", &["presence:publish", "presence:read"], &[]).await;
     assert_eq!(register(addr, ACCESS, "empty", &[]).await.status(), 201);
@@ -697,12 +641,12 @@ async fn broker_presence_server_http_ws_contract() {
             .status(),
         200
     );
-    stop(child).await;
+    native::stop(child, true).await;
     // A bind failure must exit after cleaning the newly created realtime owner.
     let held = TcpListener::bind(addr).await.unwrap();
     let out = tokio::time::timeout(
         Duration::from_secs(20),
-        command()
+        native::command(BROKER)
             .args(["--config", path.to_str().unwrap()])
             .output(),
     )
@@ -713,13 +657,13 @@ async fn broker_presence_server_http_ws_contract() {
     drop(held);
     for section in ["", "presence:\n  enabled: false\n"] {
         write(root.path(), &format!("{base}{section}"));
-        let child = start(&path, addr).await;
+        let child = native::start(BROKER, &path, addr).await;
         assert_eq!(own(addr, ACCESS, "empty").await.status(), 404);
         let Err(WsError::Http(reply)) = socket(addr, ACCESS).await else {
             panic!("disabled WS route must be absent")
         };
         assert_eq!(reply.status(), 404);
-        stop(child).await;
+        native::stop(child, true).await;
     }
     assert_eq!(f.token_count().await, ledger - 1);
     f.close().await;

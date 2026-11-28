@@ -1,11 +1,6 @@
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(
-    dead_code,
-    reason = "reuse genuine PostgreSQL TLS owner and lifecycle fixture"
-)]
-mod support;
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post as post_route};
 use broker_control::{BrokerAccessIssuer, BrokerAccessTokenInput};
+use broker_test_support::postgres as support;
 use graphit_ai::{
     context::InferenceContext, graphit_rerank::GraphitReranker, native_rerank::NativeRerankLimits,
 };

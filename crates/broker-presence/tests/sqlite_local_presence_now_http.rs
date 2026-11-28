@@ -1,3 +1,4 @@
+use broker_test_support::server::Server;
 #[allow(
     dead_code,
     reason = "shared SQLite opaque fixture serves additional administrative targets"
@@ -5,7 +6,6 @@
 #[path = "../../broker-control/tests/support/sqlite_admin_fixture.rs"]
 mod fixture;
 use axum::{
-    Router,
     body::Body,
     http::{Request, StatusCode, header},
 };
@@ -23,45 +23,13 @@ use hyper_util::rt::TokioIo;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest},
 };
 const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
-struct Server {
-    address: std::net::SocketAddr,
-    stop: tokio::sync::oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<()>,
-}
-impl Server {
-    async fn start(app: Router) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (stop, rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = rx.await;
-                })
-                .await
-                .unwrap();
-        });
-        Self {
-            address,
-            stop,
-            task,
-        }
-    }
-    async fn stop(self) {
-        self.stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(6), self.task)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-}
 // A canceled exchange must not detach its client-side connection driver.
 struct Driver(Option<tokio::task::JoinHandle<Result<(), hyper::Error>>>);
 impl Drop for Driver {

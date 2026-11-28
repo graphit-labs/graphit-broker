@@ -1,6 +1,5 @@
 //! A loopback STS AssumeRole endpoint, so credential issuance runs without a cloud account.
 //! It answers every POST with one fixed session; S3 itself is out of scope here.
-#![allow(dead_code, reason = "suites configure the route through YAML or JSON")]
 use axum::{
     Router,
     http::{StatusCode, header},

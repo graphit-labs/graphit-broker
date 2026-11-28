@@ -13,11 +13,6 @@ mod federated;
 )]
 #[path = "support/oidc_exchange.rs"]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL support also serves other native suites"
-)]
-mod support;
 use broker_control::{
     ConnectionLimits, ControlError, LocalAuthError, LocalAuthPolicy, LocalAuthStage, LocalAuthStep,
     LocalPasswordEngine, PendingLocalAuth, PostgresConfig, PostgresControlStore,
@@ -27,6 +22,7 @@ use broker_security::{
     CredentialDigest, CredentialDigester, LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher,
     TokenKind,
 };
+use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor};
 use sqlx_postgres::PgConnection;
 use std::{

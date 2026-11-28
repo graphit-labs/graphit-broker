@@ -22,13 +22,8 @@ mod http;
 )]
 #[path = "../../broker-control/tests/support/oidc_exchange.rs"]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared TLS SQL fixture supports independent contracts"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
 use broker_control::{BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier};
+use broker_test_support::postgres as support;
 use browser::{BrowserIssuer, Fault};
 use oidc::{AUDIENCE, OidcFixture, RESOURCE, VERIFIER};
 use serde_json::{Value, json};

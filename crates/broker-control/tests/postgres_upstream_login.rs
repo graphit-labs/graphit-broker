@@ -4,16 +4,12 @@ mod browser;
 mod commit;
 #[path = "support/browser_sql.rs"]
 mod sql;
-#[allow(
-    dead_code,
-    reason = "shared owned TLS PostgreSQL fixture methods serve the other SQL contracts"
-)]
-mod support;
 use broker_control::{
     FlowContinuation, FlowPurpose, UpstreamAccessPolicy, UpstreamBearerVerifier,
     UpstreamBrowserClaimsSource, UpstreamBrowserClient, UpstreamClaimSelectors,
     UpstreamLoginCallback, UpstreamLoginFailure, UpstreamProviderConfig, UpstreamReadLimits,
 };
+use broker_test_support::postgres as support;
 use browser::{BrowserIssuer, ClientAuth, ClientRegistration, Fault};
 use serde_json::{Value, json};
 use sqlx_core::connection::Connection;

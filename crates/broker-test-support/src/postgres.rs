@@ -1,4 +1,4 @@
-mod command;
+use crate::command;
 use broker_control::{
     ConnectionLimits, FlowLimits, PoolConfig, PostgresConfig, PostgresControlStore,
     PostgresCredentials, PostgresEndpoint,

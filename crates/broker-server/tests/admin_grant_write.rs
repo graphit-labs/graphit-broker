@@ -16,12 +16,7 @@ mod federated;
     reason = "read and write contracts share the actual binary and credential producers"
 )]
 mod native;
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL fixture includes additional native cases"
-)]
-mod support;
+use broker_test_support::postgres as support;
 #[path = "support/upstream.rs"]
 #[allow(
     dead_code,

@@ -1,9 +1,4 @@
 // Shared helpers also serve other active control tests.
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture has helpers used by other suites"
-)]
-mod support;
 use broker_control::{
     ConnectionLimits, ControlError, InstanceInventory, InstanceInventoryReadError as ReadError,
     InstanceOwner, InstanceProjectVersions, InstanceReadError, LocalBearerVerificationError,
@@ -11,6 +6,7 @@ use broker_control::{
     PresenceAuthorizationError as AuthError, ResourceGrantReadError,
 };
 use broker_security::TokenKind;
+use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::{
     num::NonZeroU16,

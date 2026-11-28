@@ -1,13 +1,9 @@
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture also serves other SQL suites"
-)]
-mod support;
 use broker_control::{
     ControlError, LocalAdministratorBootstrapError as Error, LocalPasswordEngine,
     PostgresControlStore, SqliteControlConfig, SqliteControlStore,
 };
 use broker_security::LocalPasswordHasher;
+use broker_test_support::postgres as support;
 use rusqlite::Connection as SqliteConnection;
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::{

@@ -1,5 +1,4 @@
 use axum::{
-    Router,
     body::Bytes,
     http::{Request, StatusCode, header},
 };
@@ -15,6 +14,7 @@ use broker_presence::{
     sqlite_broker_instance_inventory_router, sqlite_broker_realtime_router,
 };
 use broker_security::{CredentialDigester, DigestLimits};
+use broker_test_support::server::Server;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
@@ -27,7 +27,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest},
@@ -182,49 +182,6 @@ fn assert_mask(wire: &Value, bits: u8) {
     NowSnapshotData::decode(&bytes, n(bytes.len())).unwrap();
 }
 
-struct Server {
-    address: std::net::SocketAddr,
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
-    task: Option<tokio::task::JoinHandle<()>>,
-}
-impl Server {
-    async fn start(app: Router) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (stop, rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = rx.await;
-                })
-                .await
-                .unwrap();
-        });
-        Self {
-            address,
-            stop: Some(stop),
-            task: Some(task),
-        }
-    }
-    async fn stop(mut self) {
-        let _ = self.stop.take().unwrap().send(());
-        tokio::time::timeout(Duration::from_secs(5), self.task.as_mut().unwrap())
-            .await
-            .unwrap()
-            .unwrap();
-        self.task.take();
-    }
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
-}
 async fn serve(
     f: &Fixture,
     signer: &Signer,

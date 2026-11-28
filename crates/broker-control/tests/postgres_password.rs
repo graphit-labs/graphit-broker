@@ -1,13 +1,9 @@
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL support also serves other native suites"
-)]
-mod support;
 use broker_control::{
     ConnectionLimits, ControlError, LocalPasswordEngine, LocalPasswordVerificationError,
     PostgresConfig, PostgresControlStore, PostgresCredentials, PostgresEndpoint,
 };
 use broker_security::LocalPasswordHasher;
+use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor};
 use sqlx_postgres::PgConnection;
 use std::{

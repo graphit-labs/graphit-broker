@@ -18,13 +18,8 @@ mod http;
 )]
 #[path = "../../broker-control/tests/support/oidc_exchange.rs"]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared real PostgreSQL fixture supports multiple suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
 use broker_control::BrokerAccessVerifier;
+use broker_test_support::postgres as support;
 use browser::{BrowserIssuer, Fault};
 use federated as fed;
 use oidc::{AUDIENCE, OidcFixture, RESOURCE, VERIFIER};

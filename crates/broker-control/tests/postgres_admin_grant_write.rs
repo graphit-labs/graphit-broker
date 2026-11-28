@@ -7,11 +7,7 @@ mod commit;
     reason = "shared genuine password/MFA fixture serves other contracts"
 )]
 mod cookie;
-#[allow(
-    dead_code,
-    reason = "shared owned PostgreSQL fixture serves other contracts"
-)]
-mod support;
+use broker_test_support::postgres as support;
 
 use broker_control::{
     AdminBrokerSessionError, AdminGrantError, AdminGrantInput, AdminGrantRequest, AdminGrantRoutes,

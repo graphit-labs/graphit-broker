@@ -1,13 +1,12 @@
 #[path = "support/browser_upstream.rs"]
 pub mod browser;
-#[path = "support/sqlite_oidc_fixture.rs"]
-pub mod fixture;
 use broker_control::{
     FlowContinuation, OidcUserInfoError, UpstreamAccessPolicy, UpstreamBearerVerifier,
     UpstreamBrowserClaimsSource, UpstreamBrowserClient, UpstreamClaimSelectors,
     UpstreamLoginCallback, UpstreamLoginFailure, UpstreamProviderConfig, UpstreamReadLimits,
     VerifiedUpstreamLogin,
 };
+pub use broker_test_support::sqlite_oidc as fixture;
 use browser::{BrowserIssuer, ClientAuth, ClientRegistration};
 use fixture::*;
 pub fn client(id: &str) -> UpstreamBrowserClient {

@@ -44,6 +44,7 @@ zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+broker-test-support = { path = "../broker-test-support" }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 rustls-pki-types = { version = "=1.15.1", features = ["std"] }

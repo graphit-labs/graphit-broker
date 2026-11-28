@@ -22,9 +22,7 @@ mod http;
 #[path = "../../broker-control/tests/support/oidc_exchange.rs"]
 #[allow(dead_code, reason = "shared SQL fixture covers producer contracts")]
 mod oidc;
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(dead_code, reason = "shared PostgreSQL fixture covers other contracts")]
-mod support;
+use broker_test_support::postgres as support;
 #[path = "support/oidc_browser_ui.rs"]
 mod ui;
 use broker_control::{BrokerAccessIssuer, LocalPasswordEngine};

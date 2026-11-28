@@ -1,8 +1,3 @@
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture serves other suites"
-)]
-mod support;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
     BrokerAccessError, BrokerAccessVerifier, BrokerPresenceAuthorizationError as Native,
@@ -13,6 +8,7 @@ use broker_control::{
     StorageScope,
 };
 use broker_security::TokenKind;
+use broker_test_support::postgres as support;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde_json::{Value, json};
 use sqlx_core::{connection::Connection, executor::Executor};

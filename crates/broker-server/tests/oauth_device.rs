@@ -5,14 +5,9 @@ mod http;
 #[path = "../../broker-control/tests/support/oidc_exchange.rs"]
 #[allow(dead_code, reason = "shared SQL fixture covers producer contracts")]
 mod oidc;
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(
-    dead_code,
-    reason = "shared TLS PostgreSQL fixture covers other contracts"
-)]
-mod support;
 use broker_control::LocalPasswordEngine;
 use broker_security::LocalPasswordHasher;
+use broker_test_support::postgres as support;
 use graphit_auth::broker::{
     BrokerPolicy, BrokerRequestContext, BrokerVerifier, JsonLimits, VerifierLimits,
     oauth::{NativeOAuth, OAuthLimits},

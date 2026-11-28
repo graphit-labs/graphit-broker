@@ -12,13 +12,8 @@ mod http;
     reason = "shared genuine LOCAL fixture supports independent contracts"
 )]
 mod oidc;
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture supports independent contracts"
-)]
-mod support;
 use broker_control::BrokerAccessVerifier;
+use broker_test_support::postgres as support;
 use oidc::{AUDIENCE, OidcFixture, RESOURCE, VERIFIER};
 use sqlx_core::executor::Executor;
 use std::{

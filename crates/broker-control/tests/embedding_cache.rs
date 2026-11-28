@@ -1,15 +1,11 @@
 #[path = "../../broker-server/tests/support/admin_read_commit.rs"]
 mod commit;
-#[allow(
-    dead_code,
-    reason = "the shared PostgreSQL fixture also serves other native SQL targets"
-)]
-mod support;
 use broker_control::{
     ConnectionLimits, EmbeddingCacheEntry, EmbeddingCacheError, EmbeddingCacheKey,
     EmbeddingCacheLimits, EmbeddingCacheProvenance, EmbeddingCacheWrite, PostgresConfig,
     PostgresControlStore, PostgresCredentials, PostgresEndpoint,
 };
+use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::num::NonZeroU16;
 use support::{deadline, n};

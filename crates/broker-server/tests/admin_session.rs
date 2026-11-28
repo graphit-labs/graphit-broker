@@ -1,11 +1,8 @@
+use broker_test_support::native;
+const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
 #[path = "../../broker-control/tests/support/oidc_exchange.rs"]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared real TLS PostgreSQL fixture serves other suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
+use broker_test_support::postgres as support;
 #[path = "support/upstream.rs"]
 mod upstream;
 #[path = "support/upstream_commit.rs"]
@@ -19,14 +16,10 @@ use sqlx_core::executor::Executor;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::Stdio,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use support::{deadline, n};
-use tokio::{
-    net::TcpStream,
-    process::{Child, Command},
-};
+use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 fn yaml(address: SocketAddr, pg: u16, issuer: &str) -> String {
     let base = include_str!("fixtures/broker-server.yaml")
@@ -86,55 +79,6 @@ fn write(root: &Path, yaml: &str) -> PathBuf {
     std::fs::write(&path, yaml).unwrap();
     path
 }
-fn command() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_graphit-broker"));
-    c.kill_on_drop(true);
-    c
-}
-async fn start(path: &Path, address: SocketAddr) -> Child {
-    let mut child = command()
-        .args(["--config", path.to_str().unwrap()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let end = deadline();
-    loop {
-        if reqwest::get(format!("http://{address}/readyz"))
-            .await
-            .is_ok_and(|r| r.status().is_success())
-        {
-            return child;
-        }
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "native Broker exited before readiness"
-        );
-        assert!(Instant::now() < end, "native Broker did not become ready");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-async fn stop(mut child: Child) {
-    #[cfg(unix)]
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &child.id().unwrap().to_string()])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    #[cfg(not(unix))]
-    child.kill().await.unwrap();
-    let exit = tokio::time::timeout(Duration::from_secs(20), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    #[cfg(unix)]
-    assert!(exit.success());
-    #[cfg(not(unix))]
-    let _ = exit;
-}
 fn body(code: &str, dynamic: bool, verifier: &str) -> String {
     let mut form = url::form_urlencoded::Serializer::new(String::new());
     form.append_pair("grant_type", "authorization_code")
@@ -193,7 +137,7 @@ async fn broker_admin_session_http_contract() {
     let config = yaml(addr, f.fixture.port, &origin);
     let path = write(root.path(), &config);
     // Validate the actual CLI before any pool or socket effect.
-    let checked = command()
+    let checked = native::command(BROKER)
         .args(["--config", path.to_str().unwrap(), "check-config"])
         .output()
         .await
@@ -218,7 +162,7 @@ async fn broker_admin_session_http_contract() {
         config.replace("  roles: 16", "  roles: 16\n  roles: 17"),
     ] {
         write(root.path(), &bad);
-        let out = command()
+        let out = native::command(BROKER)
             .args(["--config", path.to_str().unwrap(), "check-config"])
             .output()
             .await
@@ -229,7 +173,7 @@ async fn broker_admin_session_http_contract() {
         assert!(!root.path().join("volumes").exists());
     }
     write(root.path(), &config);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let client = reqwest::Client::new();
     let url = format!("http://{addr}/admin/api/v1/session");
     error(
@@ -462,7 +406,7 @@ async fn broker_admin_session_http_contract() {
             .as_secs()
             >= claims["exp"].as_u64().unwrap()
     );
-    stop(child).await;
+    native::stop(child, true).await;
     // Explicit disable removes the route; it does not create a permissive fallback.
     write(
         root.path(),
@@ -471,9 +415,9 @@ async fn broker_admin_session_http_contract() {
             "administration:\n  enabled: false",
         ),
     );
-    let disabled = start(&path, addr).await;
+    let disabled = native::start(BROKER, &path, addr).await;
     assert_eq!(admin(addr, &access).await.status(), 404);
-    stop(disabled).await;
+    native::stop(disabled, true).await;
     f.close().await;
 }
 
@@ -491,7 +435,7 @@ async fn broker_admin_local_bearer_http_contract() {
     );
     let path = write(root.path(), &config);
     assert!(
-        command()
+        native::command(BROKER)
             .args(["--config", path.to_str().unwrap(), "check-config"])
             .output()
             .await
@@ -518,7 +462,7 @@ async fn broker_admin_local_bearer_http_contract() {
         ),
     ] {
         write(root.path(), &bad);
-        let out = command()
+        let out = native::command(BROKER)
             .args(["--config", path.to_str().unwrap(), "check-config"])
             .output()
             .await
@@ -530,7 +474,7 @@ async fn broker_admin_local_bearer_http_contract() {
     }
     seed_opaque_admin_credentials(&mut f).await;
     write(root.path(), &config);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let client = reqwest::Client::new();
     let url = format!("http://{addr}/admin/api/v1/session");
     let access = "gb_at_admin-http-fixture";
@@ -691,7 +635,7 @@ async fn broker_admin_local_bearer_http_contract() {
         .unwrap();
     error(admin(addr, access).await, 401, "admin_unauthorized").await;
     assert_eq!(admin(addr, &jwt).await.status(), 200);
-    stop(child).await;
+    native::stop(child, true).await;
     write(
         root.path(),
         &config.replace(
@@ -699,10 +643,10 @@ async fn broker_admin_local_bearer_http_contract() {
             "  local_bearer:\n    enabled: false",
         ),
     );
-    let local_off = start(&path, addr).await;
+    let local_off = native::start(BROKER, &path, addr).await;
     error(admin(addr, service).await, 401, "admin_unauthorized").await;
     assert_eq!(admin(addr, &jwt).await.status(), 200);
-    stop(local_off).await;
+    native::stop(local_off, true).await;
     write(
         root.path(),
         &config.replace(
@@ -710,9 +654,9 @@ async fn broker_admin_local_bearer_http_contract() {
             "administration:\n  enabled: false",
         ),
     );
-    let all_off = start(&path, addr).await;
+    let all_off = native::start(BROKER, &path, addr).await;
     assert_eq!(admin(addr, service).await.status(), 404);
-    stop(all_off).await;
+    native::stop(all_off, true).await;
     f.close().await;
 }
 async fn seed_opaque_admin_credentials(f: &mut OidcFixture) {
@@ -769,7 +713,7 @@ async fn broker_admin_upstream_bearer_http_contract() {
         );
     let path = write(root.path(), &config);
     assert!(
-        command()
+        native::command(BROKER)
             .args(["--config", path.to_str().unwrap(), "check-config"])
             .output()
             .await
@@ -798,7 +742,7 @@ async fn broker_admin_upstream_bearer_http_contract() {
         config.replace(&op.issuer, &origin),
     ] {
         write(root.path(), &bad);
-        let out = command()
+        let out = native::command(BROKER)
             .args(["--config", path.to_str().unwrap(), "check-config"])
             .output()
             .await
@@ -810,7 +754,7 @@ async fn broker_admin_upstream_bearer_http_contract() {
     }
     seed_opaque_admin_credentials(&mut f).await;
     write(root.path(), &config);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let claims = op.claims();
     let token = op.sign(&claims, "upstream-key", "at+jwt");
     let client = reqwest::Client::new();
@@ -1304,14 +1248,14 @@ async fn broker_admin_upstream_bearer_http_contract() {
     let rotated = op.sign(&op.claims(), "rotated-key", "at+jwt");
     assert_eq!(admin(addr, &rotated).await.status(), 200);
     assert_eq!(admin(addr, &token).await.status(), 401);
-    stop(child).await;
+    native::stop(child, true).await;
     // Claim roles replace current SQL assignments, even when missing or empty.
     let claim_config = config.replace(
         "        scope: scope",
         "        roles: '$.realm_access.roles[*]'\n        scope: scope",
     );
     write(root.path(), &claim_config);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     sqlx_core::query::query(
         "INSERT INTO public.role_assignments(subject,role,created_at) VALUES($1,'admin',0)",
     )
@@ -1346,11 +1290,11 @@ async fn broker_admin_upstream_bearer_http_contract() {
             .iter()
             .any(|v| v == "*")
     );
-    stop(child).await;
+    native::stop(child, true).await;
     let marker_config=config.replace("        type: resource_audience\n        id_token_audiences: [broker-browser]",
         "        type: signed_marker\n        typ: at+jwt\n        claim:\n          selector: token_use\n          value: access");
     write(root.path(), &marker_config);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let claims = op.claims();
     assert_eq!(
         admin(addr, &op.sign(&claims, "rotated-key", "at+jwt"))
@@ -1372,11 +1316,11 @@ async fn broker_admin_upstream_bearer_http_contract() {
             .status(),
         401
     );
-    stop(child).await;
+    native::stop(child, true).await;
     let timed = config.replace("      request_timeout: 5s", "      request_timeout: 50ms");
     write(root.path(), &timed);
     op.delay(Duration::from_millis(200));
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let token = op.sign(&op.claims(), "rotated-key", "at+jwt");
     assert_eq!(
         admin(addr, &token).await.status(),
@@ -1384,10 +1328,10 @@ async fn broker_admin_upstream_bearer_http_contract() {
         "one captured discovery/JWKS deadline"
     );
     op.delay(Duration::ZERO);
-    stop(child).await;
+    native::stop(child, true).await;
     let short_cache = config.replace("      cache_max_age: 5m", "      cache_max_age: 1s");
     write(root.path(), &short_cache);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let token = op.sign(&op.claims(), "rotated-key", "at+jwt");
     assert_eq!(admin(addr, &token).await.status(), 200);
     let wrong_offline = bad_signature.sign(&op.claims(), "rotated-key", "at+jwt");
@@ -1414,6 +1358,6 @@ async fn broker_admin_upstream_bearer_http_contract() {
         503,
         "expired cache has no offline fallback"
     );
-    stop(child).await;
+    native::stop(child, true).await;
     f.store.shutdown(deadline()).await.unwrap();
 }

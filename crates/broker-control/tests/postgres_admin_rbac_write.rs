@@ -7,15 +7,11 @@ mod commit;
     reason = "genuine shared password/MFA fixture also serves other contracts"
 )]
 mod cookie;
-#[allow(
-    dead_code,
-    reason = "shared owned PostgreSQL fixture includes other contract helpers"
-)]
-mod support;
 use broker_control::{
     AdminBrokerSessionError, AdminRbacError, AdminRbacRequest, AdminReadAuthentication,
     ControlError, PostgresControlStore, SystemAction,
 };
+use broker_test_support::postgres as support;
 use cookie::CookieFixture;
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::time::{Duration, Instant};

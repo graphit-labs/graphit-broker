@@ -1,16 +1,12 @@
 #[path = "support/oidc_exchange.rs"]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared actual PostgreSQL TLS fixture supports multiple suites"
-)]
-mod support;
 use broker_control::{
     BrokerAccessIssuer, BrokerAccessVerifier, ControlError, OidcRefreshInput,
     OidcTokenExchangeError as Error, OidcTokenExchangeInput, OidcTokenExchangePolicy,
     OidcTokenExchangeResult,
 };
 use broker_security::TokenKind;
+use broker_test_support::postgres as support;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use oidc::{AUDIENCE, ISSUER, OidcFixture, RESOURCE, VERIFIER};
 use serde_json::Value;

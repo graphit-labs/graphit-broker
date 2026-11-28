@@ -1,11 +1,6 @@
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(
-    dead_code,
-    reason = "reuse the existing native PostgreSQL TLS lifecycle fixture"
-)]
-mod support;
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post as post_route};
 use broker_control::{BrokerAccessIssuer, BrokerAccessTokenInput};
+use broker_test_support::postgres as support;
 use rcgen::KeyPair;
 use serde_json::{Value, json};
 use sqlx_core::{connection::Connection, executor::Executor};

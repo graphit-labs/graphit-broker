@@ -11,12 +11,7 @@ mod http;
     reason = "shared SQL fixture also covers producer contracts"
 )]
 mod oidc;
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL fixture also covers other contracts"
-)]
-mod support;
+use broker_test_support::postgres as support;
 
 use broker_control::{BrokerAccessTokenInput, LocalPasswordEngine};
 use broker_security::LocalPasswordHasher;

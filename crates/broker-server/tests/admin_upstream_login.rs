@@ -1,4 +1,6 @@
 //! Native H3 adapters: actual binary, TLS NOSUPERUSER SQL and HTTPS OIDC issuer.
+use broker_test_support::native;
+const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
 #[allow(
     dead_code,
     reason = "shared HTTPS producer also serves H1 fault contracts"
@@ -13,12 +15,7 @@ mod browser;
 mod browser_sql;
 #[path = "support/admin_read_commit.rs"]
 mod commit;
-#[allow(
-    dead_code,
-    reason = "shared owned PostgreSQL fixtures serve multiple suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
+use broker_test_support::postgres as support;
 use browser::{BrowserIssuer, ClientAuth, ClientRegistration, Fault};
 use browser_sql::BrowserSql;
 use rcgen::KeyPair;
@@ -28,11 +25,10 @@ use sqlx_core::executor::Executor;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -93,55 +89,6 @@ fn configuration(addr: SocketAddr, pg: u16, issuer: &BrowserIssuer) -> String {
         .replace("  cookie_secure: true", "  cookie_secure: false");
     format!("{base}{cookie}")
 }
-fn command() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_graphit-broker"));
-    c.kill_on_drop(true);
-    c
-}
-async fn start(config: &Path, addr: SocketAddr) -> Child {
-    let mut child = command()
-        .args(["--config", config.to_str().unwrap()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let end = support::deadline();
-    loop {
-        if reqwest::get(format!("http://{addr}/readyz"))
-            .await
-            .is_ok_and(|r| r.status().is_success())
-        {
-            return child;
-        }
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "native Broker exited before readiness"
-        );
-        assert!(Instant::now() < end, "native Broker must become ready");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-async fn stop(mut child: Child) {
-    #[cfg(unix)]
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &child.id().unwrap().to_string()])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    #[cfg(not(unix))]
-    child.kill().await.unwrap();
-    let status = tokio::time::timeout(Duration::from_secs(25), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    #[cfg(unix)]
-    assert!(status.success(), "native server must drain and close");
-    #[cfg(not(unix))]
-    let _ = status;
-}
 async fn assign_admin(admin: &mut sqlx_postgres::PgConnection, issuer: &str) {
     sqlx_core::query::query(
         "INSERT INTO public.role_assignments(subject,role,created_at) VALUES($1,'admin',0)",
@@ -201,7 +148,7 @@ impl Native {
         };
         let path = root.path().join("config.yaml");
         private_file(&path, config.as_bytes());
-        let child = Some(start(&path, addr).await);
+        let child = Some(native::start(BROKER, &path, addr).await);
         Self {
             sql,
             issuer,
@@ -277,12 +224,12 @@ impl Native {
         Url::parse(response.headers()["location"].to_str().unwrap()).unwrap()
     }
     async fn restart(&mut self, config: String) {
-        stop(self.child.take().unwrap()).await;
+        native::stop(self.child.take().unwrap(), true).await;
         private_file(&self.path, config.as_bytes());
-        self.child = Some(start(&self.path, self.addr).await);
+        self.child = Some(native::start(BROKER, &self.path, self.addr).await);
     }
     async fn close(mut self) {
-        stop(self.child.take().unwrap()).await;
+        native::stop(self.child.take().unwrap(), true).await;
         self.issuer.close().await;
         self.sql.close().await;
         self.root.close().unwrap();
@@ -773,7 +720,7 @@ async fn broker_admin_upstream_login_configuration_contract() {
     );
     assert_eq!(rows(&mut h.sql.admin, "flow").await, 0);
     assert_eq!(rows(&mut h.sql.admin, "session").await, 0);
-    stop(h.child.take().unwrap()).await;
+    native::stop(h.child.take().unwrap(), true).await;
     let absent = address();
     let network = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = h
@@ -788,7 +735,7 @@ async fn broker_admin_upstream_login_configuration_contract() {
         );
     private_file(&h.path, config.as_bytes());
     assert!(
-        command()
+        native::command(BROKER)
             .args(["--config", h.path.to_str().unwrap(), "check-config"])
             .output()
             .await
@@ -833,7 +780,7 @@ async fn broker_admin_upstream_login_configuration_contract() {
     for (case, config) in invalid {
         private_file(&h.path, &serde_json::to_vec(&config).unwrap());
         assert!(
-            !command()
+            !native::command(BROKER)
                 .args(["--config", h.path.to_str().unwrap(), "check-config"])
                 .output()
                 .await

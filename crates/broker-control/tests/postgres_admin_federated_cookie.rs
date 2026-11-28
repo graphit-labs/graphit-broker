@@ -8,11 +8,6 @@ mod browser;
 mod commit;
 #[path = "support/browser_sql.rs"]
 mod sql;
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL fixture also serves the other SQL contracts"
-)]
-mod support;
 use broker_control::{
     ADMIN_COOKIE_MAX_LIFETIME, AdminBrokerSessionLimits, AdminCookieSessionError as Error,
     AdminCookieSessionLimits, AdminCookieSessionPolicy, ControlError, FlowContinuation,
@@ -21,6 +16,7 @@ use broker_control::{
     UpstreamBrowserClient, UpstreamClaimSelectors, UpstreamLoginCallback, UpstreamProviderConfig,
     UpstreamReadLimits, VerifiedUpstreamLogin,
 };
+use broker_test_support::postgres as support;
 use browser::{BrowserIssuer, ClientAuth, ClientRegistration, Fault};
 use serde_json::json;
 use sqlx_core::{connection::Connection, executor::Executor};

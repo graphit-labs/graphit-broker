@@ -1,4 +1,4 @@
-mod support;
+use broker_test_support::postgres as support;
 
 use broker_control::{
     ConnectionLimits, ControlError, IdentityReadLimits, LocalIdentityRead, LocalIdentityReference,

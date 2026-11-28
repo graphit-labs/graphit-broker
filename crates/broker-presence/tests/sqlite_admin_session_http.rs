@@ -4,18 +4,12 @@
     reason = "shared genuine protocol fixtures cover both consumer targets"
 )]
 mod ingress;
-#[path = "support/sqlite_oidc_fixture.rs"]
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "existing TCP transport supports the established OIDC journeys"
-)]
-mod transport;
 use broker_control::FlowPurpose;
 use broker_presence::{
     AdminCookieHttpConfig, AdminLocalBearerHttpConfig, AdminSessionHttpConfig,
     sqlite_admin_session_router_with_cookie,
 };
+use broker_test_support::sqlite_oidc as transport;
 use hyper::http::header;
 use ingress as s;
 use ingress::fixture::*;

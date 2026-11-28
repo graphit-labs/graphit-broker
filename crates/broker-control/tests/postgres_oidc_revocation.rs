@@ -4,17 +4,13 @@
     reason = "shared genuine LOCAL fixture retains independent inspection helpers"
 )]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture supports other suites"
-)]
-mod support;
 use broker_control::{
     BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, ControlError,
     OidcRefreshInput, OidcRevocationInput, OidcTokenExchangeError as Error, OidcTokenExchangeInput,
     OidcTokenExchangePolicy, OidcTokenExchangeResult, PostgresControlStore,
 };
 use broker_security::{CredentialDigester, DigestLimits, TokenKind};
+use broker_test_support::postgres as support;
 use oidc::{AUDIENCE, ISSUER, OidcFixture, RESOURCE, VERIFIER};
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::{

@@ -1,9 +1,9 @@
-mod support;
 use broker_control::{
     ConnectionLimits, ControlError, IdentityReadLimits, LocalIdentityKind, LocalIdentityRead,
     LocalIdentityReference, LocalIdentitySnapshot, LocalIdentityUnavailable, PostgresConfig,
     PostgresControlStore, PostgresCredentials, PostgresEndpoint, SystemAction,
 };
+use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor};
 use sqlx_postgres::PgConnection;
 use std::{

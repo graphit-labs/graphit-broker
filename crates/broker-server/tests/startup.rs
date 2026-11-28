@@ -1,14 +1,10 @@
-#[path = "support/sts.rs"]
-mod sts;
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture also serves other SQL suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
+use broker_test_support::native;
+const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
 use broker_control::{BrokerAccessIssuer, BrokerAccessTokenInput};
 use broker_security::{CredentialDigester, DigestLimits, TokenKind};
 use broker_server::{ServerError, load_config};
+use broker_test_support::postgres as support;
+use broker_test_support::sts;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
 use serde_json::{Value, json};
 use sqlx_core::{connection::Connection, executor::Executor};
@@ -16,14 +12,12 @@ use sqlx_postgres::PgConnection;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::Stdio,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use support::{Fixture, deadline, n};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    process::{Child, Command},
 };
 use zeroize::Zeroizing;
 const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
@@ -135,13 +129,8 @@ fn write_config(root: &Path, config: &str) -> PathBuf {
     std::fs::write(&file, config).unwrap();
     file
 }
-fn command() -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_graphit-broker"));
-    cmd.kill_on_drop(true);
-    cmd
-}
 async fn check(path: &Path) -> std::process::Output {
-    command()
+    native::command(BROKER)
         .args(["--config", path.to_str().unwrap(), "check-config"])
         .output()
         .await
@@ -166,7 +155,7 @@ async fn actual_cli_configuration_without_effects() {
     )
     .unwrap();
     write_config(root.path(), &example.replace('\n', "\r\n"));
-    let out = command()
+    let out = native::command(BROKER)
         .args(["--config", path.to_str().unwrap(), "check-config"])
         .env("BROKER_DATABASE_PASSWORD", "ephemeral-password")
         .env("BROKER_PEPPER", PEPPER)
@@ -175,14 +164,18 @@ async fn actual_cli_configuration_without_effects() {
         .unwrap();
     assert!(out.status.success());
     write_config(root.path(), &config);
-    let version = command().arg("--version").output().await.unwrap();
+    let version = native::command(BROKER)
+        .arg("--version")
+        .output()
+        .await
+        .unwrap();
     assert!(version.status.success());
     assert!(
         String::from_utf8(version.stdout)
             .unwrap()
             .starts_with("graphit-broker 0.1.0")
     );
-    let default = command()
+    let default = native::command(BROKER)
         .env("GRAPHIT_BROKER_CONFIG", &path)
         .arg("check-config")
         .output()
@@ -195,7 +188,7 @@ async fn actual_cli_configuration_without_effects() {
         std::fs::copy(root.path().join(name), global.join(name)).unwrap();
     }
     std::fs::write(global.join("config.yaml"), &config).unwrap();
-    let default = command()
+    let default = native::command(BROKER)
         .env_remove("GRAPHIT_BROKER_CONFIG")
         .env("GRAPHIT_GLOBAL_DIR", root.path().join("global"))
         .arg("check-config")
@@ -292,7 +285,7 @@ async fn actual_cli_configuration_without_effects() {
             .unwrap(),
         format!("Error: {}.", ServerError::Key)
     );
-    let out = command()
+    let out = native::command(BROKER)
         .args(["--config", path.to_str().unwrap()])
         .output()
         .await
@@ -312,7 +305,7 @@ async fn actual_cli_configuration_without_effects() {
         load_config(&path).await.err(),
         Some(ServerError::Certificate)
     );
-    let out = command()
+    let out = native::command(BROKER)
         .args(["--config", path.to_str().unwrap()])
         .output()
         .await
@@ -328,7 +321,7 @@ async fn actual_cli_configuration_without_effects() {
     );
     std::fs::remove_file(root.path().join("signing.pk8")).unwrap();
     assert_eq!(load_config(&path).await.err(), Some(ServerError::Key));
-    let out = command()
+    let out = native::command(BROKER)
         .args(["--config", path.to_str().unwrap()])
         .output()
         .await
@@ -430,56 +423,6 @@ fn native(issuer: &BrokerAccessIssuer) -> Zeroizing<String> {
         .unwrap()
         .into()
 }
-async fn start(path: &Path, address: SocketAddr) -> Child {
-    let mut child = command()
-        .args(["--config", path.to_str().unwrap()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let limit = deadline();
-    let client = reqwest::Client::new();
-    loop {
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "native bin exited before ready"
-        );
-        if let Ok(response) = client.get(format!("http://{address}/readyz")).send().await
-            && response.status().is_success()
-        {
-            break;
-        }
-        assert!(Instant::now() < limit, "native server startup deadline");
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
-    child
-}
-async fn terminate(child: Child) {
-    stop(child, true).await;
-}
-async fn stop(mut child: Child, success: bool) {
-    #[cfg(unix)]
-    {
-        let result = Command::new("kill")
-            .args(["-TERM", &child.id().unwrap().to_string()])
-            .output()
-            .await
-            .unwrap();
-        assert!(result.status.success());
-    }
-    #[cfg(not(unix))]
-    {
-        child.start_kill().unwrap();
-    }
-    let exit = tokio::time::timeout(Duration::from_secs(8), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    #[cfg(unix)]
-    assert_eq!(exit.success(), success, "native shutdown result");
-    #[cfg(not(unix))]
-    let _ = (exit, success);
-}
 async fn credentials(address: SocketAddr, bearer: &str) -> Value {
     let reply = reqwest::Client::new()
         .post(format!("http://{address}/v1/s3/credentials"))
@@ -516,7 +459,7 @@ async fn broker_storage_server_startup_contract() {
     );
     let path = write_config(root.path(), &config);
     assert!(check(&path).await.status.success());
-    let child = start(&path, address).await;
+    let child = native::start(BROKER, &path, address).await;
     seed(&mut sql).await;
     let jwt = native(&issuer);
     let client = reqwest::Client::new();
@@ -569,7 +512,7 @@ async fn broker_storage_server_startup_contract() {
         );
     }
     assert!(
-        command()
+        native::command(BROKER)
             .args(["healthcheck", "--url", &format!("http://{address}/healthz")])
             .output()
             .await
@@ -584,7 +527,7 @@ async fn broker_storage_server_startup_contract() {
         .unwrap();
     let mut response = [0; 1024];
     assert!(keepalive.read(&mut response).await.unwrap() > 0);
-    terminate(child).await;
+    native::stop(child, true).await;
     let mut output = Vec::new();
     tokio::time::timeout(Duration::from_secs(2), keepalive.read_to_end(&mut output))
         .await
@@ -593,7 +536,7 @@ async fn broker_storage_server_startup_contract() {
     assert!(TcpStream::connect(address).await.is_err());
     // Actual bind failure closes SQL.
     let occupied = tokio::net::TcpListener::bind(address).await.unwrap();
-    let out = command()
+    let out = native::command(BROKER)
         .args(["--config", path.to_str().unwrap()])
         .output()
         .await
@@ -611,7 +554,7 @@ async fn broker_storage_server_startup_contract() {
     write_config(root.path(), &config);
     let untrusted = ephemeral_ca();
     std::fs::write(root.path().join("ca.pem"), untrusted).unwrap();
-    let out = command()
+    let out = native::command(BROKER)
         .args(["--config", path.to_str().unwrap()])
         .output()
         .await
@@ -629,7 +572,7 @@ async fn broker_storage_server_startup_contract() {
     std::fs::write(root.path().join("ca.pem"), &f.ca).unwrap();
     let disabled = config.replace("enabled: true", "enabled: false");
     write_config(root.path(), &disabled);
-    let child = start(&path, address).await;
+    let child = native::start(BROKER, &path, address).await;
     let disabled = client
         .post(format!("http://{address}/v1/s3/credentials"))
         .body("invalid")
@@ -637,13 +580,13 @@ async fn broker_storage_server_startup_contract() {
         .await
         .unwrap();
     assert_eq!(disabled.status(), 404);
-    terminate(child).await;
+    native::stop(child, true).await;
     sql.close().await.unwrap();
     f.shutdown().unwrap();
     let plaintext = Fixture::new(false).await;
     let _issuer = files(root.path(), &plaintext.ca);
     write_config(root.path(), &yaml(address, plaintext.port));
-    let out = command()
+    let out = native::command(BROKER)
         .args(["--config", path.to_str().unwrap()])
         .output()
         .await

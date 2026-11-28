@@ -1,9 +1,4 @@
 // Shared TLS helpers are also used by other control suites.
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture serves other suites"
-)]
-mod support;
 use broker_control::{
     AuthorizedInstanceList, ConnectionLimits, ControlError, InstanceInventory,
     InstanceListError as ListError, InstanceListQuery, InstanceOwner, InstanceProjectVersions,
@@ -12,6 +7,7 @@ use broker_control::{
     ResourceGrantReadError,
 };
 use broker_security::TokenKind;
+use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::{
     num::NonZeroU16,

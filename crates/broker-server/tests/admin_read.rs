@@ -17,12 +17,7 @@ mod cookie;
 mod federated;
 #[path = "support/admin_native.rs"]
 mod native;
-#[allow(
-    dead_code,
-    reason = "shared owned PostgreSQL fixture also serves other suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
+use broker_test_support::postgres as support;
 #[allow(
     dead_code,
     reason = "shared HTTPS issuer supports additional rotation and fault contracts"

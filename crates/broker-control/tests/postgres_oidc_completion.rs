@@ -1,8 +1,3 @@
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture also serves other suites"
-)]
-mod support;
 use broker_control::{
     AuthorizedOidcAuthorization, CompletedLocalLogin, ConnectionLimits, ControlError,
     LocalAuthPolicy, LocalAuthStep, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy,
@@ -14,6 +9,7 @@ use broker_control::{
 use broker_security::{
     CredentialDigester, LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher, TokenKind,
 };
+use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor, row::Row};
 use sqlx_postgres::PgConnection;
 use std::{

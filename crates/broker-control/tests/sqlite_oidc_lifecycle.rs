@@ -1,9 +1,8 @@
-#[path = "support/sqlite_oidc_fixture.rs"]
-pub mod fixture;
 use broker_control::{
     BrokerAccessVerifier, OidcEndSessionInput, OidcIntrospectionError, OidcRevocationInput,
     OidcTokenExchangeResult,
 };
+pub use broker_test_support::sqlite_oidc as fixture;
 use fixture::*;
 
 async fn issued(f: &Fixture, dynamic: bool, user: &str) -> OidcTokenExchangeResult {

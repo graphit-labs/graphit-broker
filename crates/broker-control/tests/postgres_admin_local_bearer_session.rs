@@ -1,14 +1,10 @@
-#[allow(
-    dead_code,
-    reason = "shared real TLS PostgreSQL fixture serves other suites"
-)]
-mod support;
 use broker_control::{
     AdminBrokerSessionError as Error, AdminBrokerSessionLimits, AdminLocalBearerSession,
     BrokerAccessError, ConnectionLimits, ControlError, IdentityReadLimits, PostgresConfig,
     PostgresControlStore, PostgresCredentials, PostgresEndpoint,
 };
 use broker_security::TokenKind;
+use broker_test_support::postgres as support;
 use serde_json::json;
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::{

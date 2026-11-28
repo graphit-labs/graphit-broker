@@ -1,17 +1,7 @@
 //! Private Native and Web OAuth / SQL / STSv3 fixture for actual Hub consumers.
 //! Web mode composes the productive LOCAL browser, token and discovery producers.
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL support also serves other integration suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
-#[allow(
-    dead_code,
-    reason = "shared MinIO support also serves other integration suites"
-)]
-#[path = "../../broker-storage/tests/support_aws/mod.rs"]
-mod support_aws;
+use broker_test_support::minio as support_aws;
+use broker_test_support::postgres as support;
 // Reuse the canonical Server metadata producer without a fixture-only public API.
 #[allow(
     dead_code,
@@ -1585,14 +1575,14 @@ async fn main() -> std::process::ExitCode {
         if let Some(location) = panic.location() {
             let source = if location
                 .file()
-                .ends_with("broker-control/tests/support/mod.rs")
+                .ends_with("broker-test-support/src/postgres.rs")
             {
-                "crates/broker-control/tests/support/mod.rs"
+                "crates/broker-test-support/src/postgres.rs"
             } else if location
                 .file()
-                .ends_with("broker-storage/tests/support_aws/mod.rs")
+                .ends_with("broker-test-support/src/minio.rs")
             {
-                "crates/broker-storage/tests/support_aws/mod.rs"
+                "crates/broker-test-support/src/minio.rs"
             } else if location.file().ends_with("hub_storage_fixture.rs") {
                 "crates/broker-presence/examples/hub_storage_fixture.rs"
             } else {

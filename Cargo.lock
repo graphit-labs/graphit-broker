@@ -976,6 +976,7 @@ dependencies = [
  "broker-now-wire",
  "broker-security",
  "broker-store",
+ "broker-test-support",
  "chrono",
  "futures-util",
  "getrandom 0.4.3",
@@ -1036,6 +1037,7 @@ dependencies = [
  "broker-now-wire",
  "broker-security",
  "broker-storage",
+ "broker-test-support",
  "chrono",
  "form_urlencoded",
  "futures-util",
@@ -1102,6 +1104,7 @@ dependencies = [
  "broker-presence",
  "broker-security",
  "broker-storage",
+ "broker-test-support",
  "clap",
  "dirs",
  "futures-util",
@@ -1151,6 +1154,7 @@ dependencies = [
  "base64 0.22.1",
  "broker-control",
  "broker-security",
+ "broker-test-support",
  "futures-util",
  "getrandom 0.4.3",
  "jsonwebtoken",
@@ -1171,8 +1175,37 @@ dependencies = [
 name = "broker-store"
 version = "0.1.0"
 dependencies = [
+ "broker-test-support",
  "rusqlite",
  "tempfile",
+]
+
+[[package]]
+name = "broker-test-support"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "broker-control",
+ "broker-presence",
+ "broker-security",
+ "broker-storage",
+ "form_urlencoded",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jsonwebtoken",
+ "rcgen",
+ "reqwest",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.11.0",
+ "sqlx-core",
+ "sqlx-postgres",
+ "tempfile",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

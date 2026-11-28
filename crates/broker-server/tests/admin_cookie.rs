@@ -1,3 +1,5 @@
+use broker_test_support::native;
+const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
 #[path = "support/upstream_commit.rs"]
 mod commit;
 #[allow(
@@ -6,12 +8,7 @@ mod commit;
 )]
 #[path = "../../broker-control/tests/support/admin_cookie.rs"]
 mod cookie;
-#[allow(
-    dead_code,
-    reason = "shared genuine PostgreSQL fixture also serves SQL contracts"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
+use broker_test_support::postgres as support;
 #[path = "support/upstream.rs"]
 #[allow(
     dead_code,
@@ -32,14 +29,10 @@ use sqlx_core::executor::Executor;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::Stdio,
     time::{Duration, Instant},
 };
 use support::{deadline, n};
-use tokio::{
-    net::TcpStream,
-    process::{Child, Command},
-};
+use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 const AUDIENCE: &str = "storage-api";
 const VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
@@ -105,55 +98,6 @@ fn write(root: &Path, config: &str) -> PathBuf {
     let path = root.join("config.yaml");
     private_file(&path, config.as_bytes());
     path
-}
-fn command() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_graphit-broker"));
-    c.kill_on_drop(true);
-    c
-}
-async fn start(path: &Path, address: SocketAddr) -> Child {
-    let mut child = command()
-        .args(["--config", path.to_str().unwrap()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let end = deadline();
-    loop {
-        if reqwest::get(format!("http://{address}/readyz"))
-            .await
-            .is_ok_and(|r| r.status().is_success())
-        {
-            return child;
-        }
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "native Broker exited before readiness"
-        );
-        assert!(Instant::now() < end, "native Broker did not become ready");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-async fn stop(mut child: Child) {
-    #[cfg(unix)]
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &child.id().unwrap().to_string()])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    #[cfg(not(unix))]
-    child.kill().await.unwrap();
-    let exit = tokio::time::timeout(Duration::from_secs(20), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    #[cfg(unix)]
-    assert!(exit.success(), "native Broker must join and close cleanly");
-    #[cfg(not(unix))]
-    let _ = exit;
 }
 async fn session(client: &Client, addr: SocketAddr, raw: &str) -> Response {
     client
@@ -284,7 +228,7 @@ async fn commit_http(
         &format!("  port: {}", relay.port),
     );
     let path = write(root, &config);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let issued = f.cookie().await;
     let mut locker = f.fixture.connection().await;
     locker
@@ -318,7 +262,7 @@ async fn commit_http(
         .await
         .unwrap();
     relay.close().await;
-    stop(child).await;
+    native::stop(child, true).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "actual native Broker, genuine LOCAL cookie, mature HTTPS issuer and TLS NOSUPERUSER PostgreSQL"]
@@ -331,7 +275,7 @@ async fn broker_admin_cookie_http_contract() {
     private_file(&root.path().join("issuer-ca.pem"), &op.ca);
     let config = yaml(addr, f.fixture.port, &op);
     let path = write(root.path(), &config);
-    let checked = command()
+    let checked = native::command(BROKER)
         .args(["--config", path.to_str().unwrap(), "check-config"])
         .output()
         .await
@@ -355,7 +299,7 @@ async fn broker_admin_cookie_http_contract() {
         ),
     ] {
         write(root.path(), &bad);
-        let output = command()
+        let output = native::command(BROKER)
             .args(["--config", path.to_str().unwrap(), "check-config"])
             .output()
             .await
@@ -369,7 +313,7 @@ async fn broker_admin_cookie_http_contract() {
         assert_eq!(op.hits(), 0);
     }
     write(root.path(), &config);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let client = Client::new();
     let issued = f.cookie().await;
     let header = admin_cookie_header(&issued, false).unwrap();
@@ -672,24 +616,24 @@ async fn broker_admin_cookie_http_contract() {
         200,
         "cookie logout must not revoke an independently signed access token"
     );
-    stop(child).await;
+    native::stop(child, true).await;
     commit_http(&mut f, root.path(), &config, addr, &client).await;
     let disabled = config.replace(
         "  cookie:\n    enabled: true",
         "  cookie:\n    enabled: false",
     );
     write(root.path(), &disabled);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     assert_eq!(client.post(&logout_url).send().await.unwrap().status(), 404);
-    stop(child).await;
+    native::stop(child, true).await;
     let noadmin = config.replace(
         "administration:\n  enabled: true",
         "administration:\n  enabled: false",
     );
     write(root.path(), &noadmin);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     assert_eq!(session(&client, addr, issued.secret()).await.status(), 404);
-    stop(child).await;
+    native::stop(child, true).await;
     op.close().await;
     f.close().await;
 }

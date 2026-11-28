@@ -1,8 +1,7 @@
-#[path = "support/sts.rs"]
-mod sts;
 use broker_control::{FlowLimits, LocalPasswordEngine, SqliteControlConfig, SqliteControlStore};
 use broker_security::{CredentialDigester, DigestLimits, LocalPasswordHasher};
 use broker_server::{ServerError, load_config};
+use broker_test_support::sts;
 use futures_util::{SinkExt, StreamExt};
 use rcgen::KeyPair;
 use rusqlite::Connection;

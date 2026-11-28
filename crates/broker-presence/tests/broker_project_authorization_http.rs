@@ -1,11 +1,4 @@
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL fixture also serves other control suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
 use axum::{
-    Router,
     body::{Body, Bytes},
     http::{Request, StatusCode, header},
 };
@@ -15,6 +8,8 @@ use broker_control::{
     ConnectionLimits, PostgresConfig, PostgresControlStore, PostgresCredentials, PostgresEndpoint,
 };
 use broker_presence::{BrokerProjectAuthorizationHttpConfig, broker_project_authorization_router};
+use broker_test_support::postgres as support;
+use broker_test_support::server::Server;
 use http_body_util::BodyExt;
 use hyper::body::Body as _;
 use hyper_util::rt::TokioIo;
@@ -28,7 +23,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use support::{Fixture, deadline, n};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
 const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
@@ -124,38 +119,6 @@ async fn grant(c: &mut PgConnection, id: &str, who: &str, cap: &str, project: &s
         .execute(&mut *c)
         .await
         .unwrap();
-}
-struct Server {
-    address: std::net::SocketAddr,
-    stop: tokio::sync::oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<()>,
-}
-impl Server {
-    async fn start(app: Router) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (stop, rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = rx.await;
-                })
-                .await
-                .unwrap();
-        });
-        Self {
-            address,
-            stop,
-            task,
-        }
-    }
-    async fn stop(self) {
-        self.stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(6), self.task)
-            .await
-            .unwrap()
-            .unwrap();
-    }
 }
 async fn exchange(
     address: std::net::SocketAddr,

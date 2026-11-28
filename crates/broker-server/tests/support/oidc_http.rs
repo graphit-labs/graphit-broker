@@ -1,8 +1,5 @@
 //! Shared native Broker process and token HTTP fixture; no protocol authority.
-use crate::{
-    oidc::{AUDIENCE, PEPPER, RESOURCE},
-    support::deadline,
-};
+use crate::oidc::{AUDIENCE, PEPPER, RESOURCE};
 use broker_control::BrokerAccessIssuer;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use rcgen::KeyPair;
@@ -10,8 +7,6 @@ use serde_json::Value;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::Stdio,
-    time::{Duration, Instant},
 };
 use tokio::process::{Child, Command};
 use zeroize::Zeroizing;
@@ -70,60 +65,6 @@ pub fn write(root: &Path, yaml: &str) -> PathBuf {
     std::fs::write(&path, yaml).unwrap();
     path
 }
-pub fn command() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_graphit-broker"));
-    c.kill_on_drop(true);
-    c
-}
-pub async fn start(path: &Path, address: SocketAddr) -> Child {
-    let mut child = command()
-        .args(["--config", path.to_str().unwrap()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let end = deadline();
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    loop {
-        if tokio::time::timeout_at(
-            end.into(),
-            client.get(format!("http://{address}/readyz")).send(),
-        )
-        .await
-        .expect("native Broker readiness request deadline")
-        .is_ok_and(|r| r.status().is_success())
-        {
-            return child;
-        }
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "native Broker exited before readiness"
-        );
-        assert!(Instant::now() < end, "native Broker did not become ready");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-pub async fn stop(mut child: Child) {
-    #[cfg(unix)]
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &child.id().unwrap().to_string()])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    #[cfg(not(unix))]
-    child.kill().await.unwrap();
-    let exit = tokio::time::timeout(Duration::from_secs(20), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    #[cfg(unix)]
-    assert!(exit.success(), "native Broker shutdown exit: {exit}");
-    #[cfg(not(unix))]
-    let _ = exit;
-}
 pub async fn post(address: SocketAddr, body: String, origin: Option<&str>) -> reqwest::Response {
     let request = reqwest::Client::new()
         .post(format!("http://{address}/oauth/token"))
@@ -152,4 +93,14 @@ pub fn claims(issuer: &BrokerAccessIssuer, expected_issuer: &str, raw: &str) -> 
     )
     .unwrap()
     .claims
+}
+pub const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
+pub fn command() -> Command {
+    broker_test_support::native::command(BROKER)
+}
+pub async fn start(path: &Path, address: SocketAddr) -> Child {
+    broker_test_support::native::start(BROKER, path, address).await
+}
+pub async fn stop(child: Child) {
+    broker_test_support::native::stop(child, true).await
 }

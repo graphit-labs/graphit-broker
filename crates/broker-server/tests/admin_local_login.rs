@@ -1,3 +1,5 @@
+use broker_test_support::native;
+const BROKER: &str = env!("CARGO_BIN_EXE_graphit-broker");
 #[path = "support/upstream_commit.rs"]
 mod commit;
 #[path = "../../broker-control/tests/support/admin_cookie.rs"]
@@ -6,12 +8,7 @@ mod commit;
     reason = "shared genuine password/cookie fixture serves multiple contracts"
 )]
 mod cookie;
-#[path = "../../broker-control/tests/support/mod.rs"]
-#[allow(
-    dead_code,
-    reason = "shared genuine PostgreSQL fixture serves multiple contracts"
-)]
-mod support;
+use broker_test_support::postgres as support;
 use cookie::CookieFixture;
 use rcgen::KeyPair;
 use reqwest::{Client, Response};
@@ -20,10 +17,8 @@ use sqlx_core::executor::Executor;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::Stdio,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::process::{Child, Command};
 use zeroize::Zeroizing;
 
 fn address() -> SocketAddr {
@@ -91,55 +86,6 @@ fn write(root: &Path, doc: &str) -> PathBuf {
     let p = root.join("config.yaml");
     private_file(&p, doc.as_bytes());
     p
-}
-fn command() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_graphit-broker"));
-    c.kill_on_drop(true);
-    c
-}
-async fn start(path: &Path, addr: SocketAddr) -> Child {
-    let mut child = command()
-        .args(["--config", path.to_str().unwrap()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let end = support::deadline();
-    loop {
-        if reqwest::get(format!("http://{addr}/readyz"))
-            .await
-            .is_ok_and(|r| r.status().is_success())
-        {
-            return child;
-        }
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "native Broker exited before readiness"
-        );
-        assert!(Instant::now() < end, "native Broker must become ready");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-async fn stop(mut child: Child) {
-    #[cfg(unix)]
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &child.id().unwrap().to_string()])
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    #[cfg(not(unix))]
-    child.kill().await.unwrap();
-    let exit = tokio::time::timeout(Duration::from_secs(25), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    #[cfg(unix)]
-    assert!(exit.success(), "native Broker must close and join");
-    #[cfg(not(unix))]
-    let _ = exit;
 }
 async fn initial(client: &Client, addr: SocketAddr, password: &str) -> Response {
     client
@@ -440,7 +386,7 @@ async fn broker_admin_local_login_http_contract() {
         .unwrap();
     let config = yaml(addr, f.fixture.port, false);
     let path = write(root.path(), &config);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     options_and_inputs(&client, addr).await;
     let _ = exempt_cookie(&client, addr).await;
     f.admin
@@ -457,18 +403,18 @@ async fn broker_admin_local_login_http_contract() {
         .execute("INSERT INTO public.role_permissions(role,action) VALUES('user','session.read')")
         .await
         .unwrap();
-    stop(child).await;
+    native::stop(child, true).await;
     let required = yaml(addr, f.fixture.port, true);
     write(root.path(), &required);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     mfa_and_change(&mut f, &client, addr).await;
-    stop(child).await;
+    native::stop(child, true).await;
     let disabled = required.replace(
         "    login:\n      enabled: true",
         "    login:\n      enabled: false",
     );
     write(root.path(), &disabled);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let options = data(
         client
             .get(format!("http://{addr}/admin/api/v1/login-options"))
@@ -496,13 +442,13 @@ async fn broker_admin_local_login_http_contract() {
         "administration_unavailable",
     )
     .await;
-    stop(child).await;
+    native::stop(child, true).await;
     let noadmin = disabled.replace(
         "administration:\n  enabled: true",
         "administration:\n  enabled: false",
     );
     write(root.path(), &noadmin);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     assert_eq!(initial(&client, addr, cookie::PASSWORD).await.status(), 404);
     assert_eq!(
         client
@@ -513,7 +459,7 @@ async fn broker_admin_local_login_http_contract() {
             .status(),
         404
     );
-    stop(child).await;
+    native::stop(child, true).await;
     f.engine.close().await;
     f.close().await;
 }
@@ -648,7 +594,7 @@ async fn broker_admin_local_login_configuration_contract() {
         let path = write(root.path(), &config);
         let output = tokio::time::timeout(
             Duration::from_secs(10),
-            command()
+            native::command(BROKER)
                 .args(["--config", path.to_str().unwrap(), "check-config"])
                 .output(),
         )
@@ -709,7 +655,7 @@ async fn broker_admin_local_login_failure_contract() {
         .replace("max_concurrent: 2", "max_concurrent: 1")
         .replace("saturation_multiplier: 4", "saturation_multiplier: 2");
     let path = write(root.path(), &config);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let before = f.count().await;
     let oversized = client
         .post(format!("http://{addr}/admin/auth/local"))
@@ -865,10 +811,10 @@ async fn broker_admin_local_login_failure_contract() {
         .unwrap();
     denied(unknown, 401, "local_login_failed").await;
     assert_eq!(f.count().await, before);
-    stop(child).await;
+    native::stop(child, true).await;
     let captcha=config.replace("    captcha:\n      enabled: false","    captcha:\n      enabled: true\n      provider: turnstile\n      site_key: public-fixture-site\n      secret_key: private-fixture-provider\n      trigger_multiplier: 0\n      verification_timeout: 500ms");
     write(root.path(), &captcha);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let options = data(
         client
             .get(format!("http://{addr}/admin/api/v1/login-options"))
@@ -902,10 +848,10 @@ async fn broker_admin_local_login_failure_contract() {
     assert_eq!(value["captcha"], options["captcha"]);
     assert!(!value.to_string().contains("private-fixture-provider"));
     assert_eq!(f.count().await, before);
-    stop(child).await;
+    native::stop(child, true).await;
     let recaptcha = captcha.replace("provider: turnstile", "provider: recaptcha");
     write(root.path(), &recaptcha);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let page = client
         .get(format!("http://{addr}/admin/"))
         .send()
@@ -915,10 +861,10 @@ async fn broker_admin_local_login_failure_contract() {
     let csp = page.headers()["content-security-policy"].to_str().unwrap();
     assert!(csp.contains("https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/") && csp.contains("connect-src 'self' https://www.google.com/recaptcha/") && csp.contains("frame-src https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/"));
     assert!(!csp.contains("cloudflare.com") && !csp.contains("private-fixture-provider"));
-    stop(child).await;
+    native::stop(child, true).await;
     let required = config.replace("      required: false", "      required: true");
     write(root.path(), &required);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let pending = initial(&client, addr, cookie::PASSWORD).await;
     assert!(!pending.headers().contains_key("set-cookie"));
     let pending = data(pending, 200).await;
@@ -955,7 +901,7 @@ async fn broker_admin_local_login_failure_contract() {
     .await
     .unwrap();
     assert_eq!(factor_rows, 0);
-    stop(child).await;
+    native::stop(child, true).await;
     f.engine.close().await;
     f.close().await;
 }
@@ -988,7 +934,7 @@ async fn broker_admin_local_login_uncertainty_contract() {
         .unwrap();
     let base = yaml(addr, f.fixture.port, false);
     let path = write(root.path(), &base);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let before = f.count().await;
     let mut locker = f.fixture.connection().await;
     locker
@@ -1031,10 +977,10 @@ async fn broker_admin_local_login_uncertainty_contract() {
     let healthy = initial(&client, addr, cookie::PASSWORD).await;
     assert_eq!(healthy.status(), 204);
     let _ = issued(&healthy);
-    stop(child).await;
+    native::stop(child, true).await;
     let deadline_config = base.replace("  request_timeout: 20s", "  request_timeout: 50ms");
     write(root.path(), &deadline_config);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let before = f.count().await;
     denied(
         initial(&client, addr, cookie::PASSWORD).await,
@@ -1043,7 +989,7 @@ async fn broker_admin_local_login_uncertainty_contract() {
     )
     .await;
     assert_eq!(f.count().await, before);
-    stop(child).await;
+    native::stop(child, true).await;
     let mut relay = commit::CommitRelay::new(f.fixture.port).await;
     let proxy = base
         .replace(
@@ -1052,7 +998,7 @@ async fn broker_admin_local_login_uncertainty_contract() {
         )
         .replace("  request_timeout: 20s", "  request_timeout: 8s");
     write(root.path(), &proxy);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let before = f.count().await;
     let mut locker = f.fixture.connection().await;
     locker
@@ -1091,14 +1037,14 @@ async fn broker_admin_local_login_uncertainty_contract() {
         .await
         .unwrap();
     relay.close().await;
-    stop(child).await;
+    native::stop(child, true).await;
     write(root.path(), &base);
-    let child = start(&path, addr).await;
+    let child = native::start(BROKER, &path, addr).await;
     let healthy = initial(&client, addr, cookie::PASSWORD).await;
     assert_eq!(healthy.status(), 204);
     let raw = issued(&healthy);
     assert_eq!(session(&client, addr, &raw).await.status(), 200);
-    stop(child).await;
+    native::stop(child, true).await;
     f.engine.close().await;
     f.close().await;
 }

@@ -1,11 +1,4 @@
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture serves other control suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
 use axum::{
-    Router,
     body::{Body, Bytes},
     http::{Request, StatusCode, header},
 };
@@ -18,6 +11,8 @@ use broker_presence::{
     BrokerOwnReadHttpConfig, BrokerPublishHttpConfig, broker_instance_inventory_router,
 };
 use broker_security::TokenKind;
+use broker_test_support::postgres as support;
+use broker_test_support::server::Server;
 use http_body_util::BodyExt;
 use hyper::body::Body as _;
 use hyper_util::rt::TokioIo;
@@ -31,7 +26,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use support::{Fixture, deadline, n};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
@@ -129,38 +124,6 @@ async fn grant(
 }
 async fn oracle(c: &mut PgConnection) -> String {
     sqlx_core::query_scalar::query_scalar("SELECT jsonb_build_object('instances',(SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT * FROM public.broker_instances ORDER BY instance_id COLLATE \"C\") t),'versions',(SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT * FROM public.broker_instance_project_versions ORDER BY instance_id COLLATE \"C\",project_id COLLATE \"C\",position) t))::text").fetch_one(c).await.unwrap()
-}
-struct Server {
-    address: std::net::SocketAddr,
-    stop: tokio::sync::oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<()>,
-}
-impl Server {
-    async fn start(app: Router) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (stop, rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = rx.await;
-                })
-                .await
-                .unwrap();
-        });
-        Self {
-            address,
-            stop,
-            task,
-        }
-    }
-    async fn stop(self) {
-        self.stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(3), self.task)
-            .await
-            .unwrap()
-            .unwrap();
-    }
 }
 fn request(method: &str, path: &str, auth: &[&str], body: Body) -> Request<Body> {
     let mut r = Request::builder()

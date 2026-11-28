@@ -4,14 +4,12 @@ mod ingress;
 #[path = "../../broker-control/tests/support/sqlite_admin_fixture.rs"]
 #[allow(dead_code, reason = "shared persisted identity fixture")]
 mod opaque;
-#[path = "support/sqlite_oidc_fixture.rs"]
-#[allow(dead_code, unused_imports, reason = "established native TCP transport")]
-mod transport;
 use axum::{Json, Router, extract::State, routing::post};
 use broker_control::RerankAdmissionLimits;
 use broker_presence::{
     RerankBackend, RerankHttpConfig, disabled_rerank_router, sqlite_rerank_router,
 };
+use broker_test_support::sqlite_oidc as transport;
 use graphit_ai::{native_rerank::NativeRerankLimits, ranking::RankingLimits};
 use graphit_auth::broker::{BrokerModelIdentity, BrokerRerankService};
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits};

@@ -1,7 +1,6 @@
 #[path = "support/oidc_http.rs"]
 mod http;
-#[path = "support/sts.rs"]
-mod sts;
+use broker_test_support::sts;
 use http::*;
 #[path = "../../broker-control/tests/support/oidc_exchange.rs"]
 #[allow(
@@ -9,13 +8,8 @@ use http::*;
     reason = "shared producer fixture retains its independent issuer"
 )]
 mod oidc;
-#[allow(
-    dead_code,
-    reason = "shared real PostgreSQL TLS fixture also supports other suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
 use broker_control::BrokerAccessVerifier;
+use broker_test_support::postgres as support;
 use oidc::{AUDIENCE, OidcFixture, PEPPER, RESOURCE, VERIFIER};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
 use serde_json::json;

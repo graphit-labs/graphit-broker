@@ -11,13 +11,6 @@ mod ingress;
     reason = "shared persisted human/service fixtures also serve administration tests"
 )]
 mod opaque;
-#[path = "support/sqlite_oidc_fixture.rs"]
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "reuse the established native TCP client rather than a new transport harness"
-)]
-mod transport;
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -34,6 +27,7 @@ use broker_presence::{
     EmbeddingBackend, EmbeddingsHttpConfig, RemoteEmbeddingsConfig, disabled_embeddings_router,
     sqlite_embeddings_router,
 };
+use broker_test_support::sqlite_oidc as transport;
 use graphit_ai::{embedding::EmbeddingLimits, google_embedding::GoogleFamily};
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits};
 use opaque::{Fixture, end, n};

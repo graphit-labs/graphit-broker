@@ -1,3 +1,5 @@
+//! A private SQLite store with LOCAL users, OIDC policy and a signing key, plus an
+//! in-process token endpoint for the HTTP suites.
 pub use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use broker_control::{
     AuthorizedOidcAuthorization, BrokerAccessIssuer, BrowserOidcAuthorization, ControlError,
@@ -102,6 +104,20 @@ pub fn request(dynamic: bool, offline: bool) -> OidcAuthorizationInput<'static> 
         prompts: &[],
     }
 }
+
+pub fn claims(issuer: &BrokerAccessIssuer, raw: &str, audience: &str) -> Value {
+    let mut v = Validation::new(Algorithm::EdDSA);
+    v.leeway = 0;
+    v.set_audience(&[audience]);
+    v.set_issuer(&[ISSUER]);
+    decode::<Value>(
+        raw,
+        &DecodingKey::from_jwk(&issuer.jwks().keys[0]).unwrap(),
+        &v,
+    )
+    .unwrap()
+    .claims
+}
 pub fn exchange(raw: &str, dynamic: bool) -> OidcTokenExchangeInput<'_> {
     OidcTokenExchangeInput {
         grant_type: Some("authorization_code"),
@@ -126,19 +142,6 @@ pub fn refresh(raw: &str, dynamic: bool) -> OidcRefreshInput<'_> {
         resource: dynamic.then_some(RESOURCE),
         authorization: None,
     }
-}
-pub fn claims(issuer: &BrokerAccessIssuer, raw: &str, audience: &str) -> Value {
-    let mut v = Validation::new(Algorithm::EdDSA);
-    v.leeway = 0;
-    v.set_audience(&[audience]);
-    v.set_issuer(&[ISSUER]);
-    decode::<Value>(
-        raw,
-        &DecodingKey::from_jwk(&issuer.jwks().keys[0]).unwrap(),
-        &v,
-    )
-    .unwrap()
-    .claims
 }
 pub struct Fixture {
     pub _temp: tempfile::TempDir,
@@ -267,6 +270,7 @@ impl Fixture {
             .query_row("SELECT count(*) FROM local_tokens", [], |r| r.get(0))
             .unwrap()
     }
+
     pub fn code_exists(&self, raw: &str) -> bool {
         let hash = digester()
             .token(TokenKind::OidcAuthorizationCode, raw.as_bytes())
@@ -302,4 +306,157 @@ impl Fixture {
         self.engine.close().await;
         self.store.shutdown(end()).await.unwrap();
     }
+}
+
+pub use broker_presence::{OidcTokenHttpConfig, sqlite_local_oidc_token_router};
+pub use http_body_util::{BodyExt, Full};
+pub use hyper::{
+    Request, StatusCode,
+    http::{HeaderMap, header},
+};
+pub use hyper_util::rt::TokioIo;
+pub use std::net::SocketAddr;
+pub use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::oneshot,
+    task::JoinHandle,
+};
+pub struct Server {
+    pub address: SocketAddr,
+    pub stop: oneshot::Sender<()>,
+    pub join: JoinHandle<std::io::Result<()>>,
+}
+impl Server {
+    pub async fn new(f: &Fixture, timeout: Duration) -> Self {
+        let router = sqlite_local_oidc_token_router(
+            f.store.clone(),
+            f.issuer.clone(),
+            f.authorization.clone(),
+            f.policy.clone(),
+            OidcTokenHttpConfig::new(timeout, n(8192)).unwrap(),
+        )
+        .unwrap();
+        Self::router(router).await
+    }
+    pub async fn router(router: axum::Router) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, rx) = oneshot::channel();
+        let join = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+        });
+        Self {
+            address,
+            stop,
+            join,
+        }
+    }
+    pub async fn send(&self, path: &str, body: &[u8], basic: Option<&str>, content: &str) -> Reply {
+        self.send_method("POST", path, body, basic, content).await
+    }
+    pub async fn send_method(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        basic: Option<&str>,
+        content: &str,
+    ) -> Reply {
+        let mut headers = vec![("content-type", content)];
+        if let Some(value) = basic {
+            headers.push(("authorization", value));
+        }
+        self.send_headers(method, path, body, &headers).await
+    }
+    pub async fn send_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+    ) -> Reply {
+        let stream = TcpStream::connect(self.address).await.unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        let driver = tokio::spawn(connection);
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", self.address.to_string())
+            .header("connection", "close");
+        for (key, value) in headers {
+            request = request.header(*key, *value);
+        }
+        let response = tokio::time::timeout(
+            Duration::from_secs(10),
+            sender.send_request(
+                request
+                    .body(Full::new(hyper::body::Bytes::copy_from_slice(body)))
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (parts, body) = response.into_parts();
+        let body = body.collect().await.unwrap().to_bytes().to_vec();
+        drop(sender);
+        driver.await.unwrap().unwrap();
+        Reply {
+            status: parts.status,
+            headers: parts.headers,
+            body: Zeroizing::new(body),
+        }
+    }
+    pub async fn form(&self, fields: &[(&str, &str)]) -> Reply {
+        let body = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields.iter().copied())
+            .finish();
+        self.send(
+            "/oauth/token",
+            body.as_bytes(),
+            None,
+            "application/x-www-form-urlencoded",
+        )
+        .await
+    }
+    pub async fn close(self) {
+        let _ = self.stop.send(());
+        self.join.await.unwrap().unwrap();
+    }
+}
+pub struct Reply {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Zeroizing<Vec<u8>>,
+}
+impl Reply {
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+    pub fn policy(&self) {
+        assert_eq!(self.headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(self.headers[header::PRAGMA], "no-cache");
+        assert!(!self.headers.contains_key(header::SET_COOKIE));
+    }
+    pub fn error(&self, status: u16, code: &str) {
+        self.policy();
+        assert_eq!(self.status.as_u16(), status);
+        assert_eq!(self.json()["error"], code);
+        assert!(self.json().get("access_token").is_none());
+    }
+}
+pub fn code_form(raw: &str) -> Vec<(&str, &str)> {
+    vec![
+        ("grant_type", "authorization_code"),
+        ("client_id", "graphit-cli"),
+        ("code", raw),
+        ("redirect_uri", "http://localhost:49152/oauth/callback"),
+        ("code_verifier", VERIFIER),
+    ]
 }

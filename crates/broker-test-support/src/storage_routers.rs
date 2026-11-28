@@ -1,6 +1,5 @@
 //! The credential route as the server mounts it: one composite router per store.
 //! Native-only and opaque-only suites derive the other half from their own config.
-#![allow(dead_code, reason = "each suite uses the halves it exercises")]
 use axum::Router;
 use broker_control::{BrokerAccessVerifier, PostgresControlStore, SqliteControlStore};
 use broker_presence::{

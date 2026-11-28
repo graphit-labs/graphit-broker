@@ -1,11 +1,6 @@
-#[allow(
-    dead_code,
-    reason = "shared PostgreSQL TLS fixture also serves other SQL suites"
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
 use broker_control::LocalPasswordEngine;
 use broker_security::LocalPasswordHasher;
+use broker_test_support::postgres as support;
 use rcgen::KeyPair;
 use rusqlite::Connection as SqliteConnection;
 use serde_json::{Value, json};

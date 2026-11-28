@@ -1,11 +1,6 @@
 #[path = "browser_upstream.rs"]
 pub mod browser;
-#[path = "sqlite_oidc_fixture.rs"]
-#[allow(
-    unused_imports,
-    reason = "OIDC fixture reexports serve different genuine journeys"
-)]
-pub mod fixture;
+pub use broker_test_support::sqlite_oidc as fixture;
 #[path = "../../../broker-server/tests/support/upstream.rs"]
 pub mod upstream;
 use broker_control::*;

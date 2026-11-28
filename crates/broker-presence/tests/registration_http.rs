@@ -1,9 +1,4 @@
-#[allow(
-    dead_code,
-    reason = "Reuse the existing PostgreSQL fixture; its other helpers serve control-store suites."
-)]
-#[path = "../../broker-control/tests/support/mod.rs"]
-mod support;
+use broker_test_support::postgres as support;
 
 use axum::{
     body::Body,

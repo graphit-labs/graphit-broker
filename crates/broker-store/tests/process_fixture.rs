@@ -1,5 +1,4 @@
-#[path = "../../broker-control/tests/support/command.rs"]
-mod command;
+use broker_test_support::command;
 
 use std::{
     io::{Read, Write},

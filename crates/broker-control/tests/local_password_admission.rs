@@ -3,16 +3,12 @@ mod commit;
 #[path = "support/admin_cookie.rs"]
 #[allow(dead_code, reason = "shared fixture includes cookie-only consumers")]
 mod cookie;
-#[allow(
-    dead_code,
-    reason = "shared genuine LOCAL/PostgreSQL fixture serves other suites"
-)]
-mod support;
 use broker_control::{
     ControlError, LocalAuthStage, LocalAuthStep, LocalCaptcha, LocalCaptchaConfiguration,
     LocalPasswordAdmission, LocalPasswordAdmissionError, LocalPasswordAdmissionPolicy,
 };
 use broker_security::{LocalAuthBinding, LocalAuthPurpose};
+use broker_test_support::postgres as support;
 use cookie::{CookieFixture, PASSWORD};
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::time::{Duration, Instant};
