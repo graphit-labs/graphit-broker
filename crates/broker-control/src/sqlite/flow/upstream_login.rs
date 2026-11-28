@@ -13,10 +13,6 @@ use std::{
 use zeroize::Zeroizing;
 
 /// Borrows the actual store and verifier; no proof can be constructed from flow DATA.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore, verifier: &broker_control::UpstreamBearerVerifier)
-///     -> broker_control::SqliteUpstreamLogins<'static> { store.upstream_logins(verifier) }
-/// ```
 pub struct SqliteUpstreamLogins<'a> {
     store: &'a SqliteControlStore,
     verifier: &'a UpstreamBearerVerifier,

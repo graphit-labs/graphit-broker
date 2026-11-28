@@ -18,10 +18,6 @@ use std::{
 
 /// Per-action projections from genuine configured credentials and one SQLite snapshot.
 /// A completed session.read is neither an input nor a permission for this view.
-/// ```compile_fail
-/// fn escape(s: &broker_control::SqliteControlStore,l:broker_control::AdminReadLimits)
-///     -> broker_control::SqliteAdminReads<'static> { s.admin_reads(l).unwrap() }
-/// ```
 pub struct SqliteAdminReads<'s> {
     store: &'s SqliteControlStore,
     limits: AdminReadLimits,

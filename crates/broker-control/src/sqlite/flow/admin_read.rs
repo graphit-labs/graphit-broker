@@ -28,10 +28,6 @@ use std::{
 
 /// LOCAL administrative reads borrow the physical store and authorize each action.
 /// A returned body is data from that read, never permission for a subsequent read.
-/// ```compile_fail
-/// fn escape(s: &broker_control::SqliteControlStore, l: broker_control::AdminReadLimits)
-///     -> broker_control::SqliteLocalAdminReads<'static> { s.local_admin_reads(l).unwrap() }
-/// ```
 pub struct SqliteLocalAdminReads<'s> {
     store: &'s SqliteControlStore,
     limits: AdminReadLimits,

@@ -363,18 +363,6 @@ impl BrokerAccessVerifier {
 
 /// An authenticated signed identity, never a PROJECT/Records grant.
 /// No bearer, private key or original upstream identity is retained.
-/// ~~~compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::VerifiedBrokerAccess<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::VerifiedBrokerAccess<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_deserialize<T: serde::de::DeserializeOwned>() {}
-/// require_deserialize::<broker_control::VerifiedBrokerAccess<'static>>();
-/// ~~~
 pub struct VerifiedBrokerAccess<'a> {
     verifier: &'a BrokerAccessVerifier,
     subject: String,

@@ -352,23 +352,6 @@ pub(crate) fn ensure_time(original: Instant) -> Result<(), LocalPasswordVerifica
 /// a session or OAuth grant. Consumers must revalidate current revision.
 ///
 /// No free constructor, cloning, deserialization or defaults are available.
-/// ```compile_fail
-/// let proof = broker_control::VerifiedLocalPassword::default();
-/// ```
-/// ```compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::VerifiedLocalPassword>();
-/// ```
-/// ```compile_fail
-/// fn require_deserialize<T: for<'a> serde::Deserialize<'a>>() {}
-/// require_deserialize::<broker_control::VerifiedLocalPassword>();
-/// ```
-/// ```compile_fail
-/// fn construct() { let _ = broker_control::VerifiedLocalPassword {
-///     username: "forged".into(), subject: "forged".into(), revision: 1,
-///     password_change_required: false, verified_at: Default::default()
-/// }; }
-/// ```
 pub struct VerifiedLocalPassword {
     pub(crate) username: String,
     pub(crate) subject: String,

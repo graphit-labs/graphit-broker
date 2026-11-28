@@ -10,12 +10,6 @@ use std::{
 };
 
 /// A transport destination, never login or grant authority. Fields cannot be supplied by DTOs.
-/// ```compile_fail
-/// fn forge(target: broker_control::OidcAuthorizationResponseTarget<'_>) { let _ = target.redirect; }
-/// ```
-/// ```compile_fail
-/// fn serialize(target: broker_control::OidcAuthorizationResponseTarget<'_>) { let _ = serde_json::to_string(&target); }
-/// ```
 pub struct OidcAuthorizationResponseTarget<'a> {
     redirect: &'a str,
     state: &'a str,

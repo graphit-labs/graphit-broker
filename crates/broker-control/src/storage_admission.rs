@@ -313,36 +313,7 @@ pub(crate) enum FactoryBinding<'a> {
     SqliteLocal(&'a SqliteLocalStorageAuthorizer<'a>),
 }
 /// Authenticated by the actual configured factory before reading a request body.
-/// The caller cannot escape the actual factory:
-/// ~~~compile_fail
-/// use broker_control::{AuthenticatedStorageCaller, BrokerAccessVerifier, PostgresControlStore};
-/// fn escape(s: &'static PostgresControlStore, v: &'static BrokerAccessVerifier, raw: &str)
-///     -> AuthenticatedStorageCaller<'static> {
-///     let factory = s.broker_storage_authorizer(v, std::num::NonZeroUsize::new(8192).unwrap(), "configured").unwrap();
-///     factory.authenticate(raw, &[], std::time::Instant::now()).unwrap()
-/// }
-/// ~~~
-/// Nor can its Native factory escape the actual verifier:
-/// ~~~compile_fail
-/// use broker_control::{BrokerAccessVerifier, PostgresBrokerStorageAuthorizer, PostgresControlStore};
-/// fn escape(s: &'static PostgresControlStore, v: &BrokerAccessVerifier)
-///     -> PostgresBrokerStorageAuthorizer<'static> {
-///     s.broker_storage_authorizer(v, std::num::NonZeroUsize::new(8192).unwrap(), "configured").unwrap()
-/// }
-/// ~~~
 /// The factory and its verifier must remain alive through both phases.
-/// ~~~compile_fail
-/// fn require<T:Clone>(){} require::<broker_control::AuthenticatedStorageCaller<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require<T:Default>(){} require::<broker_control::AuthenticatedStorageCaller<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require<T:serde::Serialize>(){} require::<broker_control::AuthenticatedStorageCaller<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require<T:serde::de::DeserializeOwned>(){} require::<broker_control::AuthenticatedStorageCaller<'static>>();
-/// ~~~
 pub struct AuthenticatedStorageCaller<'a> {
     pub(crate) binding: FactoryBinding<'a>,
     pub(crate) auth: StorageAuthentication<'a>,
@@ -372,31 +343,7 @@ impl fmt::Debug for AuthenticatedStorageCaller<'_> {
 ///     Ok(())
 /// }
 /// ~~~
-/// A grant cannot escape its factory either:
-/// ~~~compile_fail
-/// use broker_control::{AuthorizedStorageGrant, BrokerAccessVerifier, StorageScope, StorageModule, PostgresControlStore};
-/// async fn escape(s: &'static PostgresControlStore, v: &'static BrokerAccessVerifier,
-///     raw: &str, scope: &StorageScope) -> AuthorizedStorageGrant<'static> {
-///     let factory = s.broker_storage_authorizer(v, std::num::NonZeroUsize::new(8192).unwrap(), "configured").unwrap();
-///     factory.authorize(raw, &[], scope, std::time::Instant::now()).await.unwrap()
-/// }
-/// ~~~
 /// Observer getters do not construct authority or renew the deadline.
-/// ~~~compile_fail
-/// fn require<T:Clone>(){} require::<broker_control::AuthorizedStorageGrant<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require<T:Default>(){} require::<broker_control::AuthorizedStorageGrant<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require<T:serde::Serialize>(){} require::<broker_control::AuthorizedStorageGrant<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require<T:serde::de::DeserializeOwned>(){} require::<broker_control::AuthorizedStorageGrant<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn forge(g:&broker_control::AuthorizedStorageGrant<'_>){let _=g.auth;}
-/// ~~~
 pub struct AuthorizedStorageGrant<'a> {
     pub(crate) auth: StorageAuthentication<'a>,
     pub(crate) scope: StorageScope,

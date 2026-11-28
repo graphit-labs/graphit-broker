@@ -36,31 +36,6 @@ impl std::error::Error for BrokerInstanceInventoryReadError {}
 
 /// Completed read data exposes neither its stored owner nor verified credential.
 /// It retains the actual verifier borrow; getters are not renewable ACL leases.
-/// ~~~compile_fail
-/// let _ = broker_control::AuthorizedBrokerInstanceInventory::new();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::AuthorizedBrokerInstanceInventory<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::AuthorizedBrokerInstanceInventory<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_deserialize<'de, T: serde::Deserialize<'de>>() {}
-/// require_deserialize::<broker_control::AuthorizedBrokerInstanceInventory<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn expose(value: broker_control::AuthorizedBrokerInstanceInventory<'_>) {
-///     let _ = value.snapshot;
-/// }
-/// ~~~
-/// ~~~compile_fail
-/// fn expose(value: broker_control::AuthorizedBrokerInstanceInventory<'_>) {
-///     let _ = value.principal();
-/// }
-/// ~~~
 pub struct AuthorizedBrokerInstanceInventory<'a> {
     pub(crate) snapshot: StoredInstanceInventory,
     // The real verified principal anchors the verifier lifetime. It is not

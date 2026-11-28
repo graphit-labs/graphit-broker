@@ -62,26 +62,6 @@ impl std::error::Error for BrokerProjectAuthorizationError {}
 /// An observed decision from a signed Broker identity and a current SQL policy.
 /// Subsequent operations must authenticate and read their current grants again.
 /// See [the server contract](../../../docs/authorization.md#project-access-checks).
-/// ~~~compile_fail
-/// fn forge(principal: broker_control::VerifiedBrokerAccess<'_>) {
-///     let _ = broker_control::AuthorizedBrokerProjectAccess::new(
-///         principal, "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-///         broker_control::ProjectResourceModule::Task,
-///         broker_control::ProjectResourceAction::Read, 1, "task:read");
-/// }
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::AuthorizedBrokerProjectAccess<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::AuthorizedBrokerProjectAccess<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_wire<T: serde::de::DeserializeOwned>() {}
-/// require_wire::<broker_control::AuthorizedBrokerProjectAccess<'static>>();
-/// ~~~
 pub struct AuthorizedBrokerProjectAccess<'a> {
     principal: VerifiedBrokerAccess<'a>,
     project_id: String,

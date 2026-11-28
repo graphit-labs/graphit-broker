@@ -25,7 +25,7 @@ totp-rs = { version = "=6.0.0", default-features = false, features = ["alloc", "
 broker-control = { path = "../broker-control" }
 broker-security = { path = "../broker-security" }
 broker-storage = { path = "../broker-storage" }
-broker-presence = { path = "../broker-presence", features = ["local-models"] }
+broker-presence = { path = "../broker-presence" }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 clap = { version = "=4.6.7", features = ["derive", "env", "wrap_help"] }
 dirs = "=6.0.0"

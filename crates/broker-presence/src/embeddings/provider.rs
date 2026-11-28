@@ -1,8 +1,6 @@
-#[cfg(feature = "local-models")]
 use crate::local_model::{LocalEmbeddingConfig, LocalError, LocalModel};
 use axum::http::{HeaderMap, header};
 use broker_control::{EmbeddingAdmission, EmbeddingAdmissionError};
-#[cfg(feature = "local-models")]
 use graphit_ai::native_embedding::{NativeEmbeddingInput, worker::NativeWorkerErrorKind};
 use graphit_ai::{
     cohere_embedding::{CohereEmbeddings, CohereInput},
@@ -16,7 +14,6 @@ use graphit_ai::{
 use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{BoundedClient, NetworkEffect};
 use serde_json::value::RawValue;
-#[cfg(feature = "local-models")]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -45,7 +42,6 @@ struct Remote {
 }
 enum Backend {
     Remote(Box<Remote>),
-    #[cfg(feature = "local-models")]
     Local(Arc<LocalModel>),
 }
 pub struct EmbeddingBackend {
@@ -61,7 +57,6 @@ pub struct EmbeddingBackend {
 pub(super) enum Failure {
     Remote(EmbeddingError, NetworkEffect),
     Admission(EmbeddingAdmissionError, NetworkEffect),
-    #[cfg(feature = "local-models")]
     Local(NativeWorkerError),
     Closed,
 }
@@ -76,7 +71,6 @@ impl Failure {
                 ),
                 _,
             ) => true,
-            #[cfg(feature = "local-models")]
             Self::Local(error) => matches!(error.kind(), NativeWorkerErrorKind::Context(_)),
             _ => false,
         }
@@ -95,7 +89,6 @@ impl std::fmt::Debug for Failure {
                 .field("source", source)
                 .field("effect", effect)
                 .finish(),
-            #[cfg(feature = "local-models")]
             Self::Local(source) => f.debug_tuple("Local").field(source).finish(),
             Self::Closed => f.write_str("Closed"),
         }
@@ -202,7 +195,6 @@ impl EmbeddingBackend {
         })
     }
     /// Retain bounded declarations; load weights on demand and release idle residency.
-    #[cfg(feature = "local-models")]
     pub fn local(config: LocalEmbeddingConfig, identity: &[u8]) -> Self {
         use sha2::{Digest, Sha256};
         let identity: [u8; 32] = Sha256::digest(identity).into();
@@ -226,7 +218,6 @@ impl EmbeddingBackend {
     }
     pub async fn shutdown(&self, _context: InferenceContext<'_>) -> Result<(), NativeWorkerError> {
         self.stop();
-        #[cfg(feature = "local-models")]
         if let Backend::Local(worker) = &self.inner {
             worker.shutdown(_context).await?;
         }
@@ -237,14 +228,12 @@ impl EmbeddingBackend {
     }
     pub fn local_identity(&self) -> Option<&str> {
         match &self.inner {
-            #[cfg(feature = "local-models")]
             Backend::Local(_) => Some(self.source_identity.as_str()),
             Backend::Remote(_) => None,
         }
     }
     pub fn stop(&self) {
         self.closed.store(true, Ordering::Release);
-        #[cfg(feature = "local-models")]
         if let Backend::Local(model) = &self.inner {
             model.stop();
         }
@@ -298,7 +287,6 @@ impl EmbeddingBackend {
                 Backend::Remote(remote) => {
                     remote.infer(&texts, input, context, admission, self).await
                 }
-                #[cfg(feature = "local-models")]
                 Backend::Local(local) => local_infer(local, texts, input, admission, context).await,
             }
         };
@@ -465,7 +453,6 @@ fn remote_outcome(
     }
 }
 
-#[cfg(feature = "local-models")]
 async fn local_infer(
     worker: &Arc<LocalModel>,
     texts: Vec<String>,

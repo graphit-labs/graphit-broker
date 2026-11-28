@@ -8,7 +8,8 @@ use broker_control::{
 };
 use broker_presence::{
     AdminCookieHttpConfig, AdminLocalLoginHttpConfig, AdminSessionHttpConfig,
-    SqliteLocalLoginRuntime, sqlite_admin_local_login_router, sqlite_local_admin_session_router,
+    SqliteLocalLoginRuntime, sqlite_admin_local_login_router_with_upstream,
+    sqlite_admin_session_router_with_cookie,
 };
 use broker_security::{
     CredentialDigester, DigestLimits, LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher,
@@ -38,6 +39,27 @@ use tokio::{
 use zeroize::Zeroizing;
 const PASSWORD: &str = "synthetic LOCAL HTTP initial password";
 const NEXT: &str = "synthetic LOCAL HTTP changed password";
+fn verifier() -> std::sync::Arc<broker_control::BrokerAccessVerifier> {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let issuer = broker_control::BrokerAccessIssuer::new(
+        "https://broker.example",
+        "graphit-broker",
+        "admin-session-key",
+        &key.serialize_der(),
+    )
+    .unwrap();
+    std::sync::Arc::new(
+        broker_control::BrokerAccessVerifier::new(
+            "https://broker.example",
+            "graphit-broker",
+            None,
+            issuer.jwks(),
+            n(8192),
+        )
+        .unwrap(),
+    )
+}
+
 fn n(v: usize) -> NonZeroUsize {
     NonZeroUsize::new(v).unwrap()
 }
@@ -228,7 +250,7 @@ impl Fixture {
             },
             secure: true,
         };
-        let router = sqlite_admin_local_login_router(
+        let router = sqlite_admin_local_login_router_with_upstream(
             store.clone(),
             AdminLocalLoginHttpConfig {
                 body_bytes: n(32768),
@@ -237,15 +259,18 @@ impl Fixture {
                 cookie: Some(cookie),
             },
             enabled.then(|| runtime.clone()),
+            None,
         )
         .unwrap()
         .merge(
-            sqlite_local_admin_session_router(
+            sqlite_admin_session_router_with_cookie(
                 store.clone(),
+                verifier(),
                 AdminSessionHttpConfig {
                     limits: limits().authorization,
                     request_timeout: Duration::from_millis(100),
                 },
+                None,
                 None,
                 Some(cookie),
             )

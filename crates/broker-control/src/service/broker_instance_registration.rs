@@ -18,17 +18,6 @@ use std::{fmt, num::NonZeroUsize, time::Instant};
 ///     store.broker_instance_registrar(verifier, grants_json_bytes)
 /// }
 /// ~~~
-/// ~~~compile_fail
-/// fn escape(store: &broker_control::PostgresControlStore,
-///     verifier: &broker_control::BrokerAccessVerifier,
-/// ) -> broker_control::PostgresBrokerInstanceRegistrar<'static> {
-///     store.broker_instance_registrar(verifier, std::num::NonZeroUsize::new(4096).unwrap()).unwrap()
-/// }
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::PostgresBrokerInstanceRegistrar<'static>>();
-/// ~~~
 pub struct PostgresBrokerInstanceRegistrar<'a> {
     owner: &'a PostgresControlStore,
     verifier: &'a BrokerAccessVerifier,

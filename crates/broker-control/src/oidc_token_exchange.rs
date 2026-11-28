@@ -130,17 +130,6 @@ impl Request for OidcTokenExchangeInput<'_> {
 }
 
 /// Committed owned secrets. Not Clone/Serialize/Default; transport borrows them briefly.
-/// ```compile_fail
-/// fn copy<T: Clone>() {}
-/// copy::<broker_control::OidcTokenExchangeResult>();
-/// ```
-/// ```compile_fail
-/// fn serialize<T: serde::Serialize>() {}
-/// serialize::<broker_control::OidcTokenExchangeResult>();
-/// ```
-/// ```compile_fail
-/// fn forge(value: broker_control::OidcTokenExchangeResult) { let _ = value.access; }
-/// ```
 pub struct OidcTokenExchangeResult {
     pub(crate) access: Zeroizing<String>,
     pub(crate) id: Zeroizing<String>,

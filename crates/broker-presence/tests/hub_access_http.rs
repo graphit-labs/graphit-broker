@@ -1,3 +1,5 @@
+#[path = "support/storage_routers.rs"]
+mod storage_routers;
 #[allow(
     dead_code,
     reason = "shared PostgreSQL TLS fixture serves other control suites"
@@ -13,10 +15,6 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
     BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
     PostgresCredentials, PostgresEndpoint,
-};
-use broker_presence::{
-    HubAccessHttpConfig, LocalHubAccessHttpConfig, broker_hub_access_router,
-    local_hub_access_router,
 };
 use broker_security::TokenKind;
 use http_body_util::BodyExt;
@@ -34,7 +32,6 @@ use support::{Fixture, deadline, n};
 use tokio::net::{TcpListener, TcpStream};
 const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
-const PATH: &str = "/v1/hub/access/resolve";
 const ISSUER: &str = "https://broker.example.test";
 const RESOURCE: &str = "https://broker.example.test/v1";
 const RAW: &str = "gb_at_ephemeral-http-hub";
@@ -66,20 +63,6 @@ fn seconds() -> u64 {
         .unwrap()
         .as_secs()
 }
-fn config() -> HubAccessHttpConfig {
-    HubAccessHttpConfig {
-        grants_json_bytes: n(65536),
-        request_timeout: Duration::from_secs(4),
-    }
-}
-fn local_config() -> LocalHubAccessHttpConfig {
-    LocalHubAccessHttpConfig {
-        audience: "explicit-audience".into(),
-        identity_json_bytes: n(8192),
-        grants_json_bytes: n(65536),
-        request_timeout: Duration::from_secs(4),
-    }
-}
 fn store_config(f: &Fixture) -> PostgresConfig {
     PostgresConfig::new(
         PostgresEndpoint {
@@ -100,9 +83,6 @@ fn store_config(f: &Fixture) -> PostgresConfig {
         support::limits(),
     )
     .unwrap()
-}
-async fn clear(c: &mut PgConnection) {
-    c.execute("DELETE FROM public.resource_grants; UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1").await.unwrap();
 }
 async fn grant(
     c: &mut PgConnection,
@@ -181,7 +161,6 @@ impl Drop for Driver {
 struct Reply {
     status: StatusCode,
     json: Value,
-    challenge: bool,
     no_store: bool,
 }
 async fn exchange(
@@ -218,10 +197,6 @@ async fn exchange(
     .unwrap()
     .unwrap();
     let status = reply.status();
-    let challenge = reply
-        .headers()
-        .get(header::WWW_AUTHENTICATE)
-        .is_some_and(|v| v == "Bearer");
     let no_store = reply
         .headers()
         .get(header::CACHE_CONTROL)
@@ -241,329 +216,8 @@ async fn exchange(
     Reply {
         status,
         json,
-        challenge,
         no_store,
     }
-}
-async fn post(address: std::net::SocketAddr, auth: &[&str]) -> Reply {
-    exchange(address, "POST", PATH, auth, None).await
-}
-fn error(r: Reply, status: StatusCode, code: &str) {
-    assert_eq!(r.status, status);
-    assert_eq!(r.json, json!({"error":{"code":code}}));
-    assert_eq!(r.challenge, status == StatusCode::UNAUTHORIZED);
-}
-fn success(r: Reply, subject: &str, selectors: Value) -> Value {
-    assert_eq!(r.status, StatusCode::OK);
-    assert!(r.no_store);
-    assert!(!r.challenge);
-    assert_eq!(r.json.as_object().unwrap().len(), 4);
-    assert_eq!(r.json["v"], 1);
-    assert!(r.json["authorization_revision"].is_string());
-    assert_eq!(r.json["subject"], subject);
-    assert_eq!(r.json["selectors"], selectors);
-    r.json
-}
-async fn observe_lock(c: &mut PgConnection) {
-    let end = deadline();
-    loop {
-        c.execute("SELECT pg_stat_clear_snapshot()").await.unwrap();
-        let waiting:bool=sqlx_core::query_scalar::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename='hub_http_owner' AND wait_event_type='Lock' AND query LIKE '%resource_acl_state%')").fetch_one(&mut *c).await.unwrap();
-        if waiting {
-            return;
-        }
-        assert!(Instant::now() < end, "HTTP reaches real ACL SQL lock");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-#[tokio::test]
-#[ignore = "real TCP Hyper/axum, PostgreSQL TLS and signed/opaque identity"]
-async fn hub_access_http_contract() {
-    let f = Fixture::new(true).await;
-    let mut c = f.connection().await;
-    c.execute("CREATE ROLE hub_http_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner'; DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION hub_http_owner; GRANT CONNECT,TEMP ON DATABASE postgres TO hub_http_owner").await.unwrap();
-    let store = Arc::new(
-        PostgresControlStore::open(store_config(&f), support::digester(), deadline())
-            .await
-            .unwrap(),
-    );
-    let superuser: bool = sqlx_core::query_scalar::query_scalar(
-        "SELECT rolsuper FROM pg_roles WHERE rolname='hub_http_owner'",
-    )
-    .fetch_one(&mut c)
-    .await
-    .unwrap();
-    assert!(!superuser);
-    let signer = Signer::new();
-    let verifier = Arc::new(signer.verifier());
-    let token = signer.sign(&signer.claims());
-    let jwt = format!("Bearer {token}");
-    let opaque = format!("Bearer {RAW}");
-    seed(&mut c).await;
-    let mut bad = config();
-    bad.request_timeout = Duration::ZERO;
-    assert!(broker_hub_access_router(store.clone(), verifier.clone(), bad).is_err());
-    let mut bad = local_config();
-    bad.request_timeout = Duration::MAX;
-    assert!(local_hub_access_router(store.clone(), bad).is_err());
-    let mut bad = config();
-    bad.grants_json_bytes = n(usize::MAX);
-    assert!(broker_hub_access_router(store.clone(), verifier.clone(), bad).is_err());
-    assert_eq!(format!("{:?}", config()), "HubAccessHttpConfig([REDACTED])");
-    assert_eq!(
-        format!("{:?}", local_config()),
-        "LocalHubAccessHttpConfig([REDACTED])"
-    );
-    let native =
-        Server::start(broker_hub_access_router(store.clone(), verifier, config()).unwrap()).await;
-    let local =
-        Server::start(local_hub_access_router(store.clone(), local_config()).unwrap()).await;
-
-    // H1/H2: explicit anonymous/real JWT/real opaque; body and unknown header have no authority.
-    grant(&mut c, "a-public", "anonymous", "", "hub", &[A]).await;
-    grant(&mut c, "b-global", "global", "", "h*", &[B, "*"]).await;
-    grant(&mut c, "c-user", "user", "alice", "hub", &[A]).await;
-    let anon = json!([{"id":A},{"all":true},{"id":B}]);
-    // B and * are ordered by SQL C: * precedes B.
-    for address in [native.address, local.address] {
-        for auth in [vec![], vec![""], vec![" \t "]] {
-            success(
-                post(address, &auth).await,
-                "anonymous|anonymous",
-                anon.clone(),
-            );
-        }
-        success(
-            exchange(
-                address,
-                "POST",
-                PATH,
-                &[],
-                Some("not { valid json and no content-type"),
-            )
-            .await,
-            "anonymous|anonymous",
-            anon.clone(),
-        );
-        for auth in [
-            vec!["Basic abc"],
-            vec!["Bearer"],
-            vec!["Bearer "],
-            vec!["", ""],
-            vec!["", "Bearer invalid"],
-            vec!["Bearer invalid", "Bearer invalid"],
-        ] {
-            error(
-                post(address, &auth).await,
-                StatusCode::UNAUTHORIZED,
-                "unauthenticated",
-            );
-        }
-        error(
-            exchange(address, "GET", PATH, &[], None).await,
-            StatusCode::METHOD_NOT_ALLOWED,
-            "method_not_allowed",
-        );
-        error(
-            exchange(address, "POST", "/v1/hub/access/unknown", &[], None).await,
-            StatusCode::NOT_FOUND,
-            "not_found",
-        );
-    }
-    let expected = json!([{"all":true},{"id":B},{"id":A}]);
-    success(
-        post(native.address, &[&jwt]).await,
-        &format!("{ISSUER}|http-subject"),
-        expected.clone(),
-    );
-    success(
-        post(local.address, &[&opaque]).await,
-        "local|local-subject",
-        expected,
-    );
-    error(
-        post(native.address, &[&opaque]).await,
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-    );
-    error(
-        post(local.address, &[&jwt]).await,
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-    );
-    error(
-        post(native.address, &[&jwt, &jwt]).await,
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-    );
-    for (field, value) in [
-        ("aud", json!(["hub-api", "wrong-resource"])),
-        ("token_use", json!("id")),
-        ("iss", json!("https://other.test")),
-        ("client_id", json!("")),
-    ] {
-        let mut bad = signer.claims();
-        bad[field] = value;
-        error(
-            post(native.address, &[&format!("Bearer {}", signer.sign(&bad))]).await,
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-        );
-    }
-    c.execute("UPDATE public.local_users SET enabled=0 WHERE username='alice'")
-        .await
-        .unwrap();
-    error(
-        post(local.address, &[&opaque]).await,
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-    );
-    c.execute("UPDATE public.local_users SET enabled=1 WHERE username='alice'")
-        .await
-        .unwrap();
-
-    // H3: fresh committed policy, empty-success, and finite SQL errors.
-    let before = success(
-        post(native.address, &[&jwt]).await,
-        &format!("{ISSUER}|http-subject"),
-        json!([{"all":true},{"id":B},{"id":A}]),
-    );
-    clear(&mut c).await;
-    let after = success(
-        post(native.address, &[&jwt]).await,
-        &format!("{ISSUER}|http-subject"),
-        json!([]),
-    );
-    assert_ne!(
-        before["authorization_revision"],
-        after["authorization_revision"]
-    );
-    success(
-        post(local.address, &[&opaque]).await,
-        "local|local-subject",
-        json!([]),
-    );
-    grant(&mut c, "bad", "user", "not-this-user", "[", &[]).await;
-    for address in [native.address, local.address] {
-        error(
-            post(address, &[]).await,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "authorization_unavailable",
-        );
-    }
-    clear(&mut c).await;
-    grant(&mut c, "all", "global", "", "hub", &[]).await;
-    c.execute("REVOKE SELECT ON public.resource_grants FROM hub_http_owner")
-        .await
-        .unwrap();
-    error(
-        post(native.address, &[&jwt]).await,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "authorization_unavailable",
-    );
-    c.execute("GRANT SELECT ON public.resource_grants TO hub_http_owner")
-        .await
-        .unwrap();
-    success(
-        post(native.address, &[&jwt]).await,
-        &format!("{ISSUER}|http-subject"),
-        json!([{"all":true}]),
-    );
-    c.execute("REVOKE SELECT ON public.local_tokens FROM hub_http_owner")
-        .await
-        .unwrap();
-    error(
-        post(local.address, &[&opaque]).await,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "authorization_unavailable",
-    );
-    c.execute("GRANT SELECT ON public.local_tokens TO hub_http_owner")
-        .await
-        .unwrap();
-    success(
-        post(local.address, &[&opaque]).await,
-        "local|local-subject",
-        json!([{"all":true}]),
-    );
-    // Malformed current local identity is unavailable, never anonymous.
-    c.execute("UPDATE public.local_users SET teams_json='invalid-json' WHERE username='alice'")
-        .await
-        .unwrap();
-    error(
-        post(local.address, &[&opaque]).await,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "authentication_unavailable",
-    );
-    c.execute("UPDATE public.local_users SET teams_json='[]' WHERE username='alice'")
-        .await
-        .unwrap();
-    let mut observer = f.connection().await;
-    let mut lock = c.begin().await.unwrap();
-    lock.execute("LOCK TABLE public.resource_acl_state IN ACCESS EXCLUSIVE MODE")
-        .await
-        .unwrap();
-    let task = {
-        let address = native.address;
-        tokio::spawn(async move { post(address, &[]).await })
-    };
-    observe_lock(&mut observer).await;
-    error(task.await.unwrap(), StatusCode::GATEWAY_TIMEOUT, "deadline");
-    lock.rollback().await.unwrap();
-    success(
-        post(native.address, &[]).await,
-        "anonymous|anonymous",
-        json!([{"all":true}]),
-    );
-    let mut short = signer.claims();
-    short["exp"] = json!(seconds() + 3);
-    let short = format!("Bearer {}", signer.sign(&short));
-    let mut lock = c.begin().await.unwrap();
-    lock.execute("LOCK TABLE public.resource_acl_state IN ACCESS EXCLUSIVE MODE")
-        .await
-        .unwrap();
-    let task = {
-        let address = native.address;
-        tokio::spawn(async move { post(address, &[&short]).await })
-    };
-    observe_lock(&mut observer).await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    lock.rollback().await.unwrap();
-    error(
-        task.await.unwrap(),
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-    );
-    let mut lock = c.begin().await.unwrap();
-    lock.execute("LOCK TABLE public.resource_acl_state IN ACCESS EXCLUSIVE MODE")
-        .await
-        .unwrap();
-    let task = {
-        let address = native.address;
-        tokio::spawn(async move { post(address, &[]).await })
-    };
-    observe_lock(&mut observer).await;
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    lock.rollback().await.unwrap();
-    for _ in 0..3 {
-        success(
-            post(local.address, &[&opaque]).await,
-            "local|local-subject",
-            json!([{"all":true}]),
-        );
-    }
-    observer.close().await.unwrap();
-    store.shutdown(deadline()).await.unwrap();
-    error(
-        post(native.address, &[]).await,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "closed",
-    );
-    local.stop().await;
-    native.stop().await;
-    c.close().await.unwrap();
-    f.shutdown().unwrap();
 }
 
 #[path = "hub_access_http/catalog.rs"]

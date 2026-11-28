@@ -8,7 +8,7 @@ use broker_control::{
 };
 use broker_presence::{
     AdminCookieHttpConfig, AdminLocalBearerHttpConfig, AdminSessionHttpConfig,
-    sqlite_local_admin_session_router,
+    sqlite_admin_session_router_with_cookie,
 };
 use fixture::{Fixture, end, limits, n, now};
 use http_body_util::BodyExt;
@@ -25,6 +25,27 @@ use tokio::{
     task::JoinHandle,
 };
 use zeroize::Zeroizing;
+fn verifier() -> std::sync::Arc<broker_control::BrokerAccessVerifier> {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let issuer = broker_control::BrokerAccessIssuer::new(
+        "https://broker.example",
+        "graphit-broker",
+        "admin-session-key",
+        &key.serialize_der(),
+    )
+    .unwrap();
+    std::sync::Arc::new(
+        broker_control::BrokerAccessVerifier::new(
+            "https://broker.example",
+            "graphit-broker",
+            None,
+            issuer.jwks(),
+            n(8192),
+        )
+        .unwrap(),
+    )
+}
+
 fn local() -> AdminLocalBearerHttpConfig {
     AdminLocalBearerHttpConfig {
         audience: "admin-api".into(),
@@ -147,8 +168,15 @@ fn error(reply: (StatusCode, Value), status: StatusCode, code: &str) {
 async fn human_service_admin_session_uses_current_sql_and_finite_http_errors() {
     let f = Fixture::new().await;
     let db = f.db();
-    let router =
-        sqlite_local_admin_session_router(f.store.clone(), config(), Some(local()), None).unwrap();
+    let router = sqlite_admin_session_router_with_cookie(
+        f.store.clone(),
+        verifier(),
+        config(),
+        Some(local()),
+        None,
+        None,
+    )
+    .unwrap();
     let server = Server::start(router).await;
     for (raw, user, subject) in [
         (&f.access, "alice", "alice-subject"),
@@ -236,10 +264,12 @@ async fn known_cookie_priority_and_cookie_only_gates_do_not_fall_back() {
     let db = f.db();
     let config_cookie = cookie();
     let server = Server::start(
-        sqlite_local_admin_session_router(
+        sqlite_admin_session_router_with_cookie(
             f.store.clone(),
+            verifier(),
             config(),
             Some(local()),
+            None,
             Some(config_cookie),
         )
         .unwrap(),
@@ -320,7 +350,15 @@ async fn known_cookie_priority_and_cookie_only_gates_do_not_fall_back() {
     );
     server.close().await;
     let no_cookie = Server::start(
-        sqlite_local_admin_session_router(f.store.clone(), config(), Some(local()), None).unwrap(),
+        sqlite_admin_session_router_with_cookie(
+            f.store.clone(),
+            verifier(),
+            config(),
+            Some(local()),
+            None,
+            None,
+        )
+        .unwrap(),
     )
     .await;
     error(
@@ -332,9 +370,29 @@ async fn known_cookie_priority_and_cookie_only_gates_do_not_fall_back() {
     no_cookie.close().await;
     let mut bad = local();
     bad.audience = " ".into();
-    assert!(sqlite_local_admin_session_router(f.store.clone(), config(), Some(bad), None).is_err());
+    assert!(
+        sqlite_admin_session_router_with_cookie(
+            f.store.clone(),
+            verifier(),
+            config(),
+            Some(bad),
+            None,
+            None
+        )
+        .is_err()
+    );
     let mut bad = cookie();
     bad.limits.authorization.identity.rows = n(127);
-    assert!(sqlite_local_admin_session_router(f.store.clone(), config(), None, Some(bad)).is_err());
+    assert!(
+        sqlite_admin_session_router_with_cookie(
+            f.store.clone(),
+            verifier(),
+            config(),
+            None,
+            None,
+            Some(bad)
+        )
+        .is_err()
+    );
     f.store.shutdown(end()).await.unwrap();
 }

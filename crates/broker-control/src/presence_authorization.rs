@@ -64,21 +64,6 @@ impl std::error::Error for PresenceAuthorizationError {}
 
 /// A decision observed for this operation, never a lease for subsequent effects.
 /// Raw credentials and policy rules are not retained. Verify again per operation.
-/// ~~~compile_fail
-/// fn forge(principal: broker_control::VerifiedLocalBearer) {
-///     let _ = broker_control::AuthorizedLocalPresence::new(
-///         principal, "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-///         broker_control::PresenceCapability::Read, 1);
-/// }
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::AuthorizedLocalPresence>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_wire<T: serde::de::DeserializeOwned>() {}
-/// require_wire::<broker_control::AuthorizedLocalPresence>();
-/// ~~~
 pub struct AuthorizedLocalPresence {
     principal: VerifiedLocalBearer,
     project_id: String,

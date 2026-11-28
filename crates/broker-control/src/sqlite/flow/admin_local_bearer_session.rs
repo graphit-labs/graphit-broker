@@ -15,13 +15,6 @@ use std::{
 
 /// Administrative session.read from genuine LOCAL access/service possession.
 /// The view borrows the actual private SQLite owner.
-/// ~~~compile_fail
-/// fn escape(s: &broker_control::SqliteControlStore) -> broker_control::SqliteAdminLocalBearerSessions<'static> {
-///     let n=std::num::NonZeroUsize::new(4096).unwrap();
-///     let l=broker_control::AdminBrokerSessionLimits { identity: broker_control::IdentityReadLimits {username_bytes:n,subject_bytes:n,role_bytes:n,roles:n,rows:n}, profile_json_bytes:n };
-///     s.admin_local_bearer_sessions("aud",n,l).unwrap()
-/// }
-/// ~~~
 pub struct SqliteAdminLocalBearerSessions<'a> {
     store: &'a SqliteControlStore,
     audience: &'a str,

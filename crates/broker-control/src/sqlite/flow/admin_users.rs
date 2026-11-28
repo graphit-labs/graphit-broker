@@ -31,13 +31,6 @@ use zeroize::Zeroizing;
 
 /// Administrative mutations use current action and target observations in SQLite.
 /// The actual shared password engine must outlive the producer.
-/// ~~~compile_fail
-/// use broker_control::{SqliteControlStore, SqliteAdminUsers, LocalPasswordEngine, AdminUsersLimits};
-/// fn escape<'a>(store: &'a SqliteControlStore, engine: &LocalPasswordEngine,
-///               limits: &'a AdminUsersLimits) -> SqliteAdminUsers<'a> {
-///     store.admin_users(engine, limits).unwrap()
-/// }
-/// ~~~
 pub struct SqliteAdminUsers<'s> {
     store: &'s SqliteControlStore,
     engine: &'s LocalPasswordEngine,

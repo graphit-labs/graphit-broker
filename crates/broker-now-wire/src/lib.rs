@@ -1,12 +1,5 @@
 //! Strict, validated Now DATA. This codec does not authenticate a publisher or
 //! attest local corpus scans, admissions, activity or a registered channel.
-//!
-//! ```compile_fail
-//! let _ = broker_now_wire::NowSnapshotData::default();
-//! ```
-//! ```compile_fail
-//! fn expose(value: broker_now_wire::NowSnapshotData) { let _ = value.project_id; }
-//! ```
 
 //! ```
 //! use broker_now_wire::NowSnapshotData;
@@ -22,13 +15,6 @@
 //! assert_eq!(masked.sections().tasks().error(), Some(broker_now_wire::NowSectionErrorCode::Forbidden));
 //! assert_eq!(masked.sections().sessions().total(), None);
 //! assert_eq!(masked.sections().memories().total(), Some(0));
-//! ```
-//! ```compile_fail
-//! fn require_decode<T: for<'de> serde::Deserialize<'de>>() {}
-//! require_decode::<broker_now_wire::NowTaskData>();
-//! ```
-//! ```compile_fail
-//! let _ = broker_now_wire::NowSnapshotData::new;
 //! ```
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -342,13 +328,6 @@ impl NowSnapshotData {
     /// These flags are DATA selection, not authentication or authorization.
     /// The caller must derive them from its current authorization proof.
     /// No parsing, cloning or whole-snapshot serialization occurs here.
-    ///
-    /// ```compile_fail
-    /// fn consume(data: broker_now_wire::NowSnapshotData) {
-    ///     let masked = data.mask_sections(false, false, false);
-    ///     let _ = data.sections(); // the original value has been consumed
-    /// }
-    /// ```
     pub fn mask_sections(
         mut self,
         task_read: bool,

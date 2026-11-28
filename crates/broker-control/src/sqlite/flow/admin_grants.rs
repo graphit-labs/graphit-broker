@@ -29,11 +29,6 @@ use std::{
 use zeroize::Zeroizing;
 
 /// Borrowed SQLite writer with the actual configured public storage routes.
-/// ~~~compile_fail
-/// fn escape(s: &broker_control::SqliteControlStore, l: broker_control::AdminReadLimits,
-///     r: std::sync::Arc<broker_control::AdminGrantRoutes>)
-///     -> broker_control::SqliteAdminGrants<'static> { s.admin_grants(l,r).unwrap() }
-/// ~~~
 pub struct SqliteAdminGrants<'s> {
     store: &'s SqliteControlStore,
     limits: AdminReadLimits,

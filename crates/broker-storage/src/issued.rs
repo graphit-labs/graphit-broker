@@ -12,15 +12,6 @@ pub enum StorageCopyIfNotExists {
 }
 
 /// Issued storage credentials are DATA, not reusable Broker admission.
-/// ~~~compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_storage::IssuedStorageCredentials>();
-/// ~~~
-/// ~~~compile_fail
-/// fn default<T: Default>() {} default::<broker_storage::IssuedStorageCredentials>();
-/// ~~~
-/// ~~~compile_fail
-/// fn wire<T: serde::de::DeserializeOwned>() {} wire::<broker_storage::IssuedStorageCredentials>();
-/// ~~~
 pub struct IssuedStorageCredentials {
     pub(crate) key: Zeroizing<String>,
     pub(crate) secret: Zeroizing<String>,

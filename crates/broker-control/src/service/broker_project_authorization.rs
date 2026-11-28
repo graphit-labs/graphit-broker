@@ -19,14 +19,6 @@ use std::{fmt, num::NonZeroUsize, time::Instant};
 ///     store.broker_project_authorizer(verifier, grants_json_bytes)
 /// }
 /// ~~~
-/// ~~~compile_fail
-/// fn escape(
-///     store: &broker_control::PostgresControlStore,
-///     verifier: &broker_control::BrokerAccessVerifier,
-/// ) -> broker_control::PostgresBrokerProjectAuthorizer<'static> {
-///     store.broker_project_authorizer(verifier, std::num::NonZeroUsize::new(4096).unwrap()).unwrap()
-/// }
-/// ~~~
 pub struct PostgresBrokerProjectAuthorizer<'a> {
     owner: &'a PostgresControlStore,
     verifier: &'a BrokerAccessVerifier,

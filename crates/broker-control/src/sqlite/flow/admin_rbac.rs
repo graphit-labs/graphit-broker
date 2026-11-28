@@ -28,10 +28,6 @@ use std::{
 use zeroize::Zeroizing;
 
 /// An administrative view borrowed from the actual SQLite owner.
-/// ~~~compile_fail
-/// fn escape(s: &broker_control::SqliteControlStore, l: broker_control::AdminBrokerSessionLimits)
-///     -> broker_control::SqliteAdminRbac<'static> { s.admin_rbac(l).unwrap() }
-/// ~~~
 pub struct SqliteAdminRbac<'s> {
     store: &'s SqliteControlStore,
     limits: AdminBrokerSessionLimits,

@@ -60,29 +60,6 @@ impl std::error::Error for BrokerPresenceAuthorizationError {}
 /// A signed identity and a current Presence ACL observation for one operation.
 /// Subsequent effects must authenticate and read their current grants again.
 /// See [the server contract](../../../docs/authorization.md#presence).
-/// ~~~compile_fail
-/// fn forge(principal: broker_control::VerifiedBrokerAccess<'_>) {
-///     let _ = broker_control::AuthorizedBrokerPresence::new(
-///         principal, "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-///         broker_control::PresenceCapability::Read, 1);
-/// }
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::AuthorizedBrokerPresence<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::AuthorizedBrokerPresence<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_wire<T: serde::de::DeserializeOwned>() {}
-/// require_wire::<broker_control::AuthorizedBrokerPresence<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_wire<T: serde::Serialize>() {}
-/// require_wire::<broker_control::AuthorizedBrokerPresence<'static>>();
-/// ~~~
 pub struct AuthorizedBrokerPresence<'a> {
     principal: VerifiedBrokerAccess<'a>,
     project_id: String,

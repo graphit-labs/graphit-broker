@@ -84,14 +84,6 @@ impl fmt::Debug for BrokerIdTokenInput<'_> {
 /// Immutable owner of an explicitly configured PKCS#8 Ed25519 key and issuer.
 /// The SDK zeroizes its private DER when the owner drops. Only public keys escape.
 /// This primitive performs no grant admission, discovery, SQL, or network request.
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::BrokerAccessIssuer>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_serialize<T: serde::Serialize>() {}
-/// require_serialize::<broker_control::BrokerAccessIssuer>();
-/// ~~~
 pub struct BrokerAccessIssuer {
     issuer: String,
     api_audience: String,

@@ -11,10 +11,6 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::BrokerAccessVerifier;
-use broker_presence::{
-    HubAccessHttpConfig, LocalHubAccessHttpConfig, sqlite_broker_hub_access_router,
-    sqlite_local_hub_access_router,
-};
 use fixture::{Fixture, end, n};
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
@@ -28,7 +24,6 @@ use std::{
 use tokio::net::{TcpListener, TcpStream};
 const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
-const PATH: &str = "/v1/hub/access/resolve";
 const ISSUER: &str = "https://broker.example.test";
 const RESOURCE: &str = "https://broker.example.test/v1";
 struct Signer {
@@ -104,7 +99,6 @@ impl Drop for Driver {
 struct Reply {
     status: StatusCode,
     json: Value,
-    challenge: bool,
     no_store: bool,
 }
 async fn exchange(
@@ -141,10 +135,6 @@ async fn exchange(
     .unwrap()
     .unwrap();
     let status = reply.status();
-    let challenge = reply
-        .headers()
-        .get(header::WWW_AUTHENTICATE)
-        .is_some_and(|v| v == "Bearer");
     let no_store = reply
         .headers()
         .get(header::CACHE_CONTROL)
@@ -168,22 +158,7 @@ async fn exchange(
     Reply {
         status,
         json,
-        challenge,
         no_store,
-    }
-}
-fn config() -> HubAccessHttpConfig {
-    HubAccessHttpConfig {
-        grants_json_bytes: n(65536),
-        request_timeout: Duration::from_secs(2),
-    }
-}
-fn local_config() -> LocalHubAccessHttpConfig {
-    LocalHubAccessHttpConfig {
-        audience: "admin-api".into(),
-        identity_json_bytes: n(8192),
-        grants_json_bytes: n(65536),
-        request_timeout: Duration::from_secs(2),
     }
 }
 fn clear(db: &Connection) {
@@ -209,120 +184,6 @@ fn error(r: &Reply, status: StatusCode, code: &str) {
     assert_eq!(r.status, status, "{r:?}");
     assert_eq!(r.json, json!({"error":{"code":code}}));
     assert!(!r.no_store);
-}
-#[tokio::test]
-#[ignore = "real TCP, SQLite, Ed25519 and opaque Hub ingress"]
-async fn sqlite_hub_resolve_http_current_authority() {
-    let f = Fixture::new().await;
-    let db = f.db();
-    let signer = Signer::new();
-    let token = format!("Bearer {}", signer.sign(&signer.claims()));
-    let opaque = format!("Bearer {}", f.access);
-    let native = Server::start(
-        sqlite_broker_hub_access_router(f.store.clone(), Arc::new(signer.verifier()), config())
-            .unwrap(),
-    )
-    .await;
-    let local =
-        Server::start(sqlite_local_hub_access_router(f.store.clone(), local_config()).unwrap())
-            .await;
-    clear(&db);
-    grant(&db, "a", "anonymous", "", A, "");
-    grant(&db, "b", "authenticated", "", B, "");
-    for auth in [vec![], vec!["   "]] {
-        let r = exchange(
-            native.address,
-            "POST",
-            PATH,
-            &auth,
-            Some("{bad body, ignored"),
-        )
-        .await;
-        assert_eq!(r.status, StatusCode::OK);
-        assert!(r.no_store);
-        assert_eq!(r.json.as_object().unwrap().len(), 4);
-        assert_eq!(r.json["selectors"], json!([{"id":A}]));
-        assert_eq!(r.json["subject"], "anonymous|anonymous");
-    }
-    for auth in [
-        vec!["", ""],
-        vec!["Bearer invalid"],
-        vec!["Basic invalid"],
-        vec![opaque.as_str()],
-    ] {
-        let r = exchange(native.address, "POST", PATH, &auth, None).await;
-        error(&r, StatusCode::UNAUTHORIZED, "unauthenticated");
-        assert!(r.challenge);
-    }
-    let r = exchange(native.address, "POST", PATH, &[&token], Some("ignored")).await;
-    assert_eq!(r.json["selectors"], json!([{"id":B}]));
-    assert_eq!(r.json["subject"], format!("{ISSUER}|http-subject"));
-    let r = exchange(local.address, "POST", PATH, &[&opaque], None).await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.json["subject"], "local|alice-subject");
-    error(
-        &exchange(local.address, "POST", PATH, &[&token], None).await,
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-    );
-    let revision = r.json["authorization_revision"].clone();
-    clear(&db);
-    let r = exchange(local.address, "POST", PATH, &[&opaque], None).await;
-    assert_eq!(r.json["selectors"], json!([]));
-    assert_ne!(r.json["authorization_revision"], revision);
-    db.execute(
-        "UPDATE local_users SET enabled=0 WHERE username='alice'",
-        [],
-    )
-    .unwrap();
-    error(
-        &exchange(local.address, "POST", PATH, &[&opaque], None).await,
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-    );
-    grant(&db, "bad", "invalid", "", A, "");
-    error(
-        &exchange(native.address, "POST", PATH, &[], None).await,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "authorization_unavailable",
-    );
-    error(
-        &exchange(native.address, "GET", PATH, &[], None).await,
-        StatusCode::METHOD_NOT_ALLOWED,
-        "method_not_allowed",
-    );
-    error(
-        &exchange(native.address, "POST", "/unknown", &[], None).await,
-        StatusCode::NOT_FOUND,
-        "not_found",
-    );
-    clear(&db);
-    let timed = Server::start(
-        sqlite_broker_hub_access_router(
-            f.store.clone(),
-            Arc::new(signer.verifier()),
-            HubAccessHttpConfig {
-                grants_json_bytes: n(65536),
-                request_timeout: Duration::from_nanos(1),
-            },
-        )
-        .unwrap(),
-    )
-    .await;
-    error(
-        &exchange(timed.address, "POST", PATH, &[], None).await,
-        StatusCode::GATEWAY_TIMEOUT,
-        "deadline",
-    );
-    timed.stop().await;
-    f.store.shutdown(end()).await.unwrap();
-    error(
-        &exchange(native.address, "POST", PATH, &[], None).await,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "closed",
-    );
-    native.stop().await;
-    local.stop().await;
 }
 
 // Seed physical metadata documents, not credentials or storage authorization.

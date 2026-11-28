@@ -8,10 +8,6 @@ license.workspace = true
 [lints]
 workspace = true
 
-[features]
-default = []
-local-models = []
-
 [dependencies]
 graphit-auth = { workspace = true }
 broker-control = { path = "../broker-control" }

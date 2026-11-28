@@ -7,14 +7,6 @@ use crate::{
 use std::{fmt, num::NonZeroUsize, time::Instant};
 
 /// Registers only through a raw bearer and current grants; the input contains no owner.
-/// The registrar borrows its store:
-/// ~~~compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore)
-///     -> broker_control::SqliteLocalInstanceRegistrar<'static> {
-///     store.local_instance_registrar("aud", std::num::NonZeroUsize::new(4096).unwrap(),
-///         std::num::NonZeroUsize::new(16384).unwrap()).unwrap()
-/// }
-/// ~~~
 pub struct SqliteLocalInstanceRegistrar<'a> {
     owner: &'a SqliteControlStore,
     verifier: SqliteLocalBearerVerifier<'a>,

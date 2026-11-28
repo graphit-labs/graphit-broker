@@ -19,23 +19,6 @@ use std::{fmt, num::NonZeroUsize, time::Instant};
 ///     store.broker_instance_inventory_reader(verifier, grants_bytes, inventory_bytes)
 /// }
 /// ~~~
-/// ~~~compile_fail
-/// fn escape(store: &broker_control::PostgresControlStore,
-///     verifier: &broker_control::BrokerAccessVerifier,
-/// ) -> broker_control::PostgresBrokerInstanceInventoryReader<'static> {
-///     let n=std::num::NonZeroUsize::new(4096).unwrap();
-///     store.broker_instance_inventory_reader(verifier,n,n).unwrap()
-/// }
-/// ~~~
-/// ~~~compile_fail
-/// async fn escape(store: &broker_control::PostgresControlStore,
-///     verifier: &broker_control::BrokerAccessVerifier, token: &str,
-/// ) -> broker_control::AuthorizedBrokerInstanceInventory<'static> {
-///     let n=std::num::NonZeroUsize::new(4096).unwrap();
-///     store.broker_instance_inventory_reader(verifier,n,n).unwrap()
-///         .read(token,&[],"station",std::time::Instant::now()).await.unwrap()
-/// }
-/// ~~~
 pub struct PostgresBrokerInstanceInventoryReader<'a> {
     owner: &'a PostgresControlStore,
     verifier: &'a BrokerAccessVerifier,

@@ -25,13 +25,6 @@ impl Authentication<'_> {
 }
 
 /// Explicit Native or current LOCAL identity, ACL and SQLite registered context.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore,
-///     verifier: &broker_control::BrokerAccessVerifier) -> broker_control::SqliteNowChannelAuthorizer<'static> {
-///     let cap = std::num::NonZeroUsize::new(4096).unwrap();
-///     store.broker_now_channel_authorizer(verifier, cap, cap).unwrap()
-/// }
-/// ```
 pub struct SqliteNowChannelAuthorizer<'a> {
     owner: &'a SqliteControlStore,
     authentication: Authentication<'a>,

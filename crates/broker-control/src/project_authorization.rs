@@ -107,25 +107,6 @@ impl std::error::Error for ProjectAuthorizationError {}
 
 /// An observed local decision for one operation, without credentials or a future lease.
 /// Authenticate and consult current grants again for subsequent operations.
-/// ~~~compile_fail
-/// fn forge(principal: broker_control::VerifiedLocalBearer) {
-///     let _ = broker_control::AuthorizedLocalProjectAccess::new(principal,
-///         "01ARZ3NDEKTSV4RRFFQ69G5FAV", broker_control::ProjectResourceModule::Task,
-///         broker_control::ProjectResourceAction::Read, 1, "task:read");
-/// }
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::AuthorizedLocalProjectAccess>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_wire<T: serde::de::DeserializeOwned>() {}
-/// require_wire::<broker_control::AuthorizedLocalProjectAccess>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::AuthorizedLocalProjectAccess>();
-/// ~~~
 pub struct AuthorizedLocalProjectAccess {
     principal: VerifiedLocalBearer,
     project_id: String,

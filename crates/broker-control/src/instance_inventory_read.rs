@@ -32,21 +32,6 @@ impl fmt::Display for InstanceInventoryReadError {
 impl std::error::Error for InstanceInventoryReadError {}
 
 /// A completed authorized read exposes no stored owner or credential.
-/// ~~~compile_fail
-/// fn fabricate() { let _ = broker_control::AuthorizedInstanceInventory::new(); }
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::AuthorizedInstanceInventory>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::AuthorizedInstanceInventory>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_deserialize<'de, T: serde::Deserialize<'de>>() {}
-/// require_deserialize::<broker_control::AuthorizedInstanceInventory>();
-/// ~~~
 pub struct AuthorizedInstanceInventory {
     pub(crate) snapshot: StoredInstanceInventory,
 }

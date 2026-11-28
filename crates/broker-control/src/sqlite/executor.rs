@@ -95,7 +95,6 @@ impl Work {
         tx.commit()
             .map_err(|_| SqliteControlError::OutcomeUncertain)?;
         self.phase.store(COMMITTED, Ordering::Release);
-        tracing::trace!(target: "broker_control::sqlite::commit_confirmed", "SQLite commit confirmed before caller acknowledgement");
         Ok(())
     }
 }

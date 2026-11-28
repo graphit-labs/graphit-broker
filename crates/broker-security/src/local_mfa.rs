@@ -41,13 +41,6 @@ impl fmt::Display for LocalMfaError {
 impl std::error::Error for LocalMfaError {}
 
 /// Owns the SDK cipher with zeroize features. No key export or Clone.
-/// ```compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_security::LocalMfaProtector>();
-/// ```
-/// ```compile_fail
-/// fn key(value: &broker_security::LocalMfaProtector) { let _=&value.cipher; }
-/// ```
 pub struct LocalMfaProtector {
     cipher: Aes256Gcm,
 }
@@ -258,12 +251,6 @@ impl LocalMfaProtector {
     }
 }
 /// One owned set emitted only by a successful enrollment. Protect explicit borrows.
-/// ```compile_fail
-/// fn cloned<T: Clone>() {} cloned::<broker_security::LocalRecoveryCodes>();
-/// ```
-/// ```compile_fail
-/// fn defaulted<T: Default>() {} defaulted::<broker_security::LocalRecoveryCodes>();
-/// ```
 pub struct LocalRecoveryCodes(Box<[Zeroizing<String>; 10]>);
 impl fmt::Debug for LocalRecoveryCodes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

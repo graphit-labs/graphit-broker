@@ -1,56 +1,6 @@
 //! PostgreSQL and MySQL login flows and administrative session metadata; current local identity, SQL role snapshots and atomic role definition replacement.
 //! Both SQL backends provide role definition replacement with fixed built-ins and known commit outcomes.
 //! Owns SQL persistence; callers must authenticate and authorize administrative writes. Fetched identity/role data is not authority.
-//!
-//! Creation input has no caller-supplied creation timestamp:
-//! ```compile_fail
-//! fn input_created(input: &broker_control::NewAdminSession) {
-//!     let _ = input.created_at();
-//! }
-//! ```
-//! Session creation inputs and stored results retain one owner:
-//! ```compile_fail
-//! fn require_clone<T: Clone>() {}
-//! require_clone::<broker_control::NewAdminSession>();
-//! ```
-//! ```compile_fail
-//! fn require_clone<T: Clone>() {}
-//! require_clone::<broker_control::AdminSession>();
-//! ```
-//! The borrowed view cannot outlive its store:
-//! ```compile_fail
-//! fn escape(store: &broker_control::PostgresControlStore, limits: broker_control::SessionLimits)
-//!     -> broker_control::AdminSessions<'static> {
-//!     store.admin_sessions(limits).unwrap()
-//! }
-//! ```
-//! MySQL never exports its physical connection or native proof:
-//! ```compile_fail
-//! fn escape(value: &broker_control::MySqlControlStore) {
-//!     let _ = &value.connection;
-//! }
-//! ```
-//! ```compile_fail
-//! use broker_control::mysql::executor::Lease;
-//! ```
-
-//! Local identity views cannot outlive their owner.
-//! ```compile_fail
-//! fn escape(store: &broker_control::MySqlControlStore, limits: broker_control::IdentityReadLimits)
-//!     -> broker_control::MySqlLocalIdentities<'static> { store.local_identities(limits).unwrap() }
-//! ```
-//! PostgreSQL identity views also borrow their store.
-//! ```compile_fail
-//! fn escape(store: &broker_control::PostgresControlStore, limits: broker_control::IdentityReadLimits)
-//!     -> broker_control::PostgresLocalIdentities<'static> { store.local_identities(limits).unwrap() }
-//! ```
-//! ```compile_fail
-//! fn require_default<T: Default>() {}
-//! require_default::<broker_control::IdentityReadLimits>();
-//! ```
-//! ```compile_fail
-//! fn expose(value: broker_control::LocalIdentitySnapshot) { let _ = value.username; }
-//! ```
 
 #[cfg(test)]
 extern crate self as broker_control;

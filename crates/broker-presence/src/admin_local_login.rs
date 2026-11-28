@@ -234,13 +234,6 @@ pub fn admin_local_login_router(
         config,
     ))
 }
-pub fn sqlite_admin_local_login_router(
-    store: Arc<SqliteControlStore>,
-    config: AdminLocalLoginHttpConfig,
-    local: Option<Arc<SqliteLocalLoginRuntime>>,
-) -> Result<Router, ControlError> {
-    sqlite_admin_local_login_router_with_upstream(store, config, local, None)
-}
 /// Serve existing LOCAL pages/options with explicitly configured browser providers.
 pub fn sqlite_admin_local_login_router_with_upstream(
     store: Arc<SqliteControlStore>,

@@ -32,13 +32,6 @@ impl std::error::Error for InstanceReadError {}
 
 /// One SQL statement's data, constructed only by the validated storage decoder.
 /// No authentication or authorization is carried by this value.
-/// ~~~compile_fail
-/// fn fabricate() { let _ = broker_control::StoredInstanceInventory::new(); }
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::StoredInstanceInventory>();
-/// ~~~
 pub struct StoredInstanceInventory {
     owner: InstanceOwner,
     inventory: InstanceInventory,

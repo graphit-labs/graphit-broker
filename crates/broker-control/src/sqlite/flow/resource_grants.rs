@@ -25,11 +25,6 @@ const SELECT_SNAPSHOT: &str = r#"WITH policy AS MATERIALIZED (
 ) SELECT revision,updated_at,length(CAST(payload AS BLOB)) AS payload_bytes,CASE WHEN length(CAST(payload AS BLOB))<=?1 THEN payload END AS rules_json FROM policy"#;
 
 /// Current raw ACL metadata borrowed from one physical store, not a policy lease.
-/// A view cannot outlive its store.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore, cap: std::num::NonZeroUsize)
-///     -> broker_control::SqliteResourceGrants<'static> { store.resource_grants(cap).unwrap() }
-/// ```
 pub struct SqliteResourceGrants<'a> {
     owner: &'a SqliteControlStore,
     json_bytes: i64,

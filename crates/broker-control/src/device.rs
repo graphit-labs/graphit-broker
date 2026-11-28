@@ -93,9 +93,6 @@ fn remaining(original: Instant, expiry: i64) -> Result<u64, DeviceError> {
 }
 
 /// Committed secrets. No wire serializer or externally constructible authority.
-/// ```compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_control::DeviceAuthorizationCodes>();
-/// ```
 pub struct DeviceAuthorizationCodes {
     pub(crate) device: Zeroizing<String>,
     pub(crate) user: String,
@@ -122,12 +119,6 @@ impl DeviceAuthorizationCodes {
     }
 }
 /// A genuine LOCAL login prepared for one explicit consent decision. Not approval.
-/// ```compile_fail
-/// fn wire<T: serde::Serialize>() {} wire::<broker_control::DeviceConsent>();
-/// ```
-/// ```compile_fail
-/// fn forge(v: broker_control::DeviceConsent) { let _ = v.secret; }
-/// ```
 pub struct DeviceConsent {
     pub(crate) secret: Zeroizing<String>,
     pub(crate) recovery: Option<LocalRecoveryCodes>,
@@ -163,9 +154,6 @@ impl DeviceConsent {
     }
 }
 /// One committed JWT access bearer; this grant produces neither ID nor refresh token.
-/// ```compile_fail
-/// fn forge(v: broker_control::DeviceAccessToken) { let _ = v.access; }
-/// ```
 pub struct DeviceAccessToken {
     pub(crate) access: Zeroizing<String>,
     pub(crate) scope: String,

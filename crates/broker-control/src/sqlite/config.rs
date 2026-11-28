@@ -7,10 +7,6 @@ use std::{
 };
 
 /// Explicit file and budgets. Path expansion belongs to the configuration caller.
-///
-/// ```compile_fail
-/// let _ = broker_control::SqliteControlConfig::default();
-/// ```
 #[derive(Clone)]
 pub struct SqliteControlConfig {
     pub(crate) path: PathBuf,

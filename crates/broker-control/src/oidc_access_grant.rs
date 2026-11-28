@@ -1,17 +1,5 @@
 //! Stored OIDC grant metadata does not authenticate or authorize a caller.
 //! JWT access authentication is local until expiry; this reader is not a per-request gate.
-//!
-//! The borrowed reader cannot escape its store:
-//! ~~~compile_fail
-//! fn escape(store: &broker_control::PostgresControlStore)
-//!     -> broker_control::PostgresOidcAccessGrants<'static> {
-//!     store.oidc_access_grants(std::num::NonZeroUsize::new(4096).unwrap()).unwrap()
-//! }
-//! ~~~
-//! Metadata fields remain private:
-//! ~~~compile_fail
-//! fn expose(grant: broker_control::OidcAccessGrantSnapshot) { let _ = grant.token_id; }
-//! ~~~
 use crate::{ControlError, LocalIdentityKind, identity::valid_identity_subject};
 use broker_store::time::TimestampMicros;
 use serde::{

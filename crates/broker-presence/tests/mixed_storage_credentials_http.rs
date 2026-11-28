@@ -1,3 +1,5 @@
+#[path = "support/storage_routers.rs"]
+mod storage_routers;
 #[allow(
     dead_code,
     reason = "shared PostgreSQL TLS fixture serves other suites"
@@ -16,10 +18,7 @@ use broker_control::{
     BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
     PostgresCredentials, PostgresEndpoint,
 };
-use broker_presence::{
-    BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig,
-    broker_storage_credentials_router, local_storage_credentials_router,
-};
+use broker_presence::{BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig};
 use broker_security::TokenKind;
 use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
@@ -757,7 +756,7 @@ async fn mixed_storage_credentials_http_contract() {
             .is_err()
     );
     let s3 = ingress(&mixed, vec![disk.clone()]);
-    let native_app = broker_storage_credentials_router(
+    let native_app = storage_routers::native(
         store.clone(),
         verifier.clone(),
         Some(mixed.clone()),
@@ -767,8 +766,13 @@ async fn mixed_storage_credentials_http_contract() {
     .merge(s3.router());
     let native = Server::start_listener(listener, native_app).await;
     let local = Server::start(
-        local_storage_credentials_router(store.clone(), Some(mixed.clone()), local_config(true))
-            .unwrap(),
+        storage_routers::local(
+            store.clone(),
+            verifier.clone(),
+            Some(mixed.clone()),
+            local_config(true),
+        )
+        .unwrap(),
     )
     .await;
     let callers = [

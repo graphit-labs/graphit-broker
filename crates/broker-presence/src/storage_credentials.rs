@@ -194,106 +194,6 @@ fn disabled_router() -> Router {
         any(|| async { HttpFailure::new(StatusCode::NOT_FOUND, "capability_disabled") }),
     ))
 }
-/// Native JWT ingress with actual configured key/issuer/audience/resource trust.
-/// `None` is allowed only when disabled; inactive topology is not fabricated.
-/// ~~~no_run
-/// fn router(
-///     store: std::sync::Arc<broker_control::PostgresControlStore>,
-///     verifier: std::sync::Arc<broker_control::BrokerAccessVerifier>,
-///     issuer: Option<std::sync::Arc<broker_storage::StorageCredentialsService>>,
-///     config: broker_presence::BrokerStorageCredentialsHttpConfig,
-/// ) -> Result<axum::Router, broker_presence::StorageCredentialsHttpConfigError> {
-///     broker_presence::broker_storage_credentials_router(store, verifier, issuer, config)
-/// }
-/// ~~~
-pub fn broker_storage_credentials_router(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    issuer: Option<Arc<StorageCredentialsService>>,
-    config: BrokerStorageCredentialsHttpConfig,
-) -> Result<Router, StorageCredentialsHttpConfigError> {
-    broker_router(StorageBackend::Postgres(store), verifier, issuer, config)
-}
-/// SQLite ingress over the actual configured store, factory and mature issuer.
-pub fn sqlite_broker_storage_credentials_router(
-    store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    issuer: Option<Arc<StorageCredentialsService>>,
-    config: BrokerStorageCredentialsHttpConfig,
-) -> Result<Router, StorageCredentialsHttpConfigError> {
-    broker_router(StorageBackend::Sqlite(store), verifier, issuer, config)
-}
-fn broker_router(
-    store: StorageBackend,
-    verifier: Arc<BrokerAccessVerifier>,
-    issuer: Option<Arc<StorageCredentialsService>>,
-    config: BrokerStorageCredentialsHttpConfig,
-) -> Result<Router, StorageCredentialsHttpConfigError> {
-    if !valid_config(&config.required_scopes, config.request_timeout) {
-        return Err(StorageCredentialsHttpConfigError);
-    }
-    if !config.enabled {
-        return Ok(disabled_router());
-    }
-    let issuer = issuer.ok_or(StorageCredentialsHttpConfigError)?;
-    store
-        .broker_storage_authorizer(&verifier, config.grants_json_bytes, &config.default_route)
-        .map_err(|_| StorageCredentialsHttpConfigError)?;
-    Ok(finish(Router::new().route(
-        "/v1/s3/credentials",
-        post(broker_issue).with_state(Arc::new(BrokerState {
-            store,
-            verifier,
-            issuer,
-            config,
-        })),
-    )))
-}
-/// Opaque access/service ingress with fresh SQL identity and explicit audience.
-pub fn local_storage_credentials_router(
-    store: Arc<PostgresControlStore>,
-    issuer: Option<Arc<StorageCredentialsService>>,
-    config: LocalStorageCredentialsHttpConfig,
-) -> Result<Router, StorageCredentialsHttpConfigError> {
-    local_router(StorageBackend::Postgres(store), issuer, config)
-}
-/// SQLite ingress over the actual configured store, factory and mature issuer.
-pub fn sqlite_local_storage_credentials_router(
-    store: Arc<SqliteControlStore>,
-    issuer: Option<Arc<StorageCredentialsService>>,
-    config: LocalStorageCredentialsHttpConfig,
-) -> Result<Router, StorageCredentialsHttpConfigError> {
-    local_router(StorageBackend::Sqlite(store), issuer, config)
-}
-fn local_router(
-    store: StorageBackend,
-    issuer: Option<Arc<StorageCredentialsService>>,
-    config: LocalStorageCredentialsHttpConfig,
-) -> Result<Router, StorageCredentialsHttpConfigError> {
-    if !valid_config(&config.required_scopes, config.request_timeout) {
-        return Err(StorageCredentialsHttpConfigError);
-    }
-    if !config.enabled {
-        return Ok(disabled_router());
-    }
-    let issuer = issuer.ok_or(StorageCredentialsHttpConfigError)?;
-    store
-        .local_storage_authorizer(
-            &config.audience,
-            config.identity_json_bytes,
-            config.grants_json_bytes,
-            &config.default_route,
-        )
-        .map_err(|_| StorageCredentialsHttpConfigError)?;
-    Ok(finish(Router::new().route(
-        "/v1/s3/credentials",
-        post(local_issue).with_state(Arc::new(LocalState {
-            store,
-            issuer,
-            config,
-        })),
-    )))
-}
 struct ComposedState {
     broker: BrokerState,
     local: LocalState,
@@ -507,14 +407,6 @@ async fn input(
     caller.check().map_err(admission_failure)?;
     scope
 }
-async fn broker_issue(
-    State(state): State<Arc<BrokerState>>,
-    mut request: Request,
-) -> Result<Response, HttpFailure> {
-    let end = original(state.config.request_timeout)?;
-    let raw = raw_bearer(&mut request)?;
-    broker_issue_with(&state, request, raw, end).await
-}
 async fn broker_issue_with(
     state: &BrokerState,
     request: Request,
@@ -539,14 +431,6 @@ async fn broker_issue_with(
         .await
         .map_err(admission_failure)?;
     response(&state.issuer, &grant).await
-}
-async fn local_issue(
-    State(state): State<Arc<LocalState>>,
-    mut request: Request,
-) -> Result<Response, HttpFailure> {
-    let end = original(state.config.request_timeout)?;
-    let raw = raw_bearer(&mut request)?;
-    local_issue_with(&state, request, raw, end).await
 }
 async fn local_issue_with(
     state: &LocalState,

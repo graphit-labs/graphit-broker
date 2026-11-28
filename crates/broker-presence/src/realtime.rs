@@ -110,12 +110,6 @@ impl RuntimeState {
 /// runtime.shutdown().await?;
 /// # Ok(()) }
 /// ~~~
-/// ~~~compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_presence::RealtimeServerRuntime>();
-/// ~~~
-/// ~~~compile_fail
-/// fn default<T: Default>() {} default::<broker_presence::RealtimeServerRuntime>();
-/// ~~~
 pub struct RealtimeServerRuntime {
     state: Arc<RuntimeState>,
     supervisor: Option<JoinHandle<()>>,

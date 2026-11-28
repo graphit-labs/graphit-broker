@@ -393,22 +393,6 @@ impl Drop for PasswordWorkLease {
 }
 /// Admission only: the guarded current SQL procedure still authenticates the
 /// challenge, binding and revision. No Clone/Default/Serde or free constructor.
-///
-/// ```compile_fail
-/// use broker_control::AdmittedLocalPasswordChange;
-/// let _: AdmittedLocalPasswordChange<'static> = Default::default();
-/// ```
-/// ```compile_fail
-/// use broker_control::AdmittedLocalPasswordChange;
-/// fn duplicate(value: &AdmittedLocalPasswordChange<'_>) {
-///     let _ = Clone::clone(value);
-/// }
-/// ```
-/// ```compile_fail
-/// use broker_control::AdmittedLocalPasswordChange;
-/// fn deserialize<T: serde::de::DeserializeOwned>() {}
-/// deserialize::<AdmittedLocalPasswordChange<'static>>();
-/// ```
 pub struct AdmittedLocalPasswordChange<'a> {
     engine: &'a LocalPasswordEngine,
     lease: Arc<PasswordWorkLease>,

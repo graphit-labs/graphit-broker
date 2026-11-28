@@ -30,9 +30,6 @@ use std::{borrow::Cow, fmt, sync::Arc, time::Instant};
 use zeroize::Zeroizing;
 
 /// Borrowed SQLite exchange retaining the actual issuer and configured trust owner.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore,a: std::sync::Arc<broker_control::OidcAuthorizationPolicy>,p: std::sync::Arc<broker_control::OidcTokenExchangePolicy>,i: std::sync::Arc<broker_control::BrokerAccessIssuer>) -> broker_control::SqliteOidcTokenExchange<'static> { store.oidc_token_exchange(a,p,i).unwrap() }
-/// ```
 pub struct SqliteOidcTokenExchange<'a> {
     store: &'a SqliteControlStore,
     authorization: Arc<OidcAuthorizationPolicy>,

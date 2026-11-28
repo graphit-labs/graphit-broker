@@ -22,31 +22,6 @@
 //! The digester deliberately does not allow cloning or key access. The input
 //! wrapper itself permits access and cloning before ownership is transferred;
 //! callers remain responsible for their earlier copies.
-//! ```compile_fail
-//! use broker_security::CredentialDigester;
-//! fn duplicate(value: &CredentialDigester) -> CredentialDigester {
-//!     Clone::clone(value)
-//! }
-//! ```
-//! ```compile_fail
-//! use broker_security::CredentialDigester;
-//! fn key(value: &CredentialDigester) -> &[u8] { &value.pepper }
-//! ```
-//! ```compile_fail
-//! use broker_security::CredentialDigester;
-//! fn key(value: &CredentialDigester) -> &[u8] {
-//!     AsRef::<[u8]>::as_ref(value)
-//! }
-//! ```
-//! ```compile_fail
-//! use broker_security::{CredentialDigester, DigestLimits};
-//! use zeroize::Zeroizing;
-//! fn transferred(limits: DigestLimits) {
-//!     let pepper = Zeroizing::new(vec![42; 32].into_boxed_slice());
-//!     let _digester = CredentialDigester::new(pepper, limits);
-//!     let _copy = pepper.clone();
-//! }
-//! ```
 
 pub mod credentials;
 

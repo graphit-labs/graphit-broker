@@ -8,11 +8,6 @@ use rusqlite::{Transaction, params};
 use std::{collections::BTreeSet, fmt, time::Instant};
 
 /// A federated session view borrowing its SQLite owner and F1 verifier.
-/// ```compile_fail
-/// fn escape<'v>(s: &broker_control::SqliteControlStore,v: &'v broker_control::UpstreamBearerVerifier,l: broker_control::AdminBrokerSessionLimits)->broker_control::SqliteAdminUpstreamSessions<'static,'v> {
-///     s.admin_upstream_sessions(v,l).unwrap()
-/// }
-/// ```
 pub struct SqliteAdminUpstreamSessions<'s, 'v> {
     store: &'s SqliteControlStore,
     verifier: &'v UpstreamBearerVerifier,

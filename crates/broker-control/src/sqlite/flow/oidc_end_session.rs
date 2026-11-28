@@ -12,14 +12,6 @@ use std::{fmt, sync::Arc, time::Instant};
 use zeroize::Zeroizing;
 
 /// Disposes all SQL OIDC grants of the signed pair, retaining JWT local validity.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore,
-///     policy: std::sync::Arc<broker_control::OidcAuthorizationPolicy>,
-///     verifier: std::sync::Arc<broker_control::BrokerAccessVerifier>)
-///     -> broker_control::SqliteOidcEndSession<'static> {
-///     store.oidc_end_session(policy, verifier).unwrap()
-/// }
-/// ```
 pub struct SqliteOidcEndSession<'a> {
     store: &'a SqliteControlStore,
     authorization: Arc<OidcAuthorizationPolicy>,

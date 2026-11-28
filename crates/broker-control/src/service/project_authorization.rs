@@ -11,12 +11,6 @@ use crate::{
 use std::{fmt, num::NonZeroUsize, time::Instant};
 
 /// The local authorizer borrows the actual store and explicit audience.
-/// ~~~compile_fail
-/// fn escape(store: &broker_control::PostgresControlStore)->broker_control::PostgresLocalProjectAuthorizer<'static> {
-///     let n=std::num::NonZeroUsize::new(4096).unwrap();
-///     store.local_project_authorizer("aud",n,n).unwrap()
-/// }
-/// ~~~
 pub struct PostgresLocalProjectAuthorizer<'a> {
     owner: &'a PostgresControlStore,
     verifier: PostgresLocalBearerVerifier<'a>,

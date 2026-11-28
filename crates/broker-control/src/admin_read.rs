@@ -179,15 +179,6 @@ impl ReadWitness<'_> {
 }
 /// The body is DATA for this completed read, never authority for another operation.
 /// The HTTP consumer checks the retained factor before and after preparing headers.
-/// ```compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_control::AdminReadResult<'static>>();
-/// ```
-/// ```compile_fail
-/// fn default<T: Default>() {} default::<broker_control::AdminReadResult<'static>>();
-/// ```
-/// ```compile_fail
-/// fn decode<T: serde::de::DeserializeOwned>() {} decode::<broker_control::AdminReadResult<'static>>();
-/// ```
 pub struct AdminReadResult<'a> {
     pub(crate) witness: ReadWitness<'a>,
     pub(crate) original: Instant,

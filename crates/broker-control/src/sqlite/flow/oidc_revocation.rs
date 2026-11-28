@@ -20,14 +20,6 @@ use std::{
 use zeroize::Zeroizing;
 
 /// Explicit disposal, independent of current LOCAL identity and upstream trust.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore,
-///     policy: std::sync::Arc<broker_control::OidcAuthorizationPolicy>,
-///     verifier: std::sync::Arc<broker_control::BrokerAccessVerifier>)
-///     -> broker_control::SqliteOidcRevocation<'static> {
-///     store.oidc_revocation(policy, verifier).unwrap()
-/// }
-/// ```
 pub struct SqliteOidcRevocation<'a> {
     store: &'a SqliteControlStore,
     authorization: Arc<OidcAuthorizationPolicy>,

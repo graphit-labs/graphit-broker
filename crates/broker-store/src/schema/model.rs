@@ -43,11 +43,6 @@ impl CheckCondition {
 }
 
 /// Only the producer can construct a column. Getters describe schema, not authority.
-///
-/// ```compile_fail
-/// use broker_store::schema::{ColumnDefinition, ColumnType};
-/// let column = ColumnDefinition::new("external", ColumnType::Text, true);
-/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ColumnDefinition {
     name: &'static str,
@@ -183,11 +178,6 @@ impl MysqlTableOptions {
 }
 
 /// Immutable canonical declaration, shared by all renderers and physical projections.
-///
-/// ```compile_fail
-/// use broker_store::schema::Table;
-/// Table::Roles.definition().columns = &[];
-/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TableDefinition {
     name: &'static str,

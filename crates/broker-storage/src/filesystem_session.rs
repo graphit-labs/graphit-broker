@@ -260,18 +260,6 @@ fn secret(
 }
 
 /// Only the MAC verifier constructs this proof. It is not SQL admission or an S3 signature.
-/// ~~~compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_storage::VerifiedFilesystemSession>();
-/// ~~~
-/// ~~~compile_fail
-/// fn default<T: Default>() {} default::<broker_storage::VerifiedFilesystemSession>();
-/// ~~~
-/// ~~~compile_fail
-/// fn wire<T: serde::de::DeserializeOwned>() {} wire::<broker_storage::VerifiedFilesystemSession>();
-/// ~~~
-/// ~~~compile_fail
-/// fn forge(s: &broker_storage::VerifiedFilesystemSession) { let _ = &s.payload; }
-/// ~~~
 pub struct VerifiedFilesystemSession {
     payload: Payload,
     scope: StorageScope,

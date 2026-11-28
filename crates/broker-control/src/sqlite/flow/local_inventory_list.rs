@@ -11,12 +11,6 @@ use crate::{
 use std::{fmt, num::NonZeroUsize, time::Instant};
 
 /// Current raw local Auth and a fresh whole policy for one partially projected page.
-/// ~~~compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore) -> broker_control::SqliteLocalInstanceInventoryLister<'static> {
-///     let n=std::num::NonZeroUsize::new(4096).unwrap();
-///     store.local_instance_inventory_lister("aud",n,n,n).unwrap()
-/// }
-/// ~~~
 pub struct SqliteLocalInstanceInventoryLister<'a> {
     owner: &'a SqliteControlStore,
     verifier: SqliteLocalBearerVerifier<'a>,

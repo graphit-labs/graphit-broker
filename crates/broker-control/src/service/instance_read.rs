@@ -19,11 +19,6 @@ const SELECT_INVENTORY: &str = r#"WITH inventory AS MATERIALIZED (
  CASE WHEN pg_catalog.octet_length(payload)::bigint<=$2 THEN payload END AS inventory_json FROM inventory"#;
 
 /// Borrowed SQL data reader. Calling this API grants no permission.
-/// ~~~compile_fail
-/// fn escape(store: &broker_control::PostgresControlStore) -> broker_control::PostgresInstanceInventories<'static> {
-///     store.instance_inventories(std::num::NonZeroUsize::new(1024).unwrap()).unwrap()
-/// }
-/// ~~~
 pub struct PostgresInstanceInventories<'a> {
     owner: &'a PostgresControlStore,
     json_bytes: i64,

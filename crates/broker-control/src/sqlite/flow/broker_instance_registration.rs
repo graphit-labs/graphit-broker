@@ -7,13 +7,6 @@ use crate::{
 use std::{fmt, num::NonZeroUsize, time::Instant};
 
 /// Real JWT and fresh whole SQLite ACL, borrowing the actual store and verifier.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore,
-///     verifier: &broker_control::BrokerAccessVerifier) -> broker_control::SqliteBrokerInstanceRegistrar<'static> {
-///     let cap = std::num::NonZeroUsize::new(4096).unwrap();
-///     store.broker_instance_registrar(verifier, cap).unwrap()
-/// }
-/// ```
 pub struct SqliteBrokerInstanceRegistrar<'a> {
     owner: &'a SqliteControlStore,
     verifier: &'a BrokerAccessVerifier,

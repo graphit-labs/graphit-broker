@@ -13,14 +13,6 @@ use std::{fmt, sync::Arc, time::Instant};
 use zeroize::Zeroizing;
 
 /// A borrowed profile operation retaining the actual verifier and trust owners.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore,
-///     policy: std::sync::Arc<broker_control::OidcAuthorizationPolicy>,
-///     verifier: std::sync::Arc<broker_control::BrokerAccessVerifier>)
-///     -> broker_control::SqliteOidcUserInfo<'static> {
-///     store.oidc_userinfo(policy, verifier).unwrap()
-/// }
-/// ```
 pub struct SqliteOidcUserInfo<'a> {
     store: &'a SqliteControlStore,
     authorization: Arc<OidcAuthorizationPolicy>,

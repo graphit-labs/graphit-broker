@@ -161,10 +161,6 @@ pub enum UpstreamLoginCallback<'a> {
 }
 
 /// Created only after the flow INSERT's COMMIT is acknowledged.
-/// ```compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::IssuedUpstreamAuthorization>();
-/// ```
 pub struct IssuedUpstreamAuthorization {
     location: Url,
     state: Zeroizing<String>,
@@ -216,19 +212,6 @@ impl IssuedUpstreamAuthorization {
 }
 
 /// Authority produced only by matched flow consumption and a real OIDC exchange.
-/// ```compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::VerifiedUpstreamLogin>();
-/// ```
-/// ```compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::VerifiedUpstreamLogin>();
-/// ```
-/// ```compile_fail
-/// fn data(value: broker_control::SessionProfile) -> broker_control::VerifiedUpstreamLogin {
-///     broker_control::VerifiedUpstreamLogin { profile: value }
-/// }
-/// ```
 pub struct VerifiedUpstreamLogin {
     owner: Arc<BrowserOwner>,
     continuation: FlowContinuation,

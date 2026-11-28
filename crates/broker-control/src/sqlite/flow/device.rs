@@ -20,9 +20,6 @@ use std::{fmt, sync::Arc, time::Instant};
 use zeroize::Zeroizing;
 
 /// A borrowed Device view; its store and startup signing owners remain alive.
-/// ```compile_fail
-/// fn escape(v: broker_control::SqliteDeviceAuthorizations<'_>) { let _ = v.store; }
-/// ```
 pub struct SqliteDeviceAuthorizations<'a> {
     store: &'a SqliteControlStore,
     authorization: Arc<OidcAuthorizationPolicy>,

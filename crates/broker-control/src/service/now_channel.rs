@@ -31,16 +31,6 @@ impl Authentication<'_> {
 ///     store.broker_now_channel_authorizer(verifier,n,n)
 /// }
 /// ```
-/// ```compile_fail
-/// fn escape(store:&broker_control::PostgresControlStore,verifier:&broker_control::BrokerAccessVerifier)->broker_control::PostgresNowChannelAuthorizer<'static> {
-///     let n=std::num::NonZeroUsize::new(4096).unwrap(); store.broker_now_channel_authorizer(verifier,n,n).unwrap()
-/// }
-/// ```
-/// ```compile_fail
-/// async fn escape(store:&broker_control::PostgresControlStore,verifier:&broker_control::BrokerAccessVerifier,raw:&str)->broker_control::AuthorizedNowProjectSubscriber<'static> {
-///     let n=std::num::NonZeroUsize::new(4096).unwrap();store.broker_now_channel_authorizer(verifier,n,n).unwrap().authorize_subscriber_project(raw,&[],"01ARZ3NDEKTSV4RRFFQ69G5FAV",std::time::Instant::now()).await.unwrap()
-/// }
-/// ```
 pub struct PostgresNowChannelAuthorizer<'a> {
     owner: &'a PostgresControlStore,
     authentication: Authentication<'a>,

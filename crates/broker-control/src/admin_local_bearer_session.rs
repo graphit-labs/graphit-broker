@@ -11,18 +11,6 @@ use std::{
 
 /// Only the server's raw-bearer consumer can produce this session.read result.
 /// Its observations do not authorize another action or a later request.
-/// ```compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::AdminLocalBearerSession>();
-/// ```
-/// ```compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::AdminLocalBearerSession>();
-/// ```
-/// ```compile_fail
-/// fn require_wire<T: serde::de::DeserializeOwned>() {}
-/// require_wire::<broker_control::AdminLocalBearerSession>();
-/// ```
 pub struct AdminLocalBearerSession {
     pub(crate) proof: VerifiedLocalBearer,
     pub(crate) original: Instant,

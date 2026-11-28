@@ -79,17 +79,11 @@ enum AdminBackend {
         upstream: Option<Arc<UpstreamBearerVerifier>>,
         cookie: Option<super::AdminCookieHttpConfig>,
     },
-    SqliteLocal {
-        store: Arc<SqliteControlStore>,
-        local_bearer: Option<AdminLocalBearerHttpConfig>,
-        cookie: Option<super::AdminCookieHttpConfig>,
-    },
 }
 impl AdminBackend {
     fn cookie(&self) -> Option<&super::AdminCookieHttpConfig> {
         match self {
             Self::Postgres { cookie, .. } | Self::Sqlite { cookie, .. } => cookie.as_ref(),
-            Self::SqliteLocal { cookie, .. } => cookie.as_ref(),
         }
     }
     async fn read_cookie(
@@ -114,11 +108,6 @@ impl AdminBackend {
                 store, upstream, ..
             } => store
                 .admin_cookie_sessions(config.limits, config.policy, upstream.clone())?
-                .read(raw, original)
-                .await
-                .map_err(cookie_error),
-            Self::SqliteLocal { store, .. } => store
-                .local_admin_cookie_sessions(config.limits, config.policy)?
                 .read(raw, original)
                 .await
                 .map_err(cookie_error),
@@ -148,12 +137,6 @@ impl AdminBackend {
                     .logout(raw, csrf, original)
                     .await
             }
-            Self::SqliteLocal { store, .. } => {
-                store
-                    .local_admin_cookie_sessions(config.limits, config.policy)?
-                    .logout(raw, csrf, original)
-                    .await
-            }
         }
     }
 }
@@ -176,65 +159,6 @@ fn validate_cookie_limits(
         return Err(ControlError::Configuration);
     }
     Ok(())
-}
-pub fn sqlite_local_admin_session_router(
-    store: Arc<SqliteControlStore>,
-    config: AdminSessionHttpConfig,
-    local_bearer: Option<AdminLocalBearerHttpConfig>,
-    cookie: Option<super::AdminCookieHttpConfig>,
-) -> Result<Router, ControlError> {
-    config.validate()?;
-    if let Some(local) = &local_bearer {
-        local.validate()?;
-        store.admin_local_bearer_sessions(
-            &local.audience,
-            local.identity_json_bytes,
-            config.limits,
-        )?;
-    }
-    if let Some(cookie) = cookie {
-        cookie.validate()?;
-        validate_cookie_limits(config, cookie)?;
-        store.local_admin_cookie_sessions(cookie.limits, cookie.policy)?;
-    }
-    let router = Router::new().route("/admin/api/v1/session", get(session));
-    let router = if cookie.is_some() {
-        router.route("/admin/auth/logout", post(logout))
-    } else {
-        router
-    };
-    Ok(router.with_state(Arc::new(AdminState {
-        backend: AdminBackend::SqliteLocal {
-            store,
-            local_bearer,
-            cookie,
-        },
-        config,
-    })))
-}
-pub fn admin_session_router(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: AdminSessionHttpConfig,
-) -> Result<Router, ControlError> {
-    admin_session_router_with_local_bearer(store, verifier, config, None)
-}
-pub fn admin_session_router_with_local_bearer(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: AdminSessionHttpConfig,
-    local_bearer: Option<AdminLocalBearerHttpConfig>,
-) -> Result<Router, ControlError> {
-    admin_session_router_with_authentication(store, verifier, config, local_bearer, None)
-}
-pub fn admin_session_router_with_authentication(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: AdminSessionHttpConfig,
-    local_bearer: Option<AdminLocalBearerHttpConfig>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
-) -> Result<Router, ControlError> {
-    admin_session_router_with_cookie(store, verifier, config, local_bearer, upstream, None)
 }
 pub fn sqlite_admin_session_router_with_cookie(
     store: Arc<SqliteControlStore>,
@@ -546,32 +470,6 @@ async fn session(State(state): State<Arc<AdminState>>, mut request: Request) -> 
             SessionObservation::Cookie(state.backend.read_cookie(&raw, original).await?)
         } else {
             match &state.backend {
-                AdminBackend::SqliteLocal {
-                    store,
-                    local_bearer,
-                    ..
-                } => {
-                    let local =
-                        local_bearer
-                            .as_ref()
-                            .ok_or(AdminBrokerSessionError::Authentication(
-                                BrokerAccessError::InvalidToken,
-                            ))?;
-                    let credential = super::bearer(&headers).map_err(|_| {
-                        AdminBrokerSessionError::Authentication(BrokerAccessError::InvalidToken)
-                    })?;
-                    let raw = Zeroizing::new(credential.token().to_owned());
-                    SessionObservation::Opaque(
-                        store
-                            .admin_local_bearer_sessions(
-                                &local.audience,
-                                local.identity_json_bytes,
-                                state.config.limits,
-                            )?
-                            .read(&raw, &local.required_scopes, original)
-                            .await?,
-                    )
-                }
                 AdminBackend::Postgres {
                     store,
                     verifier,

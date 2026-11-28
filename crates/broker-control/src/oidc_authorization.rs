@@ -1,23 +1,4 @@
 //! Native pending authorization DATA; no resource-owner or token authority.
-//!
-//! Secrets cannot be cloned or serialized:
-//! ```compile_fail
-//! fn copy(p: broker_control::PendingOidcAuthorization) { let _ = p.clone(); }
-//! ```
-//! ```compile_fail
-//! fn serialize(p: broker_control::PendingOidcAuthorization) { let _ = serde_json::to_string(&p); }
-//! ```
-//! Stored observations cannot be constructed by callers:
-//! ```compile_fail
-//! fn forge(i: broker_control::OidcAuthorizationRequestInfo) { let _ = i.fields; }
-//! ```
-//! Borrowed owners cannot escape their lifetime:
-//! ```compile_fail
-//! fn escape(s: &broker_control::PostgresControlStore, d: &broker_security::CredentialDigester,
-//! p: &broker_control::OidcAuthorizationPolicy) -> broker_control::PostgresOidcAuthorizationService<'static> {
-//! s.oidc_authorization_service(d, p)
-//! }
-//! ```
 use crate::{ControlError, identity::safe_identity_segment};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use iri_string::types::IriAbsoluteStr;

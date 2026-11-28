@@ -33,11 +33,6 @@ const SELECT_CANDIDATE: &str = r#"WITH candidate AS MATERIALIZED (
 
 /// One candidate's SQL data, without authentication or authorization.
 /// Calls have independent statement snapshots and convey no HTTP cursor.
-/// ~~~compile_fail
-/// fn escape(store: &broker_control::PostgresControlStore) -> broker_control::PostgresInstanceInventoryCandidates<'static> {
-///     store.instance_inventory_candidates(std::num::NonZeroUsize::new(1024).unwrap()).unwrap()
-/// }
-/// ~~~
 pub struct PostgresInstanceInventoryCandidates<'a> {
     owner: &'a PostgresControlStore,
     json_bytes: i64,

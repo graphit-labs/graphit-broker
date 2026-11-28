@@ -6,9 +6,7 @@ pub use rerank::{
     RerankConfigurationError, RerankHttpConfig, disabled_rerank_router, postgres_rerank_router,
     sqlite_rerank_router,
 };
-#[cfg(feature = "local-models")]
 mod local_model;
-#[cfg(feature = "local-models")]
 pub use local_model::{LocalEmbeddingConfig, LocalRerankConfig};
 mod rerank_backend;
 pub use rerank_backend::{RemoteRerankConfig, RerankBackend, RerankBackendError, RerankResult};
@@ -33,7 +31,7 @@ mod admin_local_login;
 mod local_login;
 mod sqlite_local_login;
 pub use admin_local_login::{
-    AdminLocalLoginHttpConfig, admin_local_login_router, sqlite_admin_local_login_router,
+    AdminLocalLoginHttpConfig, admin_local_login_router,
     sqlite_admin_local_login_router_with_upstream,
 };
 pub use local_login::LocalLoginRuntime;
@@ -48,10 +46,8 @@ pub use admin_users::{AdminUsersHttpConfig, admin_users_router, sqlite_admin_use
 mod admin_session;
 pub use admin_read::{AdminReadHttpConfig, admin_read_router, sqlite_admin_read_router};
 pub use admin_session::{
-    AdminLocalBearerHttpConfig, AdminSessionHttpConfig, admin_session_router,
-    admin_session_router_with_authentication, admin_session_router_with_cookie,
-    admin_session_router_with_local_bearer, sqlite_admin_session_router_with_cookie,
-    sqlite_local_admin_session_router,
+    AdminLocalBearerHttpConfig, AdminSessionHttpConfig, admin_session_router_with_cookie,
+    sqlite_admin_session_router_with_cookie,
 };
 mod oauth_registration;
 pub use oauth_registration::{
@@ -109,17 +105,11 @@ mod storage_credentials;
 pub use filesystem_storage::FilesystemStorageHttp;
 pub use storage_credentials::{
     BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig,
-    StorageCredentialsHttpConfigError, broker_storage_credentials_router,
-    local_storage_credentials_router, sqlite_broker_storage_credentials_router,
-    sqlite_local_storage_credentials_router, sqlite_storage_credentials_router,
+    StorageCredentialsHttpConfigError, sqlite_storage_credentials_router,
     storage_credentials_router,
 };
 mod hub_access;
-pub use hub_access::{
-    HubAccessHttpConfig, HubAccessHttpConfigurationError, LocalHubAccessHttpConfig,
-    broker_hub_access_router, local_hub_access_router, sqlite_broker_hub_access_router,
-    sqlite_local_hub_access_router,
-};
+pub use hub_access::HubAccessHttpConfigurationError;
 mod inventory_list;
 mod inventory_read;
 mod project_authorization;
@@ -139,14 +129,11 @@ use headers::{Authorization, Header, authorization::Bearer};
 pub use inventory_list::InstanceInventoryListHttpConfig;
 pub use inventory_read::{
     InstanceInventoryReadHttpConfig, InstanceInventoryReadHttpConfigurationError,
-    instance_inventory_read_router, instance_inventory_router,
-    sqlite_instance_inventory_read_router, sqlite_instance_inventory_router,
+    instance_inventory_read_router, instance_inventory_router, sqlite_instance_inventory_router,
 };
 pub use project_authorization::{
-    BrokerProjectAuthorizationHttpConfig, ProjectAuthorizationHttpConfig,
-    ProjectAuthorizationHttpConfigurationError, broker_project_authorization_router,
-    project_authorization_router, sqlite_broker_project_authorization_router,
-    sqlite_project_authorization_router,
+    BrokerProjectAuthorizationHttpConfig, ProjectAuthorizationHttpConfigurationError,
+    broker_project_authorization_router, sqlite_broker_project_authorization_router,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -179,7 +166,7 @@ impl fmt::Display for RegistryHttpConfigurationError {
 }
 impl std::error::Error for RegistryHttpConfigurationError {}
 
-enum RegistryStore {
+pub(crate) enum RegistryStore {
     Postgres(Arc<PostgresControlStore>),
     Sqlite(Arc<broker_control::SqliteControlStore>),
 }
@@ -241,49 +228,7 @@ struct RegistryState {
     store: RegistryStore,
     config: InstanceRegistryHttpConfig,
 }
-/// A shared-store router with one complete registration route.
-/// The serving application supplies its listener and normal shutdown lifecycle.
-/// ~~~no_run
-/// fn routes(store: std::sync::Arc<broker_control::PostgresControlStore>)
-///     -> Result<axum::Router, broker_presence::RegistryHttpConfigurationError> {
-///     broker_presence::instance_registry_router(store, broker_presence::InstanceRegistryHttpConfig {
-///         audience: "explicit-audience".into(),
-///         required_scopes: vec!["presence:publish".into()],
-///         identity_json_bytes: std::num::NonZeroUsize::new(4096).unwrap(),
-///         grants_json_bytes: std::num::NonZeroUsize::new(16384).unwrap(),
-///         body_bytes: std::num::NonZeroUsize::new(4096).unwrap(),
-///         request_timeout: std::time::Duration::from_secs(2),
-///     })
-/// }
-/// ~~~
-pub fn instance_registry_router(
-    store: Arc<PostgresControlStore>,
-    config: InstanceRegistryHttpConfig,
-) -> Result<Router, RegistryHttpConfigurationError> {
-    Ok(inventory_route(registration_method_router(store, config)?))
-}
-fn registration_method_router(
-    store: Arc<PostgresControlStore>,
-    config: InstanceRegistryHttpConfig,
-) -> Result<MethodRouter, RegistryHttpConfigurationError> {
-    registration_methods(RegistryStore::Postgres(store), config)
-}
-/// Register inventory through current LOCAL bearer and project grants in SQLite.
-pub fn sqlite_instance_registry_router(
-    store: Arc<broker_control::SqliteControlStore>,
-    config: InstanceRegistryHttpConfig,
-) -> Result<Router, RegistryHttpConfigurationError> {
-    Ok(inventory_route(sqlite_registration_method_router(
-        store, config,
-    )?))
-}
-fn sqlite_registration_method_router(
-    store: Arc<broker_control::SqliteControlStore>,
-    config: InstanceRegistryHttpConfig,
-) -> Result<MethodRouter, RegistryHttpConfigurationError> {
-    registration_methods(RegistryStore::Sqlite(store), config)
-}
-fn registration_methods(
+pub(crate) fn registration_methods(
     store: RegistryStore,
     config: InstanceRegistryHttpConfig,
 ) -> Result<MethodRouter, RegistryHttpConfigurationError> {

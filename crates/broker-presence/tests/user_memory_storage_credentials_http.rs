@@ -1,3 +1,5 @@
+#[path = "support/storage_routers.rs"]
+mod storage_routers;
 #[allow(
     dead_code,
     reason = "shared PostgreSQL TLS fixture serves other suites"
@@ -16,10 +18,7 @@ use broker_control::{
     BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
     PostgresCredentials, PostgresEndpoint,
 };
-use broker_presence::{
-    BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig,
-    broker_storage_credentials_router, local_storage_credentials_router,
-};
+use broker_presence::{BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig};
 use broker_security::TokenKind;
 use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
@@ -596,14 +595,9 @@ async fn user_memory_storage_credentials_http_contract() {
     let auth = Zeroizing::new(format!("Bearer {}", signer.sign(&claims)));
     let verifier = Arc::new(signer.verifier(ISSUER));
     for app in [
-        broker_storage_credentials_router(
-            store.clone(),
-            verifier.clone(),
-            None,
-            native_config(false),
-        )
-        .unwrap(),
-        local_storage_credentials_router(store.clone(), None, local_config(false)).unwrap(),
+        storage_routers::native(store.clone(), verifier.clone(), None, native_config(false))
+            .unwrap(),
+        storage_routers::local(store.clone(), verifier.clone(), None, local_config(false)).unwrap(),
     ] {
         let disabled = Server::start(app).await;
         error(
@@ -614,20 +608,15 @@ async fn user_memory_storage_credentials_http_contract() {
         disabled.stop().await;
     }
     assert!(
-        broker_storage_credentials_router(
-            store.clone(),
-            verifier.clone(),
-            None,
-            native_config(true)
-        )
-        .is_err()
+        storage_routers::native(store.clone(), verifier.clone(), None, native_config(true))
+            .is_err()
     );
-    assert!(local_storage_credentials_router(store.clone(), None, local_config(true)).is_err());
+    assert!(
+        storage_routers::local(store.clone(), verifier.clone(), None, local_config(true)).is_err()
+    );
     let mut zero = native_config(true);
     zero.request_timeout = Duration::ZERO;
-    assert!(
-        broker_storage_credentials_router(store.clone(), verifier.clone(), None, zero).is_err()
-    );
+    assert!(storage_routers::native(store.clone(), verifier.clone(), None, zero).is_err());
     let mut service = Minio::start().await;
     let issuer = Arc::new(
         StorageCredentialsService::new(vec![StorageIssuer::Aws(
@@ -643,7 +632,7 @@ async fn user_memory_storage_credentials_http_contract() {
     for literal_issuer in [ISSUER, "https://BROKER.example.test"] {
         natives.push(
             Server::start(
-                broker_storage_credentials_router(
+                storage_routers::native(
                     store.clone(),
                     Arc::new(signer.verifier(literal_issuer)),
                     Some(issuer.clone()),
@@ -656,8 +645,13 @@ async fn user_memory_storage_credentials_http_contract() {
     }
     let native = natives[0].address;
     let local = Server::start(
-        local_storage_credentials_router(store.clone(), Some(issuer.clone()), local_config(true))
-            .unwrap(),
+        storage_routers::local(
+            store.clone(),
+            verifier.clone(),
+            Some(issuer.clone()),
+            local_config(true),
+        )
+        .unwrap(),
     )
     .await;
     let tokens = [
@@ -1247,7 +1241,7 @@ async fn user_memory_storage_credentials_http_contract() {
     let mut scoped = native_config(true);
     scoped.required_scopes = vec!["storage:read".into()];
     let scope_server = Server::start(
-        broker_storage_credentials_router(
+        storage_routers::native(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -1265,13 +1259,8 @@ async fn user_memory_storage_credentials_http_contract() {
     let mut short = native_config(true);
     short.request_timeout = Duration::from_millis(400);
     let deadline_server = Server::start(
-        broker_storage_credentials_router(
-            store.clone(),
-            verifier.clone(),
-            Some(issuer.clone()),
-            short,
-        )
-        .unwrap(),
+        storage_routers::native(store.clone(), verifier.clone(), Some(issuer.clone()), short)
+            .unwrap(),
     )
     .await;
     error(
@@ -1304,7 +1293,7 @@ async fn user_memory_storage_credentials_http_contract() {
         .unwrap(),
     );
     let bad = Server::start(
-        broker_storage_credentials_router(
+        storage_routers::native(
             store.clone(),
             verifier.clone(),
             Some(bad_issuer),

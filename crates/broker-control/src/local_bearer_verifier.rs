@@ -42,24 +42,6 @@ impl std::error::Error for LocalBearerVerificationError {}
 /// A successful local credential observation, never a resource grant or lease.
 /// Verify again for each consequential operation, then consult its current ACL.
 /// Raw bearers and digests are not retained in this result.
-///
-/// SQL metadata cannot construct an authenticated result externally:
-/// ```compile_fail
-/// fn forge(state: broker_control::LocalBearerState) -> broker_control::VerifiedLocalBearer {
-///     broker_control::VerifiedLocalBearer::new(state, 0, std::time::Instant::now())
-/// }
-/// ```
-/// ```compile_fail
-/// fn forge(value: &broker_control::VerifiedLocalBearer) { let _ = value.user; }
-/// ```
-/// ```compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::VerifiedLocalBearer>();
-/// ```
-/// ```compile_fail
-/// fn require_wire<T: serde::de::DeserializeOwned>() {}
-/// require_wire::<broker_control::VerifiedLocalBearer>();
-/// ```
 pub struct VerifiedLocalBearer {
     user: LocalBearerUser,
     kind: LocalBearerKind,

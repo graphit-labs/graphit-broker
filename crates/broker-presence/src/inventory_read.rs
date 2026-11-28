@@ -1,9 +1,9 @@
 //! Own-inventory HTTP reads through the authenticated shared control store.
 use super::{
-    HttpFailure, InstanceRegistryHttpConfig, authorization_failure, bearer, control_failure,
-    inventory_and_list_routes,
+    HttpFailure, InstanceRegistryHttpConfig, RegistryStore, authorization_failure, bearer,
+    control_failure, inventory_and_list_routes,
     inventory_list::{InstanceInventoryListHttpConfig, list_method_router},
-    inventory_route, registration_method_router, sqlite_registration_method_router,
+    inventory_route, registration_methods,
 };
 use axum::{
     Json, Router,
@@ -82,16 +82,6 @@ pub fn instance_inventory_read_router(
 ) -> Result<Router, InstanceInventoryReadHttpConfigurationError> {
     Ok(inventory_route(read_method_router(store, config)?))
 }
-/// Explicit SQLite own-inventory HTTP route with current LOCAL authentication.
-pub fn sqlite_instance_inventory_read_router(
-    store: Arc<SqliteControlStore>,
-    config: InstanceInventoryReadHttpConfig,
-) -> Result<Router, InstanceInventoryReadHttpConfigurationError> {
-    Ok(inventory_route(read_backend(
-        InventoryBackend::Sqlite(store),
-        config,
-    )?))
-}
 /// Compose SQLite PUT, own GET and projected LIST using the maintained handlers.
 pub fn sqlite_instance_inventory_router(
     store: Arc<SqliteControlStore>,
@@ -99,7 +89,7 @@ pub fn sqlite_instance_inventory_router(
     read_config: InstanceInventoryReadHttpConfig,
     list_config: InstanceInventoryListHttpConfig,
 ) -> Result<Router, InstanceInventoryReadHttpConfigurationError> {
-    let publish = sqlite_registration_method_router(store.clone(), registration_config)
+    let publish = registration_methods(RegistryStore::Sqlite(store.clone()), registration_config)
         .map_err(|_| InstanceInventoryReadHttpConfigurationError)?;
     let read = read_backend(InventoryBackend::Sqlite(store.clone()), read_config)?;
     let list = super::inventory_list::sqlite_list_method_router(store, list_config)?;
@@ -143,7 +133,7 @@ pub fn instance_inventory_router(
     read_config: InstanceInventoryReadHttpConfig,
     list_config: InstanceInventoryListHttpConfig,
 ) -> Result<Router, InstanceInventoryReadHttpConfigurationError> {
-    let publish = registration_method_router(store.clone(), registration_config)
+    let publish = registration_methods(RegistryStore::Postgres(store.clone()), registration_config)
         .map_err(|_| InstanceInventoryReadHttpConfigurationError)?;
     let read = read_method_router(store.clone(), read_config)?;
     let list = list_method_router(store, list_config)?;

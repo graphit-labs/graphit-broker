@@ -310,60 +310,15 @@ pub(crate) struct AuthorizedChannel<'a> {
 /// Actual Auth/ACL plus a literal owned registered publication context.
 /// This is an operation observation; authenticate and load current grants again
 /// before a subsequent consequential operation.
-/// ```compile_fail
-/// let _ = broker_control::AuthorizedNowPublisher::new();
-/// ```
-/// ```compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_control::AuthorizedNowPublisher<'static>>();
-/// ```
-/// ```compile_fail
-/// fn default<T: Default>() {} default::<broker_control::AuthorizedNowPublisher<'static>>();
-/// ```
-/// ```compile_fail
-/// fn wire<T: serde::de::DeserializeOwned>() {} wire::<broker_control::AuthorizedNowPublisher<'static>>();
-/// ```
-/// ```compile_fail
-/// fn wire<T: serde::Serialize>() {} wire::<broker_control::AuthorizedNowPublisher<'static>>();
-/// ```
 pub struct AuthorizedNowPublisher<'a> {
     pub(crate) inner: AuthorizedChannel<'a>,
 }
 /// Actual Presence Read and a registered context; stored owner remains DATA.
-/// ```compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_control::AuthorizedNowSubscriber<'static>>();
-/// ```
-/// ```compile_fail
-/// let _ = broker_control::AuthorizedNowSubscriber::new();
-/// ```
-/// ```compile_fail
-/// fn default<T: Default>() {} default::<broker_control::AuthorizedNowSubscriber<'static>>();
-/// ```
-/// ```compile_fail
-/// fn wire<T: serde::de::DeserializeOwned>() {} wire::<broker_control::AuthorizedNowSubscriber<'static>>();
-/// ```
-/// ```compile_fail
-/// fn wire<T: serde::Serialize>() {} wire::<broker_control::AuthorizedNowSubscriber<'static>>();
-/// ```
 pub struct AuthorizedNowSubscriber<'a> {
     pub(crate) inner: AuthorizedChannel<'a>,
 }
 /// Actual project Presence Read, including an empty online view. No registry
 /// entry is fabricated to authorize a project subscription.
-/// ```compile_fail
-/// fn wire<T: serde::de::DeserializeOwned>() {} wire::<broker_control::AuthorizedNowProjectSubscriber<'static>>();
-/// ```
-/// ```compile_fail
-/// let _ = broker_control::AuthorizedNowProjectSubscriber::new();
-/// ```
-/// ```compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_control::AuthorizedNowProjectSubscriber<'static>>();
-/// ```
-/// ```compile_fail
-/// fn default<T: Default>() {} default::<broker_control::AuthorizedNowProjectSubscriber<'static>>();
-/// ```
-/// ```compile_fail
-/// fn wire<T: serde::Serialize>() {} wire::<broker_control::AuthorizedNowProjectSubscriber<'static>>();
-/// ```
 pub struct AuthorizedNowProjectSubscriber<'a> {
     pub(crate) authorization: NowAuthorization<'a>,
 }

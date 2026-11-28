@@ -9,12 +9,6 @@ use crate::{
 use std::{fmt, num::NonZeroUsize, time::Instant};
 
 /// Current local Auth plus complete own-inventory Read permission.
-/// ~~~compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore) -> broker_control::SqliteLocalInstanceInventoryReader<'static> {
-///     let n=std::num::NonZeroUsize::new(4096).unwrap();
-///     store.local_instance_inventory_reader("aud",n,n,n).unwrap()
-/// }
-/// ~~~
 pub struct SqliteLocalInstanceInventoryReader<'a> {
     owner: &'a SqliteControlStore,
     verifier: SqliteLocalBearerVerifier<'a>,

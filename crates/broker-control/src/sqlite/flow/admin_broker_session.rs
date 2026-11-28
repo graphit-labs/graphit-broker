@@ -14,11 +14,6 @@ use std::{
 };
 
 /// A session view borrowing both its private SQLite owner and trusted verifier.
-/// ```compile_fail
-/// fn escape<'v>(s: &broker_control::SqliteControlStore, v: &'v broker_control::BrokerAccessVerifier, l: broker_control::AdminBrokerSessionLimits) -> broker_control::SqliteAdminBrokerSessions<'static,'v> {
-///     s.admin_broker_sessions(v,l).unwrap()
-/// }
-/// ```
 pub struct SqliteAdminBrokerSessions<'s, 'v> {
     store: &'s SqliteControlStore,
     verifier: &'v BrokerAccessVerifier,

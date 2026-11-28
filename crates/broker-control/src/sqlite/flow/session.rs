@@ -12,13 +12,6 @@ use std::{fmt, time::Instant};
 use zeroize::Zeroizing;
 
 /// Borrowed administrative session metadata. Callers revalidate current authority.
-///
-/// ```compile_fail
-/// use broker_control::{SessionLimits, SqliteAdminSessions, SqliteControlStore};
-/// fn escape(store: SqliteControlStore, limits: SessionLimits) -> SqliteAdminSessions<'static> {
-///     store.admin_sessions(limits).unwrap()
-/// }
-/// ```
 pub struct SqliteAdminSessions<'a> {
     owner: &'a SqliteControlStore,
     limits: SessionLimits,

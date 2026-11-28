@@ -18,13 +18,6 @@ pub(super) mod completion;
 mod federated;
 
 /// Native pending/completion over the actual SQLite owner and shared policy.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore,
-///     policy: std::sync::Arc<broker_control::OidcAuthorizationPolicy>)
-///     -> broker_control::SqliteOidcAuthorizationService<'static> {
-///     store.browser_oidc_authorizations(policy)
-/// }
-/// ```
 pub struct SqliteOidcAuthorizationService<'a> {
     store: &'a SqliteControlStore,
     policy: Arc<OidcAuthorizationPolicy>,

@@ -128,7 +128,7 @@ async fn hub_catalog_current_metadata_routes_pages_and_authority() {
         },
     )
     .unwrap();
-    let credentials_router = broker_presence::broker_storage_credentials_router(
+    let credentials_router = storage_routers::native(
         store.clone(),
         Arc::new(signer.verifier()),
         Some(storage),

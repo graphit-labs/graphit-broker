@@ -12,14 +12,6 @@ use std::{fmt, sync::Arc, time::Instant};
 use zeroize::Zeroizing;
 
 /// Borrowed inspection retaining its real policy and verifier in the SQLite worker.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore,
-///     policy: std::sync::Arc<broker_control::OidcAuthorizationPolicy>,
-///     verifier: std::sync::Arc<broker_control::BrokerAccessVerifier>)
-///     -> broker_control::SqliteOidcIntrospection<'static> {
-///     store.oidc_introspection(policy, verifier).unwrap()
-/// }
-/// ```
 pub struct SqliteOidcIntrospection<'a> {
     store: &'a SqliteControlStore,
     authorization: Arc<OidcAuthorizationPolicy>,

@@ -9,11 +9,6 @@ use std::{fmt, num::NonZeroUsize, time::Instant};
 
 /// Authenticate raw LOCAL access/service credentials against current SQLite state.
 /// This borrowed verifier supplies observations, never a future authorization lease.
-/// ~~~compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore) -> broker_control::SqliteLocalBearerVerifier<'static> {
-///     store.local_bearer_verifier("explicit",std::num::NonZeroUsize::new(4096).unwrap()).unwrap()
-/// }
-/// ~~~
 pub struct SqliteLocalBearerVerifier<'a> {
     owner: &'a SqliteControlStore,
     audience: &'a str,

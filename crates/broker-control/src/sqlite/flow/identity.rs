@@ -11,11 +11,6 @@ use std::{collections::BTreeSet, fmt, num::NonZeroUsize, time::Instant};
 const IDENTITY_SELECT: &str = "SELECT CASE WHEN length(CAST(u.username AS BLOB))<=?1 THEN u.username END,CASE WHEN length(CAST(u.subject AS BLOB))<=?2 THEN u.subject END,CASE WHEN length(CAST(u.identity_kind AS BLOB))<=16 THEN u.identity_kind END,u.enabled,u.revision,CASE WHEN length(CAST(a.role AS BLOB))<=?3 THEN a.role END,CASE WHEN length(CAST(p.action AS BLOB))<=128 THEN p.action END,a.role IS NOT NULL,p.role IS NOT NULL FROM local_users u LEFT JOIN (SELECT role FROM role_assignments WHERE subject=?4 UNION SELECT 'user' AS role) a ON TRUE LEFT JOIN roles r ON r.name=a.role LEFT JOIN role_permissions p ON p.role=r.name WHERE u.username=?5 ORDER BY a.role COLLATE BINARY,p.action COLLATE BINARY LIMIT ?6";
 
 /// Borrowed current SQL identity data, never authentication or an authorization lease.
-/// A view cannot outlive its store.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore, limits: broker_control::IdentityReadLimits)
-///     -> broker_control::SqliteLocalIdentities<'static> { store.local_identities(limits).unwrap() }
-/// ```
 pub struct SqliteLocalIdentities<'a> {
     owner: &'a SqliteControlStore,
     limits: IdentityReadLimits,

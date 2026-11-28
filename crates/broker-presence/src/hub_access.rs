@@ -1,14 +1,6 @@
 //! Hub discovery observations over the explicit SQL identity ingress.
-use super::{
-    HttpFailure, authentication_failure, bearer, control_failure, finalize_inventory_routes,
-};
-use axum::{
-    Json, Router,
-    extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::post,
-};
+use super::{HttpFailure, authentication_failure, bearer, control_failure};
+use axum::http::{HeaderMap, StatusCode, header};
 use broker_control::{
     BrokerAccessError, BrokerAccessVerifier, HubAccessError, HubAccessResolution,
     LocalBearerStateError, LocalBearerVerificationError, PostgresControlStore,
@@ -22,26 +14,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub struct HubAccessHttpConfig {
-    pub grants_json_bytes: NonZeroUsize,
-    pub request_timeout: Duration,
-}
-pub struct LocalHubAccessHttpConfig {
-    pub audience: String,
-    pub identity_json_bytes: NonZeroUsize,
-    pub grants_json_bytes: NonZeroUsize,
-    pub request_timeout: Duration,
-}
-impl fmt::Debug for HubAccessHttpConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("HubAccessHttpConfig([REDACTED])")
-    }
-}
-impl fmt::Debug for LocalHubAccessHttpConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("LocalHubAccessHttpConfig([REDACTED])")
-    }
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HubAccessHttpConfigurationError;
 impl fmt::Display for HubAccessHttpConfigurationError {
@@ -50,82 +22,6 @@ impl fmt::Display for HubAccessHttpConfigurationError {
     }
 }
 impl std::error::Error for HubAccessHttpConfigurationError {}
-struct BrokerState {
-    store: HubStore,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: HubAccessHttpConfig,
-}
-struct LocalState {
-    store: HubStore,
-    config: LocalHubAccessHttpConfig,
-}
-fn configuration_timeout(timeout: Duration) -> Result<(), HubAccessHttpConfigurationError> {
-    if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
-        return Err(HubAccessHttpConfigurationError);
-    }
-    Ok(())
-}
-/// Native JWT ingress. There is no opaque-token detection or fallback.
-pub fn broker_hub_access_router(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: HubAccessHttpConfig,
-) -> Result<Router, HubAccessHttpConfigurationError> {
-    make_broker_router(HubStore::Postgres(store), verifier, config)
-}
-/// Native JWT ingress backed by current SQLite ACL observations.
-pub fn sqlite_broker_hub_access_router(
-    store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: HubAccessHttpConfig,
-) -> Result<Router, HubAccessHttpConfigurationError> {
-    make_broker_router(HubStore::Sqlite(store), verifier, config)
-}
-fn make_broker_router(
-    store: HubStore,
-    verifier: Arc<BrokerAccessVerifier>,
-    config: HubAccessHttpConfig,
-) -> Result<Router, HubAccessHttpConfigurationError> {
-    configuration_timeout(config.request_timeout)?;
-    store.validate_broker(&verifier, config.grants_json_bytes)?;
-    Ok(finalize_inventory_routes(Router::new().route(
-        "/v1/hub/access/resolve",
-        post(broker_resolve).with_state(Arc::new(BrokerState {
-            store,
-            verifier,
-            config,
-        })),
-    )))
-}
-/// Local opaque ingress with explicit audience and current SQL identity.
-pub fn local_hub_access_router(
-    store: Arc<PostgresControlStore>,
-    config: LocalHubAccessHttpConfig,
-) -> Result<Router, HubAccessHttpConfigurationError> {
-    make_local_router(HubStore::Postgres(store), config)
-}
-/// Explicit opaque ingress backed by current SQLite identity and ACL state.
-pub fn sqlite_local_hub_access_router(
-    store: Arc<SqliteControlStore>,
-    config: LocalHubAccessHttpConfig,
-) -> Result<Router, HubAccessHttpConfigurationError> {
-    make_local_router(HubStore::Sqlite(store), config)
-}
-fn make_local_router(
-    store: HubStore,
-    config: LocalHubAccessHttpConfig,
-) -> Result<Router, HubAccessHttpConfigurationError> {
-    configuration_timeout(config.request_timeout)?;
-    store.validate_local(
-        &config.audience,
-        config.identity_json_bytes,
-        config.grants_json_bytes,
-    )?;
-    Ok(finalize_inventory_routes(Router::new().route(
-        "/v1/hub/access/resolve",
-        post(local_resolve).with_state(Arc::new(LocalState { store, config })),
-    )))
-}
 pub(crate) fn optional_bearer(
     headers: &HeaderMap,
 ) -> Result<Option<Authorization<Bearer>>, HttpFailure> {
@@ -183,52 +79,6 @@ pub(crate) fn failure(error: HubAccessError) -> HttpFailure {
             HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable")
         }
     }
-}
-fn response(mut resolved: HubAccessResolution<'_>) -> Result<Response, HttpFailure> {
-    resolved.check().map_err(failure)?;
-    let mut response = Json(resolved).into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        headers::HeaderValue::from_static("no-store"),
-    );
-    Ok(response)
-}
-async fn broker_resolve(
-    State(state): State<Arc<BrokerState>>,
-    request: Request,
-) -> Result<Response, HttpFailure> {
-    let end = deadline(state.config.request_timeout)?;
-    let credential = optional_bearer(request.headers())?;
-    let resolved = state
-        .store
-        .resolve_broker(
-            &state.verifier,
-            state.config.grants_json_bytes,
-            credential.as_ref().map(|c| c.token()),
-            end,
-        )
-        .await
-        .map_err(failure)?;
-    response(resolved)
-}
-async fn local_resolve(
-    State(state): State<Arc<LocalState>>,
-    request: Request,
-) -> Result<Response, HttpFailure> {
-    let end = deadline(state.config.request_timeout)?;
-    let credential = optional_bearer(request.headers())?;
-    let resolved = state
-        .store
-        .resolve_local(
-            &state.config.audience,
-            state.config.identity_json_bytes,
-            state.config.grants_json_bytes,
-            credential.as_ref().map(|c| c.token()),
-            end,
-        )
-        .await
-        .map_err(failure)?;
-    response(resolved)
 }
 
 // Physical storage is selected by the factory, never by request claims.

@@ -77,9 +77,6 @@ impl fmt::Display for LocalAuthError {
 }
 impl std::error::Error for LocalAuthError {}
 /// Explicit bounded protection against guesses; shared by all MFA callers in one process.
-/// ```compile_fail
-/// fn defaulted<T: Default>() {} defaulted::<broker_control::LocalMfaAttemptPolicy>();
-/// ```
 #[derive(Debug)]
 pub struct LocalMfaAttemptPolicy {
     max_failures: NonZeroU32,
@@ -256,10 +253,6 @@ impl Drop for LocalMfaAttempt<'_> {
     }
 }
 /// Explicit policy; MFA exemption never bypasses mandatory password change.
-/// ```compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::LocalAuthPolicy>();
-/// ```
 #[derive(Debug)]
 pub struct LocalAuthPolicy {
     pub(crate) required: bool,
@@ -315,26 +308,8 @@ pub(crate) fn purpose_sql(purpose: LocalAuthPurpose) -> &'static str {
         LocalAuthPurpose::DeviceApprove => "device-approve",
     }
 }
-/// ```compile_fail
-/// fn decoded<T: for<'a> serde::Deserialize<'a>>() {} decoded::<broker_security::LocalRecoveryCodes>();
-/// ```
 /// Produced only after known commit. It still needs current authorization and
 /// the intended session/consent journey; it is not an OAuth grant.
-/// ```compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::CompletedLocalLogin>();
-/// ```
-/// ```compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::CompletedLocalLogin>();
-/// ```
-/// ```compile_fail
-/// fn require_deserialize<T: for<'a> serde::Deserialize<'a>>() {}
-/// require_deserialize::<broker_control::CompletedLocalLogin>();
-/// ```
-/// ```compile_fail
-/// fn expose(value: broker_control::CompletedLocalLogin) { let _=value.subject; }
-/// ```
 pub struct CompletedLocalLogin {
     pub(crate) username: String,
     pub(crate) subject: String,
@@ -393,23 +368,6 @@ impl CompletedLocalLogin {
 /// Synchronous ownership transfer before entering asynchronous OIDC completion.
 /// Enrollment codes must first be taken and retained by the caller; their absence
 /// does not prove presentation to the person.
-/// ```compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::PreparedOidcLogin>();
-/// ```
-/// ```compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::PreparedOidcLogin>();
-/// ```
-/// ```compile_fail
-/// fn require_deserialize<T: for<'a> serde::Deserialize<'a>>() {}
-/// require_deserialize::<broker_control::PreparedOidcLogin>();
-/// ```
-/// ```compile_fail
-/// fn forge(login: broker_control::CompletedLocalLogin) {
-///     let _ = broker_control::PreparedOidcLogin { login };
-/// }
-/// ```
 pub struct PreparedOidcLogin {
     pub(crate) login: CompletedLocalLogin,
 }

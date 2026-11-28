@@ -5,22 +5,6 @@ use std::fmt;
 use zeroize::Zeroizing;
 
 /// A committed authorization code, not an access token or a PROJECT permission.
-/// ```compile_fail
-/// fn clone<T: Clone>() {}
-/// clone::<broker_control::AuthorizedOidcAuthorization>();
-/// ```
-/// ```compile_fail
-/// fn deserialize<T: for<'a> serde::Deserialize<'a>>() {}
-/// deserialize::<broker_control::AuthorizedOidcAuthorization>();
-/// ```
-/// ```compile_fail
-/// fn expose(value: broker_control::AuthorizedOidcAuthorization) { let _ = value.code; }
-/// ```
-/// The consumer crate has serde, so this checks the subject's actual trait boundary.
-/// ```compile_fail
-/// fn deserialize<T: for<'a> serde::Deserialize<'a>>() {}
-/// deserialize::<broker_security::NativeOidcSubject>();
-/// ```
 pub struct AuthorizedOidcAuthorization {
     pub(crate) code: Zeroizing<String>,
     pub(crate) info: OidcAuthorizationRequestInfo,

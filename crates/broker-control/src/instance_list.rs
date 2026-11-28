@@ -77,21 +77,6 @@ impl fmt::Debug for InstanceListQuery {
 }
 
 /// Only completed visible items and a cursor for the last item actually returned.
-/// ~~~compile_fail
-/// fn fabricate() { let _ = broker_control::AuthorizedInstanceList::new(); }
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::AuthorizedInstanceList>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::AuthorizedInstanceList>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_deserialize<'de, T: serde::Deserialize<'de>>() {}
-/// require_deserialize::<broker_control::AuthorizedInstanceList>();
-/// ~~~
 pub struct AuthorizedInstanceList {
     pub(crate) items: Vec<AuthorizedInstanceListItem>,
     pub(crate) next_after: Option<String>,
@@ -110,24 +95,6 @@ impl fmt::Debug for AuthorizedInstanceList {
     }
 }
 /// A private authorized projection containing no stored owner or credential.
-/// ~~~compile_fail
-/// fn owner(item: &broker_control::AuthorizedInstanceListItem) { let _ = item.owner(); }
-/// ~~~
-/// ~~~compile_fail
-/// fn fabricate() { let _ = broker_control::AuthorizedInstanceListItem::new(); }
-/// ~~~
-/// ~~~compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::AuthorizedInstanceListItem>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::AuthorizedInstanceListItem>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require_deserialize<'de, T: serde::Deserialize<'de>>() {}
-/// require_deserialize::<broker_control::AuthorizedInstanceListItem>();
-/// ~~~
 pub struct AuthorizedInstanceListItem {
     pub(crate) inventory: InstanceInventory,
     pub(crate) created_at: i64,

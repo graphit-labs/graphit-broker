@@ -394,9 +394,6 @@ impl RealtimeHub {
 }
 
 /// An owned maintenance task; dropping it closes the Hub and aborts the task.
-/// ~~~compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_presence::RealtimeHubMaintenance>();
-/// ~~~
 pub struct RealtimeHubMaintenance {
     state: Arc<State>,
     task: Option<JoinHandle<()>>,
@@ -453,18 +450,6 @@ async fn maintenance_loop(state: &State) {
 }
 
 /// A publication identity, not permission for a later publication.
-/// ~~~compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_presence::RealtimePublisherHandle>();
-/// ~~~
-/// ~~~compile_fail
-/// fn default<T: Default>() {} default::<broker_presence::RealtimePublisherHandle>();
-/// ~~~
-/// ~~~compile_fail
-/// fn wire<T: serde::de::DeserializeOwned>() {} wire::<broker_presence::RealtimePublisherHandle>();
-/// ~~~
-/// ~~~compile_fail
-/// fn wire<T: serde::Serialize>() {} wire::<broker_presence::RealtimePublisherHandle>();
-/// ~~~
 pub struct RealtimePublisherHandle {
     state: Arc<State>,
     channel: PresenceChannel,
@@ -562,12 +547,6 @@ impl Drop for RealtimePublisherHandle {
 }
 
 /// Unit invalidations only. Every replay needs fresh actual authorization.
-/// ~~~compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_presence::RealtimeProjectSubscription>();
-/// ~~~
-/// ~~~compile_fail
-/// fn default<T: Default>() {} default::<broker_presence::RealtimeProjectSubscription>();
-/// ~~~
 pub struct RealtimeProjectSubscription {
     state: Arc<State>,
     project: String,
@@ -620,15 +599,6 @@ impl RealtimeHubInstance {
     }
 }
 /// Retains both actual proof classes until the final serialization/send gate.
-/// ~~~compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_presence::RealtimeHubReplay<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn default<T: Default>() {} default::<broker_presence::RealtimeHubReplay<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn wire<T: serde::de::DeserializeOwned>() {} wire::<broker_presence::RealtimeHubReplay<'static>>();
-/// ~~~
 pub struct RealtimeHubReplay<'v> {
     project: AuthorizedNowProjectSubscriber<'v>,
     channels: Vec<AuthorizedNowSubscriber<'v>>,

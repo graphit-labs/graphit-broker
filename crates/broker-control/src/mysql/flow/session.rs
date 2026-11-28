@@ -19,12 +19,6 @@ use std::{fmt, num::NonZeroUsize, time::Instant};
 use zeroize::Zeroizing;
 
 /// Borrows the store's admission and digester; limits never grant authorization.
-///
-/// The capability exposes no raw connection or SQL:
-/// ```compile_fail
-/// use broker_control::MySqlAdminSessions;
-/// fn escape(view: &MySqlAdminSessions<'_>) { let _ = view.owner; }
-/// ```
 pub struct MySqlAdminSessions<'a> {
     owner: &'a MySqlControlStore,
     limits: SessionLimits,

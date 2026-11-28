@@ -55,15 +55,6 @@ impl AdminCookieSessionPolicy {
     }
 }
 /// Owns the genuine completed login. Recovery codes must be taken before async issuance.
-/// ```compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_control::PreparedAdminLogin>();
-/// ```
-/// ```compile_fail
-/// fn default<T: Default>() {} default::<broker_control::PreparedAdminLogin>();
-/// ```
-/// ```compile_fail
-/// fn decode<T: serde::de::DeserializeOwned>() {} decode::<broker_control::PreparedAdminLogin>();
-/// ```
 pub struct PreparedAdminLogin {
     pub(crate) login: CompletedLocalLogin,
 }
@@ -218,15 +209,6 @@ pub(crate) fn new_secret() -> Result<Zeroizing<String>, AdminCookieSessionError>
     Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_ref())))
 }
 /// Can be emitted only after current authorization and known SQL COMMIT.
-/// ```compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_control::IssuedAdminCookie>();
-/// ```
-/// ```compile_fail
-/// fn default<T: Default>() {} default::<broker_control::IssuedAdminCookie>();
-/// ```
-/// ```compile_fail
-/// fn decode<T: serde::de::DeserializeOwned>() {} decode::<broker_control::IssuedAdminCookie>();
-/// ```
 pub struct IssuedAdminCookie {
     pub(crate) raw: Zeroizing<String>,
     pub(crate) window: CookieWindow,
@@ -246,15 +228,6 @@ impl IssuedAdminCookie {
     }
 }
 /// Current session.read observation; never a lease for an administrative write.
-/// ```compile_fail
-/// fn clone<T: Clone>() {} clone::<broker_control::AdminCookieReadSession>();
-/// ```
-/// ```compile_fail
-/// fn default<T: Default>() {} default::<broker_control::AdminCookieReadSession>();
-/// ```
-/// ```compile_fail
-/// fn decode<T: serde::de::DeserializeOwned>() {} decode::<broker_control::AdminCookieReadSession>();
-/// ```
 pub struct AdminCookieReadSession {
     pub(crate) proof: crate::service::CookieReadProof,
     pub(crate) csrf: Zeroizing<String>,

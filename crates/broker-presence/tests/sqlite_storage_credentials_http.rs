@@ -4,6 +4,8 @@
     reason = "shared physical fixtures serve independent SQL and HTTP targets"
 )]
 mod fixture;
+#[path = "support/storage_routers.rs"]
+mod storage_routers;
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -12,7 +14,6 @@ use axum::{
 use broker_control::{StorageModule, StorageScope};
 use broker_presence::{
     BrokerStorageCredentialsHttpConfig, FilesystemStorageHttp, LocalStorageCredentialsHttpConfig,
-    sqlite_broker_storage_credentials_router, sqlite_local_storage_credentials_router,
     sqlite_storage_credentials_router,
 };
 use broker_storage::{
@@ -555,7 +556,7 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
     let bearer = Zeroizing::new(format!("Bearer {}", raw.as_str()));
     let access = Zeroizing::new(format!("Bearer {}", f.access.as_str()));
     assert!(
-        sqlite_broker_storage_credentials_router(
+        storage_routers::sqlite_native(
             f.store.clone(),
             verifier.clone(),
             None,
@@ -564,7 +565,8 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
         .is_err()
     );
     assert!(
-        sqlite_local_storage_credentials_router(f.store.clone(), None, local_config(true)).is_err()
+        storage_routers::sqlite_local(f.store.clone(), verifier.clone(), None, local_config(true))
+            .is_err()
     );
     let mut mismatched = local_config(true);
     mismatched.body_bytes = n(2);
@@ -580,10 +582,7 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
     );
     let mut zero = native_config(false);
     zero.request_timeout = Duration::ZERO;
-    assert!(
-        sqlite_broker_storage_credentials_router(f.store.clone(), verifier.clone(), None, zero)
-            .is_err()
-    );
+    assert!(storage_routers::sqlite_native(f.store.clone(), verifier.clone(), None, zero).is_err());
     let router = sqlite_storage_credentials_router(
         f.store.clone(),
         verifier.clone(),
@@ -702,7 +701,7 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
     let mut short_config = native_config(true);
     short_config.request_timeout = Duration::from_millis(120);
     let deadline = Server::start(
-        sqlite_broker_storage_credentials_router(
+        storage_routers::sqlite_native(
             f.store.clone(),
             verifier.clone(),
             Some(issuer.clone()),

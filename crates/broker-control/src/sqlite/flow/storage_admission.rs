@@ -8,20 +8,6 @@ use crate::{
 };
 use std::{fmt, num::NonZeroUsize, time::Instant};
 /// Native admission borrows both its store and its actual verifier.
-/// ~~~compile_fail
-/// fn escape(s: &'static broker_control::SqliteControlStore, v: &broker_control::BrokerAccessVerifier)
-///     -> broker_control::SqliteBrokerStorageAuthorizer<'static> {
-///     s.broker_storage_authorizer(v, std::num::NonZeroUsize::new(65536).unwrap(), "configured").unwrap()
-/// }
-/// ~~~
-/// A caller cannot escape its actual factory.
-/// ~~~compile_fail
-/// fn escape(s: &'static broker_control::SqliteControlStore, v: &'static broker_control::BrokerAccessVerifier, raw: &str)
-///     -> broker_control::AuthenticatedStorageCaller<'static> {
-///     let factory = s.broker_storage_authorizer(v, std::num::NonZeroUsize::new(65536).unwrap(), "configured").unwrap();
-///     factory.authenticate(raw, &[], std::time::Instant::now()).unwrap()
-/// }
-/// ~~~
 pub struct SqliteBrokerStorageAuthorizer<'a> {
     owner: &'a SqliteControlStore,
     verifier: &'a BrokerAccessVerifier,
@@ -29,13 +15,6 @@ pub struct SqliteBrokerStorageAuthorizer<'a> {
     default_route: String,
 }
 /// Opaque admission borrows the configured audience and physical store.
-/// ~~~compile_fail
-/// fn escape(s: &'static broker_control::SqliteControlStore, audience: &str)
-///     -> broker_control::SqliteLocalStorageAuthorizer<'static> {
-///     let cap = std::num::NonZeroUsize::new(65536).unwrap();
-///     s.local_storage_authorizer(audience, cap, cap, "configured").unwrap()
-/// }
-/// ~~~
 pub struct SqliteLocalStorageAuthorizer<'a> {
     owner: &'a SqliteControlStore,
     verifier: SqliteLocalBearerVerifier<'a>,

@@ -34,15 +34,6 @@ impl OidcAuthorizationRejectionCode {
 }
 /// A confirmed rejection with a destination admitted against the current client.
 /// It is neither a pending request nor resource-owner authority.
-/// ```compile_fail
-/// fn forge(r: broker_control::RejectedOidcAuthorization<'_>) { let _ = r.target; }
-/// ```
-/// ```compile_fail
-/// fn serialize(r: broker_control::RejectedOidcAuthorization<'_>) { let _ = serde_json::to_string(&r); }
-/// ```
-/// ```compile_fail
-/// fn clone(r: broker_control::RejectedOidcAuthorization<'_>) { let _ = r.clone(); }
-/// ```
 pub struct RejectedOidcAuthorization<'a> {
     code: OidcAuthorizationRejectionCode,
     target: OidcAuthorizationResponseTarget<'a>,

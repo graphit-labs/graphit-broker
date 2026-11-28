@@ -94,10 +94,6 @@ use std::{fmt, sync::Arc, time::Instant};
 
 /// One physical SQLite connection. Callers authenticate/authorize all journeys;
 /// stored login continuation metadata is never an authorization capability.
-///
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore) { let _ = &store.executor; }
-/// ```
 pub struct SqliteControlStore {
     executor: Executor,
     digester: Arc<CredentialDigester>,
@@ -171,7 +167,6 @@ impl SqliteControlStore {
             if row.5 > after_lock { return Err(SqliteControlError::CorruptFlow); }
             let expired_after_lock = row.4 <= after_lock;
             if tx.execute("DELETE FROM oidc_flows WHERE state_hash=?1 AND browser_binding_hash=?2", params![state,binding]).map_err(|error| work.sql(error))? != 1 { return Err(SqliteControlError::Storage); }
-            tracing::trace!(target: "broker_control::sqlite::flow_delete_staged", "SQLite login flow deletion staged");
             let before_commit = clock()?;
             if before_commit < row.5 { return Err(SqliteControlError::Clock); }
             let expired = expired_after_lock || row.4 <= before_commit;

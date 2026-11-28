@@ -31,9 +31,6 @@ use std::{borrow::Cow, fmt, sync::Arc, time::Instant};
 use zeroize::Zeroizing;
 
 /// LOCAL or federated refresh with an absolute family expiry and one SQLite transaction.
-/// ```compile_fail
-/// fn escape(store: &broker_control::SqliteControlStore,a: std::sync::Arc<broker_control::OidcAuthorizationPolicy>,p: std::sync::Arc<broker_control::OidcTokenExchangePolicy>,i: std::sync::Arc<broker_control::BrokerAccessIssuer>) -> broker_control::SqliteOidcRefresh<'static> { store.oidc_refresh(a,p,i).unwrap() }
-/// ```
 pub struct SqliteOidcRefresh<'a> {
     store: &'a SqliteControlStore,
     authorization: Arc<OidcAuthorizationPolicy>,

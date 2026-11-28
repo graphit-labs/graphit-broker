@@ -12,7 +12,10 @@ use axum::{
 use broker_control::{
     ConnectionLimits, PostgresConfig, PostgresControlStore, PostgresCredentials, PostgresEndpoint,
 };
-use broker_presence::{InstanceRegistryHttpConfig, instance_registry_router};
+use broker_presence::{
+    InstanceInventoryListHttpConfig, InstanceInventoryReadHttpConfig, InstanceRegistryHttpConfig,
+    instance_inventory_router,
+};
 use broker_security::TokenKind;
 use http_body_util::BodyExt;
 use hyper::body::Body as _;
@@ -68,6 +71,30 @@ fn config() -> InstanceRegistryHttpConfig {
         body_bytes: n(4096),
         request_timeout: Duration::from_secs(2),
     }
+}
+/// The registration route as the server mounts it, next to own-inventory GET and LIST.
+fn registry(
+    store: std::sync::Arc<broker_control::PostgresControlStore>,
+    config: InstanceRegistryHttpConfig,
+) -> Result<axum::Router, broker_presence::InstanceInventoryReadHttpConfigurationError> {
+    let read = InstanceInventoryReadHttpConfig {
+        audience: "explicit-audience".into(),
+        required_scopes: vec!["presence:read".into()],
+        identity_json_bytes: n(4096),
+        grants_json_bytes: n(16384),
+        inventory_json_bytes: n(16384),
+        request_timeout: Duration::from_secs(2),
+    };
+    let list = InstanceInventoryListHttpConfig {
+        audience: "explicit-audience".into(),
+        required_scopes: vec!["presence:read".into()],
+        identity_json_bytes: n(4096),
+        grants_json_bytes: n(16384),
+        inventory_json_bytes: n(16384),
+        request_timeout: Duration::from_secs(2),
+        query_bytes: n(1024),
+    };
+    instance_inventory_router(store, config, read, list)
 }
 async fn sql_snapshot(c: &mut sqlx_postgres::PgConnection) -> serde_json::Value {
     sqlx_core::query_scalar::query_scalar("SELECT jsonb_build_object('instances',(SELECT coalesce(jsonb_agg(to_jsonb(i) ORDER BY instance_id),'[]'::jsonb) FROM public.broker_instances i),'versions',(SELECT coalesce(jsonb_agg(to_jsonb(v) ORDER BY instance_id,project_id,position),'[]'::jsonb) FROM public.broker_instance_project_versions v))")
@@ -149,14 +176,14 @@ async fn registration_http_postgres_contract() {
     for timeout in [Duration::ZERO, Duration::MAX] {
         let mut cfg = config();
         cfg.request_timeout = timeout;
-        assert!(instance_registry_router(store.clone(), cfg).is_err());
+        assert!(registry(store.clone(), cfg).is_err());
     }
     let mut cfg = config();
     cfg.audience = " ".into();
-    assert!(instance_registry_router(store.clone(), cfg).is_err());
+    assert!(registry(store.clone(), cfg).is_err());
     let mut cfg = config();
     cfg.required_scopes = vec![" ".into()];
-    assert!(instance_registry_router(store.clone(), cfg).is_err());
+    assert!(registry(store.clone(), cfg).is_err());
     c.execute("INSERT INTO public.local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES('alice','alice-subject','human','','Alice','','org','[]',1,0,1,0,0),('bot','bot-subject','service','','Bot','','org','[]',1,0,1,0,0)").await.unwrap();
     let raw = "gb_at_http-access";
     let service_raw = "gb_sc_http-service";
@@ -175,7 +202,7 @@ async fn registration_http_postgres_contract() {
         .execute(&mut c)
         .await
         .unwrap();
-    let app = instance_registry_router(store.clone(), config()).unwrap();
+    let app = registry(store.clone(), config()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -405,7 +432,7 @@ async fn registration_http_postgres_contract() {
         let mut limited = config();
         limited.identity_json_bytes = n(identity_bytes);
         limited.grants_json_bytes = n(grants_bytes);
-        let router = instance_registry_router(store.clone(), limited).unwrap();
+        let router = registry(store.clone(), limited).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -511,7 +538,11 @@ async fn registration_http_postgres_contract() {
     assert_error(
         exchange(
             address,
-            Request::builder().uri(path).body(Body::empty()).unwrap(),
+            Request::builder()
+                .method("DELETE")
+                .uri(path)
+                .body(Body::empty())
+                .unwrap(),
         )
         .await,
         StatusCode::METHOD_NOT_ALLOWED,

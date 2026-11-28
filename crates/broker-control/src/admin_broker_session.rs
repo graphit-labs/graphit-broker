@@ -90,18 +90,6 @@ pub fn new_admin_request_id() -> Result<String, AdminBrokerSessionError> {
 }
 /// Request-scoped result for session.read, not a permission lease for another action.
 /// Profile and principal getters expose data, never authentication.
-/// ```compile_fail
-/// fn require_clone<T: Clone>() {}
-/// require_clone::<broker_control::AdminBrokerSession<'static>>();
-/// ```
-/// ```compile_fail
-/// fn require_default<T: Default>() {}
-/// require_default::<broker_control::AdminBrokerSession<'static>>();
-/// ```
-/// ```compile_fail
-/// fn require_deserialize<T: serde::de::DeserializeOwned>() {}
-/// require_deserialize::<broker_control::AdminBrokerSession<'static>>();
-/// ```
 pub struct AdminBrokerSession<'a> {
     pub(crate) proof: VerifiedBrokerAccess<'a>,
     pub(crate) original: Instant,

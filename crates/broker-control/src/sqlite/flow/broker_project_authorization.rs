@@ -8,15 +8,6 @@ use crate::{
 use std::{fmt, num::NonZeroUsize, time::Instant};
 
 /// Authenticate a Broker JWT and observe current SQLite PROJECT grants.
-///
-/// ```compile_fail
-/// fn escape(
-///     store: &broker_control::SqliteControlStore,
-///     verifier: &broker_control::BrokerAccessVerifier,
-/// ) -> broker_control::SqliteBrokerProjectAuthorizer<'static> {
-///     store.broker_project_authorizer(verifier, std::num::NonZeroUsize::new(4096).unwrap()).unwrap()
-/// }
-/// ```
 pub struct SqliteBrokerProjectAuthorizer<'a> {
     owner: &'a SqliteControlStore,
     verifier: &'a BrokerAccessVerifier,

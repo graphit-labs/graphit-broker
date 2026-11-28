@@ -1,9 +1,7 @@
 //! Reranking composition over the existing Code clients; no HTTP, SQL or grant creation.
 use crate::RemoteEmbeddingsConfig;
-#[cfg(feature = "local-models")]
 use crate::local_model::{LocalError, LocalModel, LocalRerankConfig};
 use axum::http::HeaderMap;
-#[cfg(feature = "local-models")]
 use graphit_ai::native_embedding::worker::NativeWorkerErrorKind;
 use graphit_ai::{
     cohere_embedding::{CohereEmbeddings, CohereInput},
@@ -25,7 +23,6 @@ use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{BoundedClient, NetworkEffect, NetworkError};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-#[cfg(feature = "local-models")]
 use std::sync::Arc;
 use std::{
     fmt,
@@ -66,7 +63,6 @@ pub enum RerankBackendError<E> {
         source: E,
         effect: NetworkEffect,
     },
-    #[cfg(feature = "local-models")]
     Local(NativeWorkerError),
     Ranking {
         source: RankingError,
@@ -81,7 +77,6 @@ impl<E> RerankBackendError<E> {
             | Self::Embedding { effect, .. }
             | Self::Admission { effect, .. }
             | Self::Ranking { effect, .. } => *effect,
-            #[cfg(feature = "local-models")]
             Self::Local(_) => NetworkEffect::NotSent,
             Self::Closed => NetworkEffect::NotSent,
         }
@@ -104,7 +99,6 @@ impl<E> RerankBackendError<E> {
                 source: RankingError::Context(_),
                 ..
             } => true,
-            #[cfg(feature = "local-models")]
             Self::Local(error) => matches!(error.kind(), NativeWorkerErrorKind::Context(_)),
             _ => false,
         }
@@ -116,7 +110,6 @@ impl<E> fmt::Debug for RerankBackendError<E> {
             Self::Native { .. } => "Native",
             Self::Embedding { .. } => "Embedding",
             Self::Admission { .. } => "Admission",
-            #[cfg(feature = "local-models")]
             Self::Local(_) => "Local",
             Self::Ranking { .. } => "Ranking",
             Self::Closed => "Closed",
@@ -137,7 +130,6 @@ impl<E: std::error::Error + 'static> std::error::Error for RerankBackendError<E>
             Self::Native { source, .. } => Some(source),
             Self::Embedding { source, .. } => Some(source),
             Self::Admission { source, .. } => Some(source),
-            #[cfg(feature = "local-models")]
             Self::Local(source) => Some(source),
             Self::Ranking { source, .. } => Some(source),
             Self::Closed => None,
@@ -156,7 +148,6 @@ enum Backend {
     Remote(Box<RemoteRerankConfig>),
     Graphit(Box<GraphitRerankConfig>),
     Embedding(Box<RemoteEmbeddingsConfig>),
-    #[cfg(feature = "local-models")]
     Local(Arc<LocalModel>),
 }
 pub struct RerankBackend {
@@ -298,7 +289,6 @@ impl RerankBackend {
         ))
     }
     /// Retain declarations only; weights reside only while the model is in use.
-    #[cfg(feature = "local-models")]
     pub fn local(
         config: LocalRerankConfig,
         effective_identity: &[u8],
@@ -320,7 +310,6 @@ impl RerankBackend {
             Backend::Remote(c) => (c.protocol.clone(), c.model.clone()),
             Backend::Graphit(c) => ("graphit-rerank-v1".into(), c.service.identity.model.clone()),
             Backend::Embedding(c) => (c.protocol.clone(), c.model.clone()),
-            #[cfg(feature = "local-models")]
             Backend::Local(_) => unreachable!("local constructor supplies its runtime metadata"),
         };
         Self {
@@ -335,7 +324,6 @@ impl RerankBackend {
     }
     pub async fn shutdown(&self, _context: InferenceContext<'_>) -> Result<(), NativeWorkerError> {
         self.stop();
-        #[cfg(feature = "local-models")]
         if let Backend::Local(worker) = &self.inner {
             worker.shutdown(_context).await?;
         }
@@ -352,7 +340,6 @@ impl RerankBackend {
     }
     pub fn local_identity(&self) -> Option<&str> {
         match &self.inner {
-            #[cfg(feature = "local-models")]
             Backend::Local(_) => Some(self.identity.as_str()),
             Backend::Remote(_) | Backend::Graphit(_) | Backend::Embedding(_) => None,
         }
@@ -362,7 +349,6 @@ impl RerankBackend {
     }
     pub fn stop(&self) {
         self.closed.store(true, Ordering::Release);
-        #[cfg(feature = "local-models")]
         if let Backend::Local(model) = &self.inner {
             model.stop();
         }
@@ -455,7 +441,6 @@ impl RerankBackend {
                     })?;
                     (scores, NetworkEffect::MayHaveApplied)
                 }
-                #[cfg(feature = "local-models")]
                 Backend::Local(client) => (
                     client
                         .score(query, documents, context)

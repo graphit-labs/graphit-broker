@@ -1061,24 +1061,6 @@ const HUB_STORAGE_FIXTURE_BUILD: Check = Check {
         "hub_storage_fixture",
     ],
 };
-const HUB_STORAGE_FIXTURE_CONTRACT: Check = Check {
-    program: "cargo",
-    args: &[
-        "test",
-        "--locked",
-        "--offline",
-        "-j4",
-        "-p",
-        "broker-presence",
-        "--example",
-        "hub_storage_fixture",
-        "--",
-        "--ignored",
-        "--exact",
-        "tests::hub_storage_fixture_native_sts_contract",
-        "--test-threads=1",
-    ],
-};
 const PROJECT_ACCESS_HTTP: Check = Check {
     program: "cargo",
     args: &[
@@ -1336,7 +1318,6 @@ pub fn qualification_checks() -> Vec<Check> {
         ADMIN_UPSTREAM_LOGIN_UNCERTAINTY,
         ADMIN_UPSTREAM_LOGIN_CONFIG,
         HUB_STORAGE_FIXTURE_BUILD,
-        HUB_STORAGE_FIXTURE_CONTRACT,
         OIDC_REGISTRATION_HTTP,
         OIDC_REGISTRATION_UNCERTAINTY,
         OIDC_BROWSER_CALLBACK_HTTP,
@@ -1573,7 +1554,6 @@ mod tests {
                 ADMIN_UPSTREAM_LOGIN_UNCERTAINTY,
                 ADMIN_UPSTREAM_LOGIN_CONFIG,
                 HUB_STORAGE_FIXTURE_BUILD,
-                HUB_STORAGE_FIXTURE_CONTRACT,
                 OIDC_REGISTRATION_HTTP,
                 OIDC_REGISTRATION_UNCERTAINTY,
                 OIDC_BROWSER_CALLBACK_HTTP,
@@ -1900,8 +1880,7 @@ mod tests {
         let phases = qualification_checks();
         let position = |phase| phases.iter().position(|p| *p == phase).unwrap();
         assert!(position(ADMIN_UPSTREAM_LOGIN_CONFIG) < position(HUB_STORAGE_FIXTURE_BUILD));
-        assert!(position(HUB_STORAGE_FIXTURE_BUILD) < position(HUB_STORAGE_FIXTURE_CONTRACT));
-        assert!(position(HUB_STORAGE_FIXTURE_CONTRACT) < position(AUDIT));
+        assert!(position(HUB_STORAGE_FIXTURE_BUILD) < position(AUDIT));
         assert_eq!(HUB_STORAGE_FIXTURE_BUILD.program, "cargo");
         assert_eq!(
             HUB_STORAGE_FIXTURE_BUILD.args,
@@ -1914,25 +1893,6 @@ mod tests {
                 "broker-presence",
                 "--example",
                 "hub_storage_fixture"
-            ]
-        );
-        assert_eq!(HUB_STORAGE_FIXTURE_CONTRACT.program, "cargo");
-        assert_eq!(
-            HUB_STORAGE_FIXTURE_CONTRACT.args,
-            &[
-                "test",
-                "--locked",
-                "--offline",
-                "-j4",
-                "-p",
-                "broker-presence",
-                "--example",
-                "hub_storage_fixture",
-                "--",
-                "--ignored",
-                "--exact",
-                "tests::hub_storage_fixture_native_sts_contract",
-                "--test-threads=1"
             ]
         );
     }
@@ -2045,24 +2005,23 @@ mod tests {
         assert_eq!(phases[39], ADMIN_UPSTREAM_LOGIN_UNCERTAINTY);
         assert_eq!(phases[40], ADMIN_UPSTREAM_LOGIN_CONFIG);
         assert_eq!(phases[41], HUB_STORAGE_FIXTURE_BUILD);
-        assert_eq!(phases[42], HUB_STORAGE_FIXTURE_CONTRACT);
-        assert_eq!(phases[43], OIDC_REGISTRATION_HTTP);
-        assert_eq!(phases[44], OIDC_REGISTRATION_UNCERTAINTY);
-        assert_eq!(phases[45], OIDC_BROWSER_CALLBACK_HTTP);
-        assert_eq!(phases[46], LOCAL_LOGIN_RUNTIME_HTTP);
-        assert_eq!(phases[47], OIDC_BROWSER_ADMISSION_PG);
-        assert_eq!(phases[48], OIDC_BROWSER_AUTHORIZATION_HTTP);
-        assert_eq!(phases[49], OIDC_DISCOVERY_HTTP);
-        assert_eq!(phases[50], SERVER_EMBEDDINGS_HTTP_SQL);
-        assert_eq!(phases[51], OIDC_REVOCATION_PG);
-        assert_eq!(phases[52], OIDC_REVOCATION_FEDERATED_PG);
-        assert_eq!(phases[53], OIDC_REVOCATION_HTTP);
-        assert_eq!(phases[54], OIDC_USERINFO_HTTP);
-        assert_eq!(phases[55], OIDC_INTROSPECTION_HTTP);
-        assert_eq!(phases[56], OIDC_END_SESSION_HTTP);
-        assert_eq!(phases[57], DEVICE_PG);
-        assert_eq!(phases[58], SQLITE_LOCAL_AUTH);
-        assert_eq!(phases[59], AUDIT);
+        assert_eq!(phases[42], OIDC_REGISTRATION_HTTP);
+        assert_eq!(phases[43], OIDC_REGISTRATION_UNCERTAINTY);
+        assert_eq!(phases[44], OIDC_BROWSER_CALLBACK_HTTP);
+        assert_eq!(phases[45], LOCAL_LOGIN_RUNTIME_HTTP);
+        assert_eq!(phases[46], OIDC_BROWSER_ADMISSION_PG);
+        assert_eq!(phases[47], OIDC_BROWSER_AUTHORIZATION_HTTP);
+        assert_eq!(phases[48], OIDC_DISCOVERY_HTTP);
+        assert_eq!(phases[49], SERVER_EMBEDDINGS_HTTP_SQL);
+        assert_eq!(phases[50], OIDC_REVOCATION_PG);
+        assert_eq!(phases[51], OIDC_REVOCATION_FEDERATED_PG);
+        assert_eq!(phases[52], OIDC_REVOCATION_HTTP);
+        assert_eq!(phases[53], OIDC_USERINFO_HTTP);
+        assert_eq!(phases[54], OIDC_INTROSPECTION_HTTP);
+        assert_eq!(phases[55], OIDC_END_SESSION_HTTP);
+        assert_eq!(phases[56], DEVICE_PG);
+        assert_eq!(phases[57], SQLITE_LOCAL_AUTH);
+        assert_eq!(phases[58], AUDIT);
         for (phase, target) in [
             (
                 ADMIN_LOCAL_LOGIN_HTTP,

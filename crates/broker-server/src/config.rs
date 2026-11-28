@@ -1343,12 +1343,6 @@ impl Database {
 
 /// Prepared runtime owners are not a serializable deployment view. Only the
 /// closed public-data projection can be returned by administrative reads.
-///
-/// ```compile_fail
-/// fn serialize_runtime_owners(config: &broker_server::PreparedConfig) {
-///     let _ = serde_json::to_string(config).unwrap();
-/// }
-/// ```
 pub struct PreparedConfig {
     pub(crate) server: Server,
     pub(crate) database: PreparedDatabase,

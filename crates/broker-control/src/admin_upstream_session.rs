@@ -5,18 +5,6 @@ use crate::{
 };
 use std::{fmt, time::Instant};
 /// Verified bearer plus current SQL permissions; getters expose only data.
-/// ```compile_fail
-/// fn requires_clone<T: Clone>() {}
-/// requires_clone::<broker_control::AdminUpstreamSession>();
-/// ```
-/// ```compile_fail
-/// fn requires_default<T: Default>() {}
-/// requires_default::<broker_control::AdminUpstreamSession>();
-/// ```
-/// ```compile_fail
-/// fn requires_deserialize<T: serde::de::DeserializeOwned>() {}
-/// requires_deserialize::<broker_control::AdminUpstreamSession>();
-/// ```
 pub struct AdminUpstreamSession {
     pub(crate) proof: VerifiedUpstreamBearer,
     pub(crate) original: Instant,

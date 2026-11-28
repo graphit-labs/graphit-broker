@@ -1,3 +1,5 @@
+#[path = "support/storage_routers.rs"]
+mod storage_routers;
 #[allow(
     dead_code,
     reason = "shared PostgreSQL TLS fixture serves other suites"
@@ -16,10 +18,7 @@ use broker_control::{
     BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
     PostgresCredentials, PostgresEndpoint,
 };
-use broker_presence::{
-    BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig,
-    broker_storage_credentials_router, local_storage_credentials_router,
-};
+use broker_presence::{BrokerStorageCredentialsHttpConfig, LocalStorageCredentialsHttpConfig};
 use broker_security::TokenKind;
 use broker_storage::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
@@ -543,13 +542,8 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
     let raw = Zeroizing::new(signer.sign(&claims));
     let auth = Zeroizing::new(format!("Bearer {}", raw.as_str()));
     let disabled = Server::start(
-        broker_storage_credentials_router(
-            store.clone(),
-            verifier.clone(),
-            None,
-            native_config(false),
-        )
-        .unwrap(),
+        storage_routers::native(store.clone(), verifier.clone(), None, native_config(false))
+            .unwrap(),
     )
     .await;
     error(
@@ -563,7 +557,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         "capability_disabled",
     );
     let off_local = Server::start(
-        local_storage_credentials_router(store.clone(), None, local_config(false)).unwrap(),
+        storage_routers::local(store.clone(), verifier.clone(), None, local_config(false)).unwrap(),
     )
     .await;
     error(
@@ -572,15 +566,12 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         "capability_disabled",
     );
     assert!(
-        broker_storage_credentials_router(
-            store.clone(),
-            verifier.clone(),
-            None,
-            native_config(true)
-        )
-        .is_err()
+        storage_routers::native(store.clone(), verifier.clone(), None, native_config(true))
+            .is_err()
     );
-    assert!(local_storage_credentials_router(store.clone(), None, local_config(true)).is_err());
+    assert!(
+        storage_routers::local(store.clone(), verifier.clone(), None, local_config(true)).is_err()
+    );
     disabled.stop().await;
     off_local.stop().await;
     let mut service = Minio::start().await;
@@ -595,7 +586,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         .unwrap(),
     );
     let native = Server::start(
-        broker_storage_credentials_router(
+        storage_routers::native(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -605,8 +596,13 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
     )
     .await;
     let local = Server::start(
-        local_storage_credentials_router(store.clone(), Some(issuer.clone()), local_config(true))
-            .unwrap(),
+        storage_routers::local(
+            store.clone(),
+            verifier.clone(),
+            Some(issuer.clone()),
+            local_config(true),
+        )
+        .unwrap(),
     )
     .await;
     let root = format!("tenant/v1/projects/{A}/artifacts");
@@ -672,7 +668,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
     let mut scopes = native_config(true);
     scopes.required_scopes = vec!["storage-sdk".into()];
     let scope_server = Server::start(
-        broker_storage_credentials_router(
+        storage_routers::native(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -903,7 +899,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         .await
         .unwrap();
     let missing = Server::start(
-        broker_storage_credentials_router(
+        storage_routers::native(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -1059,7 +1055,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         .unwrap(),
     );
     let bad = Server::start(
-        broker_storage_credentials_router(
+        storage_routers::native(
             store.clone(),
             verifier.clone(),
             Some(bad_issuer),
@@ -1078,7 +1074,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
     let mut short_config = native_config(true);
     short_config.request_timeout = Duration::from_millis(400);
     let short_server = Server::start(
-        broker_storage_credentials_router(
+        storage_routers::native(
             store.clone(),
             verifier.clone(),
             Some(issuer.clone()),
@@ -1137,13 +1133,8 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
         "closed",
     );
     let disabled_closed = Server::start(
-        broker_storage_credentials_router(
-            store.clone(),
-            verifier.clone(),
-            None,
-            native_config(false),
-        )
-        .unwrap(),
+        storage_routers::native(store.clone(), verifier.clone(), None, native_config(false))
+            .unwrap(),
     )
     .await;
     error(

@@ -16,7 +16,7 @@ use broker_control::{
 use broker_presence::{
     AdminCookieHttpConfig, AdminLocalBearerHttpConfig, AdminLocalLoginHttpConfig,
     AdminReadHttpConfig, AdminSessionHttpConfig, SqliteLocalLoginRuntime,
-    sqlite_admin_local_login_router, sqlite_admin_read_router,
+    sqlite_admin_local_login_router_with_upstream, sqlite_admin_read_router,
 };
 use broker_security::{
     CredentialDigester, DigestLimits, LocalMfaProtector, LocalPasswordHasher, TokenKind,
@@ -264,7 +264,7 @@ impl Fixture {
             )
             .unwrap(),
         );
-        let router = sqlite_admin_local_login_router(
+        let router = sqlite_admin_local_login_router_with_upstream(
             store.clone(),
             AdminLocalLoginHttpConfig {
                 body_bytes: n(32768),
@@ -273,6 +273,7 @@ impl Fixture {
                 cookie: Some(cookie),
             },
             Some(runtime.clone()),
+            None,
         )
         .unwrap()
         .merge(

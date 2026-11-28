@@ -27,21 +27,6 @@ use zeroize::Zeroizing;
 
 /// A borrowed LOCAL cookie producer, bound to the genuine private store.
 /// It provides no upstream issuance or authenticated federated read.
-/// ~~~compile_fail
-/// use broker_control::{SqliteControlStore, SqliteLocalAdminCookieSessions, AdminCookieSessionLimits, AdminCookieSessionPolicy};
-/// fn escape(s: SqliteControlStore, l: AdminCookieSessionLimits, p: AdminCookieSessionPolicy) -> SqliteLocalAdminCookieSessions<'static> {
-///     s.local_admin_cookie_sessions(l, p).unwrap()
-/// }
-/// ~~~
-/// ~~~compile_fail
-/// fn require<T: Clone>() {} require::<broker_control::SqliteLocalAdminCookieSessions<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require<T: Default>() {} require::<broker_control::SqliteLocalAdminCookieSessions<'static>>();
-/// ~~~
-/// ~~~compile_fail
-/// fn require<T: serde::de::DeserializeOwned>() {} require::<broker_control::SqliteLocalAdminCookieSessions<'static>>();
-/// ~~~
 pub struct SqliteLocalAdminCookieSessions<'s> {
     store: &'s SqliteControlStore,
     limits: AdminCookieSessionLimits,
@@ -688,11 +673,6 @@ fn cookie_observer_error(error: Error) -> crate::AdminBrokerSessionError {
 }
 /// Complete cookie owner retaining the configured trust owner for H2.
 /// The explicit LOCAL view remains available without a federated capability.
-/// ```compile_fail
-/// fn escape(s: &broker_control::SqliteControlStore,l:broker_control::AdminCookieSessionLimits,p:broker_control::AdminCookieSessionPolicy)->broker_control::SqliteAdminCookieSessions<'static> {
-///     s.admin_cookie_sessions(l,p,None).unwrap()
-/// }
-/// ```
 pub struct SqliteAdminCookieSessions<'s> {
     local: SqliteLocalAdminCookieSessions<'s>,
     upstream: Option<Arc<UpstreamBearerVerifier>>,

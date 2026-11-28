@@ -8,21 +8,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const AMBIENT: [&str; 12] = [
-    "PGPORT",
-    "PGHOSTADDR",
-    "PGHOST",
-    "PGUSER",
-    "PGDATABASE",
-    "PGPASSWORD",
-    "PGSSLROOTCERT",
-    "PGSSLCERT",
-    "PGSSLKEY",
-    "PGSSLMODE",
-    "PGAPPNAME",
-    "PGOPTIONS",
-];
-
 /// TCP endpoint; validation and finite byte bounds precede construction of SDK options.
 pub struct PostgresEndpoint {
     pub host: String,
@@ -154,13 +139,9 @@ impl PostgresConfig {
             flows,
         })
     }
-    /// The host process must not mutate its environment while this method executes.
     pub(crate) fn options(&self) -> Result<PgConnectOptions, ControlError> {
-        if AMBIENT.iter().any(|key| std::env::var_os(key).is_some()) {
-            return Err(ControlError::AmbientConfiguration);
-        }
-        // The explicit fields replace the environment-fed fields retained by SQLx.
-        // new_without_pgpass bypasses PGPASSFILE; the twelve other inputs were rejected above.
+        // The explicit fields replace the environment-fed fields retained by SQLx;
+        // new_without_pgpass bypasses PGPASSFILE.
         let options = PgConnectOptions::new_without_pgpass()
             .host(&self.endpoint.host)
             .port(self.endpoint.port.get())

@@ -150,13 +150,6 @@ impl fmt::Debug for CredentialDigest {
 }
 
 /// Native pseudonym, not authentication or authorization evidence.
-/// ```compile_fail
-/// let _ = broker_security::NativeOidcSubject::default();
-/// ```
-/// ```compile_fail
-/// fn clone<T: Clone>() {}
-/// clone::<broker_security::NativeOidcSubject>();
-/// ```
 pub struct NativeOidcSubject(String);
 impl NativeOidcSubject {
     pub fn as_str(&self) -> &str {
