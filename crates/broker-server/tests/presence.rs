@@ -352,7 +352,11 @@ async fn broker_presence_server_http_ws_contract() {
         native.replace("required_scopes: [openid]", "required_scopes: ['a b']"),
         opaque.replace("    audience: opaque-presence\n", ""),
         opaque.replace("    identity_json_bytes: 8192\n", ""),
-        opaque.replace("      query_bytes: 4096\n", ""),
+        // The listing route and its configuration are gone.
+        opaque.replace(
+            "    identity_json_bytes: 8192",
+            "    identity_json_bytes: 8192\n    list: {}",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -488,7 +492,7 @@ async fn broker_presence_server_http_ws_contract() {
         let withdrawn=client.put(format!("http://{addr}/v1/instances/{id}/inventory"))
             .bearer_auth(token).header("content-type","application/json")
             .body(json!({"projects":[{"project_id":A,"versions":["branch/ação"]},{"project_id":B,"versions":["main"]}]}).to_string()).send().await.unwrap();
-        assert_eq!(withdrawn.status(), 200);
+        assert_eq!(withdrawn.status(), 204);
         send(&mut publication,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
         assert_eq!(
             receive(&mut publication).await,

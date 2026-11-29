@@ -115,13 +115,10 @@ async fn json_response(response: reqwest::Response) -> Value {
 async fn error(response: reqwest::Response, status: u16, code: &str) {
     assert_eq!(response.status(), status);
     assert_eq!(response.headers()["cache-control"], "no-store");
-    let request_id = response.headers()["x-request-id"]
-        .to_str()
-        .unwrap()
-        .to_owned();
+    assert!(!response.headers()["x-request-id"].is_empty());
     let value = json_response(response).await;
     assert_eq!(value["error"]["code"], code);
-    assert_eq!(value["request_id"], request_id);
+    assert_eq!(value.as_object().unwrap().len(), 1);
     for excluded in ["alice", PEPPER, "SELECT", "ephemeral-owner"] {
         assert!(!value.to_string().contains(excluded));
     }
