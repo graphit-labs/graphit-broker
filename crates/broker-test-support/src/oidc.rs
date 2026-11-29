@@ -4,7 +4,7 @@ use crate::backend::{Backend, Harness};
 pub use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use broker_control::{
     BrokerAccessIssuer, BrowserOidcAuthorization, Control, DeviceAuthorizationPolicy, Error,
-    LocalAuthStep, LocalPasswordEngine, Oidc, OidcAuthorizationCode,
+    LocalAuthStep, LocalLogin, LocalPasswordEngine, Oidc, OidcAuthorizationCode,
     OidcAuthorizationConfiguration, OidcAuthorizationInput, OidcAuthorizationLimits,
     OidcAuthorizationPolicy, OidcRefreshInput, OidcTokenExchangeInput, OidcTokenExchangePolicy,
     PreparedOidcLogin,
@@ -197,6 +197,38 @@ fn provider(
     .unwrap()
 }
 
+/// Creates the authorization request `input`, signs `user` in locally with `password` (no
+/// MFA) and completes the request: the code a browser carries back to the client.
+pub async fn issue_code(
+    provider: &Control,
+    login: &LocalLogin,
+    input: OidcAuthorizationInput<'_>,
+    user: &str,
+    password: &str,
+) -> OidcAuthorizationCode {
+    let pending = provider.create_oidc_authorization(input).await.unwrap();
+    let LocalAuthStep::Complete(completed) = login
+        .password(
+            provider,
+            user,
+            password,
+            None,
+            LocalAuthBinding::OauthAuthorize(pending.request().as_bytes()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("genuine LOCAL completion required")
+    };
+    provider
+        .complete_oidc_authorization(
+            pending.request(),
+            PreparedOidcLogin::try_from(completed).unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
 /// `control` serving `authorization`, signing with a throwaway key: for suites that create
 /// and complete authorization requests against a server's database.
 pub fn authorizations(control: Control, authorization: OidcAuthorizationPolicy) -> Control {
@@ -331,16 +363,15 @@ impl Fixture {
         offline: bool,
         user: &str,
     ) -> OidcAuthorizationCode {
-        let pending = self
-            .control
-            .create_oidc_authorization(request(dynamic, offline))
-            .await
-            .unwrap();
-        let login = self.prepared_for(pending.request(), user).await;
-        self.control
-            .complete_oidc_authorization(pending.request(), login)
-            .await
-            .unwrap()
+        let login = crate::control::local_login_with(self.engine.clone(), false);
+        issue_code(
+            &self.control,
+            &login,
+            request(dynamic, offline),
+            user,
+            PASSWORD,
+        )
+        .await
     }
     pub async fn tokens(&self) -> i64 {
         self.count("SELECT count(*) FROM local_tokens", &[]).await

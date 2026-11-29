@@ -2,12 +2,10 @@
 use crate::support::{self, Fixture, deadline, n};
 use broker_control::{
     BrokerAccessIssuer, BrokerAccessVerifier, ConnectionLimits, Control, Credentials, DbConfig,
-    DeviceAuthorizationPolicy, Endpoint, LocalAuthStep, LocalLogin, LocalPasswordEngine, Oidc,
-    OidcAuthorizationCode, OidcAuthorizationConfiguration, OidcAuthorizationInput,
-    OidcAuthorizationLimits, OidcAuthorizationPolicy, OidcTokenExchangePolicy, PreparedOidcLogin,
-    UpstreamBearerVerifier,
+    DeviceAuthorizationPolicy, Endpoint, LocalLogin, LocalPasswordEngine, Oidc,
+    OidcAuthorizationCode, OidcAuthorizationInput, OidcTokenExchangePolicy, UpstreamBearerVerifier,
 };
-use broker_security::{CredentialDigester, DigestLimits, LocalAuthBinding, LocalPasswordHasher};
+use broker_security::{CredentialDigester, DigestLimits, LocalPasswordHasher};
 use sqlx_core::{connection::Connection, executor::Executor};
 use sqlx_postgres::PgConnection;
 use std::{
@@ -18,10 +16,10 @@ use std::{
 use zeroize::Zeroizing;
 
 pub const PEPPER: &str = "native-code-fixture-pepper-32-bytes";
-pub const ISSUER: &str = "https://broker.example";
-pub const AUDIENCE: &str = "graphit-broker";
-pub const RESOURCE: &str = "https://broker.example/v1";
-pub const VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+#[allow(unused_imports, reason = "each contract uses a different subset")]
+pub use broker_test_support::oidc::{
+    AUDIENCE, ISSUER, RESOURCE, VERIFIER, authorization as policy, issue_code, request,
+};
 pub const PASSWORD: &str = "native P3 fixture-only password";
 pub fn micros() -> i64 {
     SystemTime::now()
@@ -35,20 +33,6 @@ pub fn digester() -> CredentialDigester {
     CredentialDigester::new(
         Zeroizing::new(PEPPER.as_bytes().to_vec().into_boxed_slice()),
         DigestLimits::new(n(256), n(8192), n(256), n(512), n(256)).unwrap(),
-    )
-    .unwrap()
-}
-pub fn policy() -> OidcAuthorizationPolicy {
-    OidcAuthorizationPolicy::new(
-        OidcAuthorizationConfiguration {
-            cli_client_id: "graphit-cli".into(),
-            cli_redirect_path: "/oauth/callback".into(),
-            api_audience: AUDIENCE.into(),
-            accepted_resources: vec![RESOURCE.into()],
-            dynamic_registration: true,
-            authorization_ttl: Duration::from_secs(60),
-        },
-        OidcAuthorizationLimits::new(n(8192), n(8192)).unwrap(),
     )
     .unwrap()
 }
@@ -145,10 +129,11 @@ impl OidcFixture {
             .unwrap(),
         );
         let hash = engine.hash(PASSWORD, deadline()).await.unwrap();
-        sqlx_core::query::query("INSERT INTO public.local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES('alice','alice-subject','human',$1,'Alice','alice@example.invalid','org','[\"engineering\"]',1,0,1,$2,$2)")
-            .bind(hash.as_str()).bind(micros()).execute(&mut admin).await.unwrap();
-        sqlx_core::query::query("INSERT INTO public.oauth_dynamic_clients(client_id,client_name,redirect_uris_json,scopes_json,application_type,created_at) VALUES('web-client','Client','[\"https://client.example/cb\"]','[\"openid\",\"offline_access\"]','web',$1)")
-            .bind(micros()).execute(&mut admin).await.unwrap();
+        // Seeded through the database layer, so the journey below is the same on every backend.
+        let mut tx = store.db().write(deadline()).await.unwrap();
+        tx.exec(broker_test_support::oidc::sql("INSERT INTO local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES('alice','alice-subject','human',$1,'Alice','alice@example.invalid','org','[\"engineering\"]',1,0,1,$2,$2)"), &[hash.as_str().into(), micros().into()]).await.unwrap();
+        tx.exec(broker_test_support::oidc::sql("INSERT INTO oauth_dynamic_clients(client_id,client_name,redirect_uris_json,scopes_json,application_type,created_at) VALUES('web-client','Client','[\"https://client.example/cb\"]','[\"openid\",\"offline_access\"]','web',$1)"), &[micros().into()]).await.unwrap();
+        tx.commit().await.unwrap();
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
             .unwrap()
             .serialize_der();
@@ -181,54 +166,16 @@ impl OidcFixture {
         dynamic: bool,
         offline: bool,
     ) -> OidcAuthorizationCode {
-        // SHA-256/base64url fixture vector for VERIFIER; the actual SDK verifies it.
-        let challenge = "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE";
-        let pending = self
-            .control
-            .create_oidc_authorization(OidcAuthorizationInput {
-                client_id: if dynamic { "web-client" } else { "graphit-cli" },
-                redirect_uri: if dynamic {
-                    "https://client.example/cb"
-                } else {
-                    "http://localhost:49152/oauth/callback"
-                },
-                response_type: "code",
-                scope: if offline {
-                    "openid profile email offline_access"
-                } else {
-                    "openid profile email"
-                },
-                state: "literal-state",
-                nonce: "literal-nonce",
-                code_challenge: challenge,
-                code_challenge_method: "S256",
-                response_mode: Some("query"),
-                resources: if dynamic { &[RESOURCE] } else { &[] },
-                prompts: &[],
-            })
-            .await
-            .unwrap();
-        let step = self
-            .login
-            .password(
-                &Control::clone(&self.store),
-                username,
-                PASSWORD,
-                None,
-                LocalAuthBinding::OauthAuthorize(pending.request().as_bytes()),
-            )
-            .await
-            .unwrap();
-        let LocalAuthStep::Complete(login) = step else {
-            panic!("fixture must produce genuine completed LOCAL login")
+        let input = request(dynamic, offline);
+        let input = OidcAuthorizationInput {
+            client_id: if dynamic {
+                "web-client"
+            } else {
+                input.client_id
+            },
+            ..input
         };
-        self.control
-            .complete_oidc_authorization(
-                pending.request(),
-                PreparedOidcLogin::try_from(login).unwrap(),
-            )
-            .await
-            .unwrap()
+        issue_code(&self.control, &self.login, input, username, PASSWORD).await
     }
     pub async fn token_count(&mut self) -> i64 {
         sqlx_core::query_scalar::query_scalar("SELECT count(*) FROM public.local_tokens")
