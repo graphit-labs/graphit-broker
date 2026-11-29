@@ -12,10 +12,9 @@ use axum::{
     routing::{MethodFilter, on},
 };
 use broker_control::{
-    BrowserOidcAuthorization, Control, ControlError, FlowContinuation, LocalAuthStep,
-    LocalCaptchaChallenge, LocalCaptchaProvider, LocalLogin, LoginError, OidcAuthorizationError,
-    OidcAuthorizationInput, PendingLocalAuth, PreparedOidcLogin, UpstreamBrowserOption,
-    UpstreamLoginError,
+    BrowserOidcAuthorization, Control, FlowContinuation, LocalAuthStep, LocalCaptchaChallenge,
+    LocalCaptchaProvider, LocalLogin, LoginError, OidcAuthorizationInput, PendingLocalAuth,
+    PreparedOidcLogin, UpstreamBrowserOption, UpstreamLoginError,
 };
 use broker_security::{LOCAL_PASSWORD_MAX_BYTES, LocalAuthBinding, LocalAuthPurpose};
 use std::{
@@ -58,11 +57,11 @@ pub fn oidc_browser_router(
     control: Arc<Control>,
     config: OidcBrowserHttpConfig,
     local: Option<Arc<LocalLogin>>,
-) -> Result<Router, ControlError> {
+) -> Result<Router, broker_control::Error> {
     if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
     {
-        return Err(ControlError::Configuration);
+        return Err(broker_control::Error::configuration());
     }
     Ok(Router::new()
         .route(
@@ -77,7 +76,8 @@ pub fn oidc_browser_router(
             control: Arc::new(control.with_timeout(config.request_timeout)),
             local,
             config,
-            renderer: OAuthResponseRenderer::new().map_err(|_| ControlError::Configuration)?,
+            renderer: OAuthResponseRenderer::new()
+                .map_err(|_| broker_control::Error::configuration())?,
             views: views::Views::new()?,
         })))
 }
@@ -161,25 +161,13 @@ async fn within<T>(
 #[derive(Debug)]
 enum Error {
     Input(StatusCode),
-    Control(ControlError),
     Failed(broker_control::Error),
-    Authorization(OidcAuthorizationError),
     Login(LoginError),
     Upstream(UpstreamLoginError),
-}
-impl From<ControlError> for Error {
-    fn from(e: ControlError) -> Self {
-        Self::Control(e)
-    }
 }
 impl From<broker_control::Error> for Error {
     fn from(e: broker_control::Error) -> Self {
         Self::Failed(e)
-    }
-}
-impl From<OidcAuthorizationError> for Error {
-    fn from(e: OidcAuthorizationError) -> Self {
-        Self::Authorization(e)
     }
 }
 impl From<LoginError> for Error {
@@ -194,7 +182,7 @@ impl From<UpstreamLoginError> for Error {
 }
 fn gate(original: Instant) -> Result<(), Error> {
     if Instant::now() >= original {
-        Err(ControlError::Deadline.into())
+        Err(broker_control::Error::deadline().into())
     } else {
         Ok(())
     }
@@ -363,7 +351,9 @@ async fn login(State(state): State<Arc<BrowserState>>, request: Request) -> Resp
                 end,
             );
         }
-        let owner = state.local().ok_or(ControlError::Unavailable)?;
+        let owner = state
+            .local()
+            .ok_or_else(broker_control::Error::temporarily_unavailable)?;
         let binding = LocalAuthBinding::OauthAuthorize(id.as_bytes());
         let factor_attempt =
             fields.optional("challenge_token").is_some() && fields.optional("code").is_some();
@@ -418,8 +408,12 @@ async fn login(State(state): State<Arc<BrowserState>>, request: Request) -> Resp
             LocalAuthStep::Complete(mut login) => {
                 // Take the only presentation owner synchronously before constructing the SQL future.
                 let recovery = login.take_recovery_codes();
-                let prepared = PreparedOidcLogin::try_from(login)
-                    .map_err(|_| Error::Authorization(OidcAuthorizationError::InvalidLogin))?;
+                let prepared = PreparedOidcLogin::try_from(login).map_err(|_| {
+                    broker_control::Error::invalid(
+                        "invalid_login",
+                        "the sign-in does not match this request",
+                    )
+                })?;
                 let authorized = state
                     .control
                     .complete_oidc_authorization(id, prepared)
@@ -449,7 +443,9 @@ async fn login(State(state): State<Arc<BrowserState>>, request: Request) -> Resp
             }
             let retry = async {
                 gate(end)?;
-                let owner = state.local().ok_or(ControlError::Unavailable)?;
+                let owner = state
+                    .local()
+                    .ok_or_else(broker_control::Error::temporarily_unavailable)?;
                 if let Some(challenge) = fields.optional("challenge_token") {
                     let pending = owner
                         .load(

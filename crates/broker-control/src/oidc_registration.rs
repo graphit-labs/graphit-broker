@@ -1,7 +1,6 @@
 //! Dynamic registration (RFC 7591) of public OAuth clients.
 use crate::{
-    Control, ControlError, OidcAuthorizationPolicy, db::Sql, flow::now,
-    oidc_authorization::ClientData,
+    Control, Error, OidcAuthorizationPolicy, db::Sql, flow::now, oidc_authorization::ClientData,
 };
 use openidconnect::{
     ClientId, ClientName, LocalizedClaim, RedirectUrl, ResponseTypes,
@@ -16,28 +15,10 @@ use std::fmt;
 
 pub const OIDC_REGISTRATION_BODY_BYTES: usize = 32 * 1024;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OidcRegistrationError {
-    Disabled,
-    InvalidMetadata,
-    Random,
-    Control(ControlError),
+/// The client metadata is malformed or not allowed.
+pub fn invalid_client_metadata() -> Error {
+    Error::invalid("invalid_client_metadata", "invalid client metadata")
 }
-impl fmt::Display for OidcRegistrationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Control(e) => e.fmt(f),
-            _ => write!(f, "OIDC registration {self:?}"),
-        }
-    }
-}
-impl std::error::Error for OidcRegistrationError {}
-impl From<ControlError> for OidcRegistrationError {
-    fn from(error: ControlError) -> Self {
-        Self::Control(error)
-    }
-}
-type Error = OidcRegistrationError;
 #[derive(Deserialize)]
 struct Input {
     #[serde(flatten)]
@@ -53,9 +34,9 @@ pub(crate) struct Registration {
 impl Registration {
     pub fn parse(raw: &[u8], policy: &OidcAuthorizationPolicy) -> Result<Self, Error> {
         if raw.len() > OIDC_REGISTRATION_BODY_BYTES {
-            return Err(Error::InvalidMetadata);
+            return Err(invalid_client_metadata());
         }
-        let input: Input = serde_json::from_slice(raw).map_err(|_| Error::InvalidMetadata)?;
+        let input: Input = serde_json::from_slice(raw).map_err(|_| invalid_client_metadata())?;
         let metadata = input.metadata;
         if metadata
             .token_endpoint_auth_method()
@@ -75,13 +56,13 @@ impl Registration {
                     .any(|v| v.len() != 1 || v[0] != CoreResponseType::Code)
             })
         {
-            return Err(Error::InvalidMetadata);
+            return Err(invalid_client_metadata());
         }
         let bound = policy.limits.parameter_bytes();
         let mut redirects = Vec::new();
         for redirect in metadata.redirect_uris() {
             if redirect.as_str().len() > bound {
-                return Err(Error::InvalidMetadata);
+                return Err(invalid_client_metadata());
             }
             let raw = redirect.as_str().trim();
             if !redirects.iter().any(|v| v == raw) {
@@ -97,7 +78,7 @@ impl Registration {
             native,
         }
         .validate_registration()
-        .map_err(|_| Error::InvalidMetadata)?;
+        .map_err(|_| invalid_client_metadata())?;
         let name = metadata
             .client_name()
             .as_ref()
@@ -110,11 +91,11 @@ impl Registration {
             || name.chars().count() > 256
             || name.len() > bound
         {
-            return Err(Error::InvalidMetadata);
+            return Err(invalid_client_metadata());
         }
         let raw_scope = input.scope.as_deref().unwrap_or("");
         if raw_scope.len() > bound {
-            return Err(Error::InvalidMetadata);
+            return Err(invalid_client_metadata());
         }
         let raw_scope = raw_scope.trim();
         let mut scopes = Vec::new();
@@ -126,7 +107,7 @@ impl Registration {
         .split_whitespace()
         {
             if !matches!(scope, "openid" | "profile" | "email" | "offline_access") {
-                return Err(Error::InvalidMetadata);
+                return Err(invalid_client_metadata());
             }
             if !scopes.iter().any(|v| v == scope) {
                 scopes.push(scope.to_owned());
@@ -143,25 +124,25 @@ impl Registration {
     }
     pub fn columns(&self, policy: &OidcAuthorizationPolicy) -> Result<(String, String), Error> {
         let redirects =
-            serde_json::to_string(&self.redirects).map_err(|_| Error::InvalidMetadata)?;
-        let scopes = serde_json::to_string(&self.scopes).map_err(|_| Error::InvalidMetadata)?;
+            serde_json::to_string(&self.redirects).map_err(|_| invalid_client_metadata())?;
+        let scopes = serde_json::to_string(&self.scopes).map_err(|_| invalid_client_metadata())?;
         if [redirects.len(), scopes.len()]
             .into_iter()
             .any(|n| i64::try_from(n).map_or(true, |n| n > policy.limits.json_bytes))
         {
-            return Err(Error::InvalidMetadata);
+            return Err(invalid_client_metadata());
         }
         Ok((redirects, scopes))
     }
     pub fn response(&self, id: String, created_at: i64) -> Result<RegisteredOidcClient, Error> {
         let issued =
-            chrono::DateTime::from_timestamp_micros(created_at).ok_or(ControlError::Clock)?;
+            chrono::DateTime::from_timestamp_micros(created_at).ok_or_else(Error::clock)?;
         let redirects = self
             .redirects
             .iter()
             .map(|r| RedirectUrl::new(r.clone()))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| Error::InvalidMetadata)?;
+            .map_err(|_| invalid_client_metadata())?;
         let response = CoreClientRegistrationResponse::new(
             ClientId::new(id),
             redirects,
@@ -189,19 +170,6 @@ impl Registration {
         })
     }
 }
-impl From<OidcRegistrationError> for crate::Error {
-    fn from(error: OidcRegistrationError) -> Self {
-        match error {
-            Error::Disabled => Self::not_found("not_found", "dynamic registration is disabled"),
-            Error::InvalidMetadata => {
-                Self::invalid("invalid_client_metadata", "invalid client metadata")
-            }
-            Error::Random => crate::oidc::random(),
-            Error::Control(error) => error.into(),
-        }
-    }
-}
-
 static INSERT_CLIENT: Sql = Sql::new(
     "INSERT INTO oauth_dynamic_clients(client_id,client_name,redirect_uris_json,scopes_json,\
      application_type,created_at) VALUES($1,$2,$3,$4,$5,$6)",
@@ -213,19 +181,19 @@ impl Control {
             .is_some_and(|oidc| oidc.authorization.dynamic_registration)
     }
     /// Registers a public client from its JSON metadata and returns its new client ID.
-    pub async fn register_oidc_client(
-        &self,
-        raw: &[u8],
-    ) -> Result<RegisteredOidcClient, crate::Error> {
+    pub async fn register_oidc_client(&self, raw: &[u8]) -> Result<RegisteredOidcClient, Error> {
         let policy = &self.oidc()?.authorization;
         if !policy.dynamic_registration {
-            return Err(Error::Disabled.into());
+            return Err(Error::not_found(
+                "not_found",
+                "dynamic registration is disabled",
+            ));
         }
         let registration = Registration::parse(raw, policy)?;
         let (redirects, scopes) = registration.columns(policy)?;
         let id = crate::oidc::secret()?;
         if id.as_str() == policy.cli_client_id {
-            return Err(Error::Random.into());
+            return Err(crate::oidc::random());
         }
         let created_at = now()?;
         let response = registration.response(id.to_string(), created_at)?;

@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use broker_control::{Control, Error, OIDC_REGISTRATION_BODY_BYTES, OidcRegistrationError};
+use broker_control::{Control, Error, OIDC_REGISTRATION_BODY_BYTES, invalid_client_metadata};
 use std::{
     fmt,
     sync::Arc,
@@ -71,7 +71,7 @@ async fn register(State(state): State<Arc<RegistrationState>>, request: Request)
     .await
     {
         Err(_) => return failure(Error::deadline()),
-        Ok(Err(_)) => return failure(OidcRegistrationError::InvalidMetadata.into()),
+        Ok(Err(_)) => return failure(invalid_client_metadata()),
         Ok(Ok(body)) => body,
     };
     let registered = crate::http::within(
@@ -92,17 +92,17 @@ mod tests {
     #[tokio::test]
     async fn registration_errors_are_finite_uncertainty_precedes_deadline_and_no_store() {
         for (error, status, code) in [
-            (
-                OidcRegistrationError::InvalidMetadata.into(),
-                400,
-                "invalid_client_metadata",
-            ),
-            (OidcRegistrationError::Disabled.into(), 404, "not_found"),
+            (invalid_client_metadata(), 400, "invalid_client_metadata"),
+            (Error::not_found("not_found", "disabled"), 404, "not_found"),
             (Error::deadline(), 504, "temporarily_unavailable"),
             (Error::closed(), 503, "temporarily_unavailable"),
             (Error::outcome_uncertain(), 503, "temporarily_unavailable"),
             (Error::storage(), 500, "server_error"),
-            (OidcRegistrationError::Random.into(), 500, "server_error"),
+            (
+                Error::internal("entropy", "no entropy"),
+                500,
+                "server_error",
+            ),
         ] {
             let response = failure(error);
             assert_eq!(response.status().as_u16(), status);

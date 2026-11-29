@@ -6,13 +6,14 @@
 //! provider URL. [`Control::complete_upstream_login`] consumes that flow exactly once (only
 //! the same browser can) and exchanges the authorization code.
 use crate::{
-    Control, ControlError, FlowContinuation, FlowPurpose, IssuedUpstreamAuthorization, OidcFlow,
+    Control, Error, FlowContinuation, FlowPurpose, IssuedUpstreamAuthorization, OidcFlow,
     UpstreamBearerVerifier, UpstreamLogin, UpstreamLoginCallback, UpstreamLoginError,
-    UpstreamLoginFailure,
     db::{Row, Sql},
-    error::Error,
     flow::{FLOW_TTL_MICROS, now},
-    upstream_oidc::browser::{copy_continuation, temporal_gate},
+    upstream_oidc::{
+        browser::{copy_continuation, temporal_gate},
+        invalid_state, login_failure, provider_error,
+    },
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_security::TokenKind;
@@ -43,20 +44,17 @@ fn canonical_binding(raw: &str) -> bool {
             .decode(raw)
             .is_ok_and(|bytes| bytes.len() == 32 && URL_SAFE_NO_PAD.encode(bytes) == raw)
 }
-fn entropy<const N: usize>() -> Result<Zeroizing<String>, ControlError> {
+fn entropy<const N: usize>() -> Result<Zeroizing<String>, Error> {
     let mut bytes = Zeroizing::new([0u8; N]);
-    getrandom::fill(bytes.as_mut()).map_err(|_| ControlError::Unavailable)?;
+    getrandom::fill(bytes.as_mut()).map_err(|_| Error::temporarily_unavailable())?;
     Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_ref())))
 }
-fn gate(original: Instant) -> Result<(), ControlError> {
+fn gate(original: Instant) -> Result<(), Error> {
     if Instant::now() >= original {
-        Err(ControlError::Deadline)
+        Err(Error::deadline())
     } else {
         Ok(())
     }
-}
-fn failure(error: Error) -> ControlError {
-    ControlError::from(error)
 }
 
 /// A flow consumed from storage, handed to the provider exchange.
@@ -72,7 +70,7 @@ impl ConsumedUpstreamFlow {
     pub(crate) fn original(&self) -> Instant {
         self.original
     }
-    pub(crate) fn check(&self) -> Result<(), ControlError> {
+    pub(crate) fn check(&self) -> Result<(), Error> {
         temporal_gate(self.original, self.flow.expires_at(), self.expires_mono)
     }
 }
@@ -89,32 +87,27 @@ static DELETE_FLOW: Sql =
     Sql::new("DELETE FROM oidc_flows WHERE state_hash=$1 AND browser_binding_hash=$2");
 
 impl Control {
-    fn flow_digests(&self, state: &[u8], binding: &[u8]) -> Result<(String, String), ControlError> {
+    fn flow_digests(&self, state: &[u8], binding: &[u8]) -> Result<(String, String), Error> {
         let digest = |kind, value| {
             self.digester()
                 .token(kind, value)
                 .map(|digest| digest.to_sql_hex())
-                .map_err(|_| ControlError::InvalidFlow)
+                .map_err(|_| Error::invalid_flow())
         };
         Ok((
             digest(TokenKind::OidcFlowState, state)?,
             digest(TokenKind::OidcBrowserBinding, binding)?,
         ))
     }
-    async fn save_flow(
-        &self,
-        state: &[u8],
-        binding: &[u8],
-        flow: OidcFlow,
-    ) -> Result<(), ControlError> {
+    async fn save_flow(&self, state: &[u8], binding: &[u8], flow: OidcFlow) -> Result<(), Error> {
         let json = flow.validate(self.flows())?;
         let (state, binding) = self.flow_digests(state, binding)?;
-        let created = now().map_err(failure)?;
+        let created = now()?;
         let expires = flow.expiry_micros();
         if expires <= created || expires - created > FLOW_TTL_MICROS {
-            return Err(ControlError::InvalidFlow);
+            return Err(Error::invalid_flow());
         }
-        let mut tx = self.db().write(self.deadline()).await.map_err(failure)?;
+        let mut tx = self.db().write(self.deadline()).await?;
         tx.exec(
             &INSERT_FLOW,
             &[
@@ -128,12 +121,8 @@ impl Control {
                 created.into(),
             ],
         )
-        .await
-        .map_err(|error| match error.code {
-            "duplicate" => ControlError::FlowExists,
-            _ => failure(error),
-        })?;
-        tx.commit().await.map_err(failure)
+        .await?;
+        tx.commit().await
     }
     /// Removes the flow and returns it; an expired flow is removed and refused.
     /// Reads and deletes one flow; the transaction ends by `original` so a request that runs
@@ -143,16 +132,15 @@ impl Control {
         state: &[u8],
         binding: &[u8],
         original: Instant,
-    ) -> Result<OidcFlow, ControlError> {
+    ) -> Result<OidcFlow, Error> {
         let (state, binding) = self.flow_digests(state, binding)?;
         let keys = [state.into(), binding.into()];
         let deadline = self.deadline().min(original);
-        let mut tx = self.db().write(deadline).await.map_err(failure)?;
+        let mut tx = self.db().write(deadline).await?;
         let row: Row = tx
             .one(&FLOW, &keys)
-            .await
-            .map_err(failure)?
-            .ok_or(ControlError::Unavailable)?;
+            .await?
+            .ok_or_else(Error::temporarily_unavailable)?;
         let stored = (|| {
             Ok::<_, Error>((
                 row.text(0)?.to_owned(),
@@ -163,7 +151,7 @@ impl Control {
                 row.int(5)?,
             ))
         })()
-        .map_err(|_| ControlError::CorruptFlow)?;
+        .map_err(|_| Error::internal("corrupt_flow", "stored sign-in flow is invalid"))?;
         let (nonce, verifier, purpose, continuation, expires, created) = stored;
         let flow = OidcFlow::stored(
             nonce,
@@ -174,13 +162,13 @@ impl Control {
             created,
             self.flows(),
         )?;
-        if tx.exec(&DELETE_FLOW, &keys).await.map_err(failure)? != 1 {
-            return Err(ControlError::Storage);
+        if tx.exec(&DELETE_FLOW, &keys).await? != 1 {
+            return Err(Error::storage());
         }
-        let expired = expires <= now().map_err(failure)?;
-        tx.commit().await.map_err(failure)?;
+        let expired = expires <= now()?;
+        tx.commit().await?;
         if expired {
-            Err(ControlError::Expired)
+            Err(Error::expired())
         } else {
             Ok(flow)
         }
@@ -197,13 +185,8 @@ impl Control {
     ) -> Result<IssuedUpstreamAuthorization, UpstreamLoginError> {
         let result = self.begin_inner(verifier, continuation, original).await;
         // An unknown commit outcome keeps priority over a crossed deadline.
-        if !matches!(
-            result,
-            Err(UpstreamLoginFailure::Control(
-                ControlError::OutcomeUncertain
-            ))
-        ) {
-            gate(original).map_err(|e| UpstreamLoginError::new(e.into(), None))?;
+        if !matches!(&result, Err(e) if e.code == "outcome_uncertain") {
+            gate(original).map_err(|e| UpstreamLoginError::new(e, None))?;
         }
         result.map_err(|failure| UpstreamLoginError::new(failure, None))
     }
@@ -212,13 +195,13 @@ impl Control {
         verifier: &UpstreamBearerVerifier,
         continuation: FlowContinuation,
         original: Instant,
-    ) -> Result<IssuedUpstreamAuthorization, UpstreamLoginFailure> {
+    ) -> Result<IssuedUpstreamAuthorization, Error> {
         gate(original)?;
         let mono = Instant::now();
         let wall = SystemTime::now();
         let ttl = Duration::from_micros(FLOW_TTL_MICROS as u64);
-        let expires_at = wall.checked_add(ttl).ok_or(ControlError::Clock)?;
-        let expires_mono = mono.checked_add(ttl).ok_or(ControlError::Clock)?;
+        let expires_at = wall.checked_add(ttl).ok_or_else(Error::clock)?;
+        let expires_mono = mono.checked_add(ttl).ok_or_else(Error::clock)?;
         continuation.to_json(self.flows())?;
         let random = entropy::<32>()?;
         let state = Zeroizing::new(format!("{}.{}", continuation.purpose().as_str(), *random));
@@ -227,7 +210,8 @@ impl Control {
         let pkce = entropy::<48>()?;
         let location = verifier
             .browser_authorization(&continuation, &state, &nonce, &pkce, original)
-            .await?;
+            .await
+            .map_err(login_failure)?;
         temporal_gate(original, expires_at, expires_mono)?;
         let flow = OidcFlow::new(
             nonce.to_string(),
@@ -239,14 +223,14 @@ impl Control {
         self.save_flow(state.as_bytes(), binding.as_bytes(), flow)
             .await?;
         temporal_gate(original, expires_at, expires_mono)?;
-        Ok(IssuedUpstreamAuthorization::committed(
+        IssuedUpstreamAuthorization::committed(
             location,
             state,
             binding,
             expires_at,
             expires_mono,
             original,
-        )?)
+        )
     }
 
     /// Consumes the flow `state` names for this browser binding and exchanges the code.
@@ -260,10 +244,10 @@ impl Control {
         original: Instant,
     ) -> Result<UpstreamLogin, UpstreamLoginError> {
         let refused = |failure| UpstreamLoginError::new(failure, None);
-        gate(original).map_err(|e| refused(e.into()))?;
+        gate(original).map_err(refused)?;
         let hint = upstream_login_purpose_hint(state);
         if hint.is_none() || !canonical_binding(binding) {
-            return Err(refused(UpstreamLoginFailure::InvalidState));
+            return Err(refused(invalid_state()));
         }
         let mono = Instant::now();
         let wall = SystemTime::now();
@@ -271,20 +255,18 @@ impl Control {
             .consume_flow(state.as_bytes(), binding.as_bytes(), original)
             .await
         {
-            Err(ControlError::OutcomeUncertain) => {
-                return Err(refused(ControlError::OutcomeUncertain.into()));
+            Err(error) if error.code == "outcome_uncertain" => return Err(refused(error)),
+            Err(error) if ["unavailable", "expired", "invalid_flow"].contains(&error.code) => {
+                gate(original).map_err(refused)?;
+                return Err(refused(invalid_state()));
             }
-            Err(ControlError::Unavailable | ControlError::Expired | ControlError::InvalidFlow) => {
-                gate(original).map_err(|e| refused(e.into()))?;
-                return Err(refused(UpstreamLoginFailure::InvalidState));
-            }
-            Err(error) => return Err(refused(error.into())),
+            Err(error) => return Err(refused(error)),
             Ok(flow) => flow,
         };
-        gate(original).map_err(|e| refused(e.into()))?;
+        gate(original).map_err(refused)?;
         // The hint chose a time budget; the stored flow decides the purpose.
         if hint != Some(flow.continuation().purpose()) {
-            return Err(refused(UpstreamLoginFailure::InvalidState));
+            return Err(refused(invalid_state()));
         }
         let continuation = copy_continuation(flow.continuation());
         let consumed_error =
@@ -292,10 +274,10 @@ impl Control {
         let expires_mono = flow
             .expires_at()
             .duration_since(wall)
-            .map_err(|_| consumed_error(ControlError::Expired.into()))
+            .map_err(|_| consumed_error(Error::expired()))
             .and_then(|delta| {
                 mono.checked_add(delta)
-                    .ok_or_else(|| consumed_error(ControlError::Clock.into()))
+                    .ok_or_else(|| consumed_error(Error::clock()))
             })?;
         let consumed = ConsumedUpstreamFlow {
             flow,
@@ -303,15 +285,16 @@ impl Control {
             expires_mono,
         };
         let result = match callback {
-            UpstreamLoginCallback::ProviderError => Err(UpstreamLoginFailure::ProviderError),
-            UpstreamLoginCallback::Code(code) => {
-                verifier.authenticate_browser(consumed, code).await
-            }
+            UpstreamLoginCallback::ProviderError => Err(provider_error()),
+            UpstreamLoginCallback::Code(code) => verifier
+                .authenticate_browser(consumed, code)
+                .await
+                .map_err(login_failure),
         };
-        gate(original).map_err(|e| consumed_error(e.into()))?;
+        gate(original).map_err(consumed_error)?;
         let login = result.map_err(consumed_error)?;
         if login.expired() {
-            return Err(consumed_error(ControlError::Expired.into()));
+            return Err(consumed_error(Error::expired()));
         }
         Ok(login)
     }
@@ -364,7 +347,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             control.save_flow(b"state", b"binding", flow(60)).await,
-            Err(ControlError::FlowExists)
+            Err(Error::duplicate())
         );
         assert_eq!(
             control
@@ -375,7 +358,7 @@ mod tests {
                 )
                 .await
                 .unwrap_err(),
-            ControlError::Unavailable
+            Error::temporarily_unavailable()
         );
         let flow_back = control
             .consume_flow(
@@ -396,11 +379,11 @@ mod tests {
                 )
                 .await
                 .unwrap_err(),
-            ControlError::Unavailable
+            Error::temporarily_unavailable()
         );
         assert_eq!(
             control.save_flow(b"long", b"binding", flow(601)).await,
-            Err(ControlError::InvalidFlow)
+            Err(Error::invalid_flow())
         );
         control
             .save_flow(b"stale", b"binding", flow(60))
@@ -419,7 +402,7 @@ mod tests {
                 )
                 .await
                 .unwrap_err(),
-            ControlError::Expired
+            Error::expired()
         );
         assert_eq!(
             control
@@ -430,7 +413,7 @@ mod tests {
                 )
                 .await
                 .unwrap_err(),
-            ControlError::Unavailable
+            Error::temporarily_unavailable()
         );
     }
     #[test]

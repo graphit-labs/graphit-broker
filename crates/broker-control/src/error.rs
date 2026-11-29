@@ -6,66 +6,6 @@ use axum::{
 use serde::Serialize;
 use std::{borrow::Cow, fmt};
 
-/// Public failures contain no driver errors, addresses, credentials or SQL values.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ControlError {
-    InvalidRole,
-    InvalidIdentity,
-    CorruptIdentity,
-    CorruptRbac,
-    IdentityLimitExceeded,
-    SessionUnavailable,
-    SessionExpired,
-    InvalidSession,
-    CorruptSession,
-    SessionExists,
-    Configuration,
-    Connection,
-    SchemaRejected,
-    Storage,
-    FlowExists,
-    Unavailable,
-    Expired,
-    CorruptFlow,
-    InvalidFlow,
-    Clock,
-    Deadline,
-    Closed,
-    OutcomeUncertain,
-    PrivateFile,
-}
-impl fmt::Display for ControlError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::InvalidRole => "invalid system role definition",
-            Self::InvalidIdentity => "invalid local identity reference",
-            Self::CorruptIdentity => "corrupt local identity metadata",
-            Self::CorruptRbac => "corrupt system role metadata",
-            Self::IdentityLimitExceeded => "local identity read limit exceeded",
-            Self::SessionUnavailable => "administrative session unavailable",
-            Self::SessionExpired => "administrative session expired",
-            Self::InvalidSession => "invalid administrative session",
-            Self::CorruptSession => "corrupt administrative session",
-            Self::SessionExists => "administrative session already exists",
-            Self::PrivateFile => "broker private file access rejected",
-            Self::Configuration => "invalid explicit broker persistence configuration",
-            Self::Connection => "broker persistence connection failed",
-            Self::SchemaRejected => "database schema is newer than this broker or not recognised",
-            Self::Storage => "broker persistence failed",
-            Self::FlowExists => "login flow already exists",
-            Self::Unavailable => "login flow unavailable",
-            Self::Expired => "login flow expired",
-            Self::CorruptFlow => "stored login flow is invalid",
-            Self::InvalidFlow => "invalid login flow input",
-            Self::Clock => "invalid system clock",
-            Self::Deadline => "broker persistence deadline exceeded",
-            Self::Closed => "broker persistence is closed",
-            Self::OutcomeUncertain => "transaction outcome uncertain; do not replay automatically",
-        })
-    }
-}
-impl std::error::Error for ControlError {}
-
 /// The seven failure kinds every Broker response maps to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ErrorKind {
@@ -155,6 +95,23 @@ impl Error {
     pub fn storage() -> Self {
         Self::unavailable("storage", "broker persistence failed")
     }
+    /// A required resource (entropy, a provider's keys, a stored flow) is missing right now.
+    pub fn temporarily_unavailable() -> Self {
+        Self::unavailable("unavailable", "temporarily unavailable")
+    }
+    pub fn configuration() -> Self {
+        Self::internal("configuration", "invalid broker configuration")
+    }
+    pub fn clock() -> Self {
+        Self::internal("clock", "invalid system clock")
+    }
+    /// A sign-in flow or its stored state has passed its expiry.
+    pub fn expired() -> Self {
+        Self::invalid("expired", "the sign-in flow expired")
+    }
+    pub fn invalid_flow() -> Self {
+        Self::invalid("invalid_flow", "invalid sign-in flow")
+    }
     /// A unique or primary key already holds the value.
     pub fn duplicate() -> Self {
         Self::conflict("duplicate", "the record already exists")
@@ -241,42 +198,6 @@ impl IntoResponse for Error {
             );
         }
         response
-    }
-}
-
-/// The shared failure for the flows that still speak `ControlError`.
-impl From<ControlError> for Error {
-    fn from(error: ControlError) -> Self {
-        match error {
-            ControlError::Deadline => Self::deadline(),
-            ControlError::OutcomeUncertain => Self::outcome_uncertain(),
-            ControlError::Closed => Self::closed(),
-            ControlError::Clock => Self::internal("clock", "invalid system clock"),
-            ControlError::Configuration => {
-                Self::internal("configuration", "invalid broker configuration")
-            }
-            ControlError::Connection => {
-                Self::unavailable("connection", "database connection failed")
-            }
-            _ => Self::storage(),
-        }
-    }
-}
-
-/// Bridges the new database layer to the stores that still speak `ControlError`.
-impl From<Error> for ControlError {
-    fn from(error: Error) -> Self {
-        match error.code {
-            "deadline" => Self::Deadline,
-            "outcome_uncertain" => Self::OutcomeUncertain,
-            "closed" => Self::Closed,
-            "connection" => Self::Connection,
-            "configuration" => Self::Configuration,
-            "clock" => Self::Clock,
-            "private_file" => Self::PrivateFile,
-            "schema_too_new" | "schema_unsupported" => Self::SchemaRejected,
-            _ => Self::Storage,
-        }
     }
 }
 

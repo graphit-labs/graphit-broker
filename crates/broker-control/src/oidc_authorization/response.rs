@@ -1,9 +1,8 @@
 //! Response projection from current, sealed authorization observations.
 use super::{
-    OidcAuthorizationError as Error, OidcAuthorizationRequestInfo, OidcAuthorizationResponseMode,
-    guard_original,
+    Error, OidcAuthorizationRequestInfo, OidcAuthorizationResponseMode, guard_original,
+    invalid_redirect,
 };
-use crate::ControlError;
 use std::{
     fmt,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -35,17 +34,17 @@ impl OidcAuthorizationRequestInfo {
     ) -> Result<OidcAuthorizationResponseTarget<'_>, Error> {
         guard_original(original)?;
         let observed = Instant::now();
-        let micros = u64::try_from(self.expires_at).map_err(|_| Error::MalformedStored)?;
+        let micros = u64::try_from(self.expires_at).map_err(|_| crate::oidc::malformed())?;
         let expires_at = UNIX_EPOCH
             .checked_add(Duration::from_micros(micros))
-            .ok_or(ControlError::Clock)?;
+            .ok_or_else(Error::clock)?;
         let remaining = expires_at
             .duration_since(SystemTime::now())
-            .map_err(|_| ControlError::Expired)?;
-        let expires_mono = observed.checked_add(remaining).ok_or(ControlError::Clock)?;
-        let url = url::Url::parse(self.redirect_uri()).map_err(|_| Error::InvalidRedirect)?;
+            .map_err(|_| Error::expired())?;
+        let expires_mono = observed.checked_add(remaining).ok_or_else(Error::clock)?;
+        let url = url::Url::parse(self.redirect_uri()).map_err(|_| invalid_redirect())?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-            return Err(Error::InvalidRedirect);
+            return Err(invalid_redirect());
         }
         let target = OidcAuthorizationResponseTarget {
             redirect: self.redirect_uri(),
@@ -70,9 +69,9 @@ impl<'a> OidcAuthorizationResponseTarget<'a> {
         original: Instant,
     ) -> Result<Self, Error> {
         guard_original(original)?;
-        let url = url::Url::parse(redirect).map_err(|_| Error::InvalidRedirect)?;
+        let url = url::Url::parse(redirect).map_err(|_| invalid_redirect())?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-            return Err(Error::InvalidRedirect);
+            return Err(invalid_redirect());
         }
         let target = Self {
             redirect,
@@ -103,7 +102,7 @@ impl<'a> OidcAuthorizationResponseTarget<'a> {
         if self.pending_expiry.as_ref().is_some_and(|expiry| {
             SystemTime::now() >= expiry.utc || Instant::now() >= expiry.monotonic
         }) {
-            return Err(ControlError::Expired.into());
+            return Err(Error::expired());
         }
         Ok(())
     }
@@ -127,23 +126,14 @@ mod tests {
             utc: SystemTime::now() - Duration::from_secs(1),
             monotonic: Instant::now() + Duration::from_secs(10),
         });
-        assert_eq!(
-            target.check().unwrap_err(),
-            Error::Control(ControlError::Expired)
-        );
+        assert_eq!(target.check().unwrap_err(), Error::expired());
         target.pending_expiry = Some(PendingExpiry {
             utc: SystemTime::now() + Duration::from_secs(10),
             monotonic: Instant::now() - Duration::from_secs(1),
         });
-        assert_eq!(
-            target.check().unwrap_err(),
-            Error::Control(ControlError::Expired)
-        );
+        assert_eq!(target.check().unwrap_err(), Error::expired());
         target.pending_expiry = None;
         target.original = Instant::now();
-        assert_eq!(
-            target.check().unwrap_err(),
-            Error::Control(ControlError::Deadline)
-        );
+        assert_eq!(target.check().unwrap_err(), Error::deadline());
     }
 }

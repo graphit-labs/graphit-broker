@@ -5,8 +5,7 @@
 //! [`Capability`] against the current grants. Grants are checked on every call: the revision
 //! is read each time and the compiled [`Policy`] is reused only while it is unchanged.
 use crate::{
-    BrokerAccessError, BrokerAccessVerifier, FlowLimits, ModelKind, Oidc, StorageScope,
-    UpstreamBearerVerifier,
+    BrokerAccessVerifier, FlowLimits, ModelKind, Oidc, StorageScope, UpstreamBearerVerifier,
     config::DbConfig,
     db::Db,
     error::Error,
@@ -15,7 +14,7 @@ use crate::{
     resource_grants,
     resource_policy::{Policy, Who},
     storage_policy,
-    upstream_oidc::UpstreamError,
+    upstream_oidc::bearer_failure,
 };
 use broker_security::CredentialDigester;
 use std::{
@@ -344,12 +343,12 @@ impl Control {
             && let Some(upstream) = &self.upstream
             && !upstream
                 .selects_native(bearer, self.deadline())
-                .map_err(UpstreamError::into_error)?
+                .map_err(bearer_failure)?
         {
             let verified = upstream
                 .verify(bearer, self.deadline())
                 .await
-                .map_err(UpstreamError::into_error)?;
+                .map_err(bearer_failure)?;
             return upstream_user(verified).map(Principal::Upstream);
         }
         let verifier = self
@@ -360,7 +359,7 @@ impl Control {
         verifier
             .verify(bearer, &accept.scopes)
             .map(Principal::Native)
-            .map_err(native_error)
+            .map_err(Error::from)
     }
 
     /// The current compiled policy. The grants revision is read on every call.
@@ -485,17 +484,4 @@ pub(crate) fn allows(
         }),
         Capability::Inference(kind) => policy.allows_inference(who, kind.capability())?,
     })
-}
-fn native_error(error: BrokerAccessError) -> Error {
-    match error {
-        BrokerAccessError::InvalidToken | BrokerAccessError::Expired => Error::unauthorized(),
-        BrokerAccessError::InsufficientScope => {
-            Error::forbidden("insufficient_scope", "the token lacks a required scope")
-        }
-        BrokerAccessError::Deadline => Error::deadline(),
-        BrokerAccessError::InvalidConfiguration => Error::unavailable(
-            "authentication_unavailable",
-            "authentication is not available",
-        ),
-    }
 }

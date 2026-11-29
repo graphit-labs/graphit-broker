@@ -985,7 +985,7 @@ async fn sqlite_public_oidc_browser_forms_targets_and_disabled() {
             },
             None
         ),
-        Err(broker_control::ControlError::Configuration)
+        Err(e) if e.code == "configuration"
     ));
     disabled.close().await;
     server.close().await;

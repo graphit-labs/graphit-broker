@@ -9,9 +9,8 @@ use axum::{
     routing::{MethodFilter, on},
 };
 use broker_control::{
-    Control, ControlError, Error, ErrorKind, FlowContinuation, FlowPurpose,
-    IssuedUpstreamAuthorization, OidcAuthorizationError, UpstreamLoginCallback, UpstreamLoginError,
-    UpstreamLoginFailure, upstream_login_purpose_hint,
+    Control, Error, ErrorKind, FlowContinuation, FlowPurpose, IssuedUpstreamAuthorization,
+    UpstreamLoginCallback, UpstreamLoginError, upstream_login_purpose_hint,
 };
 use headers::{Cookie, Header};
 use sha2::{Digest, Sha256};
@@ -49,29 +48,29 @@ struct LoginState {
 pub fn upstream_login_router(
     control: Arc<Control>,
     config: UpstreamLoginHttpConfig,
-) -> Result<Router, ControlError> {
+) -> Result<Router, Error> {
     use crate::http::valid_timeout;
     if isize::try_from(config.input_bytes.get()).is_err() {
-        return Err(ControlError::Configuration);
+        return Err(Error::configuration());
     }
     if let Some(admin) = config.administration {
         if !valid_timeout(admin.request_timeout)
             || isize::try_from(admin.response_json_bytes.get()).is_err()
         {
-            return Err(ControlError::Configuration);
+            return Err(Error::configuration());
         }
         if let Some(cookie) = admin.cookie
             && (cookie.secure != config.cookie_secure
                 || !crate::admin::valid_cookie_ttl(cookie.ttl))
         {
-            return Err(ControlError::Configuration);
+            return Err(Error::configuration());
         }
     }
     let renderer = if let Some(oidc) = config.oidc.as_ref() {
         if !valid_timeout(oidc.request_timeout) {
-            return Err(ControlError::Configuration);
+            return Err(Error::configuration());
         }
-        Some(OAuthResponseRenderer::new().map_err(|_| ControlError::Configuration)?)
+        Some(OAuthResponseRenderer::new().map_err(|_| Error::configuration())?)
     } else {
         None
     };
@@ -89,21 +88,21 @@ pub fn upstream_login_router(
     })))
 }
 enum LoginError {
-    Control(ControlError),
+    Control(Error),
     Input,
     State,
     Provider,
     Unavailable,
     Consumed(&'static str),
 }
-impl From<ControlError> for LoginError {
-    fn from(value: ControlError) -> Self {
+impl From<Error> for LoginError {
+    fn from(value: Error) -> Self {
         Self::Control(value)
     }
 }
 fn gate(original: Instant) -> Result<(), LoginError> {
     if Instant::now() >= original {
-        Err(ControlError::Deadline.into())
+        Err(Error::deadline().into())
     } else {
         Ok(())
     }
@@ -140,20 +139,20 @@ fn flow_cookie(
     expiry: SystemTime,
     seconds: u64,
     secure: bool,
-) -> Result<HeaderValue, ControlError> {
+) -> Result<HeaderValue, Error> {
     crate::http::private_cookie(name, binding, expiry, seconds, secure)
-        .ok_or(ControlError::InvalidFlow)
+        .ok_or_else(Error::invalid_flow)
 }
 /// Encode the genuine issued flow without renewing its expiry or Original.
 pub fn upstream_login_flow_cookie(
     issued: &IssuedUpstreamAuthorization,
     secure: bool,
-) -> Result<HeaderValue, ControlError> {
+) -> Result<HeaderValue, Error> {
     issued.check()?;
     let remaining = issued
         .expires_at()
         .duration_since(SystemTime::now())
-        .map_err(|_| ControlError::Expired)?
+        .map_err(|_| Error::expired())?
         .as_secs();
     let value = flow_cookie(
         &upstream_login_flow_cookie_name(issued.state(), secure),
@@ -187,9 +186,9 @@ fn redirect(
 ) -> Result<Response, LoginError> {
     gate(original)?;
     if location.len() > cap {
-        return Err(ControlError::IdentityLimitExceeded.into());
+        return Err(Error::storage().into());
     }
-    let location = HeaderValue::from_str(location).map_err(|_| ControlError::InvalidFlow)?;
+    let location = HeaderValue::from_str(location).map_err(|_| Error::invalid_flow())?;
     let mut response = response(status, Vec::new(), id);
     response.headers_mut().remove(header::CONTENT_TYPE);
     response.headers_mut().insert(header::LOCATION, location);
@@ -201,19 +200,18 @@ fn redirect(
 }
 fn upstream_error(error: UpstreamLoginError) -> LoginError {
     let admin = matches!(error.continuation(), Some(FlowContinuation::Admin { .. }));
-    match error.failure() {
-        UpstreamLoginFailure::Control(ControlError::Expired | ControlError::InvalidFlow)
-            if admin =>
-        {
+    let error = error.into_error();
+    match error.code {
+        "expired" | "invalid_flow" | "invalid_state" if admin => {
             LoginError::Consumed("invalid_state")
         }
-        UpstreamLoginFailure::Control(error) => LoginError::Control(error),
-        UpstreamLoginFailure::InvalidProvider if admin => LoginError::Consumed("invalid_identity"),
-        UpstreamLoginFailure::InvalidProvider => LoginError::Provider,
-        UpstreamLoginFailure::InvalidIdentity if admin => LoginError::Consumed("invalid_identity"),
-        UpstreamLoginFailure::ProviderError if admin => LoginError::Consumed("oidc_error"),
-        UpstreamLoginFailure::InvalidState if admin => LoginError::Consumed("invalid_state"),
-        _ => LoginError::State,
+        "invalid_provider" | "invalid_identity" if admin => {
+            LoginError::Consumed("invalid_identity")
+        }
+        "provider_error" if admin => LoginError::Consumed("oidc_error"),
+        "invalid_provider" => LoginError::Provider,
+        "invalid_identity" | "provider_error" | "invalid_state" => LoginError::State,
+        _ => LoginError::Control(error),
     }
 }
 fn cookie_error(error: Error) -> LoginError {
@@ -221,7 +219,7 @@ fn cookie_error(error: Error) -> LoginError {
         (ErrorKind::Unauthenticated, _) => LoginError::Consumed("invalid_identity"),
         (_, "forbidden") => LoginError::Consumed("admin_forbidden"),
         (_, "entropy") => LoginError::Unavailable,
-        _ => LoginError::Control(ControlError::from(error)),
+        _ => LoginError::Control(error),
     }
 }
 fn error_response(error: LoginError, id: &str, cap: usize, original: Instant) -> Response {
@@ -243,7 +241,7 @@ fn error_response(error: LoginError, id: &str, cap: usize, original: Instant) ->
         ) {
             Ok(value) => value,
             Err(LoginError::Control(error)) => control_failure(error, id),
-            _ => control_failure(ControlError::Configuration, id),
+            _ => control_failure(Error::configuration(), id),
         };
     }
     plain_error_response(error, id, Some(cap), Some(original))
@@ -283,20 +281,18 @@ fn plain_error_response(
         .to_string()
         .into_bytes();
     if cap.is_some_and(|cap| bytes.len() > cap) {
-        return control_failure(ControlError::IdentityLimitExceeded, id);
+        return control_failure(Error::storage(), id);
     }
     if original.is_some_and(|original| Instant::now() >= original) {
-        return control_failure(ControlError::Deadline, id);
+        return control_failure(Error::deadline(), id);
     }
     response(status, bytes, id)
 }
 /// A persistence or configuration failure as an administrative error response.
-fn control_failure(error: ControlError, id: &str) -> Response {
-    let error = match error {
-        ControlError::Deadline => Error::deadline(),
-        ControlError::Closed => Error::closed(),
-        ControlError::OutcomeUncertain => Error::outcome_uncertain(),
-        ControlError::Unavailable => {
+fn control_failure(error: Error, id: &str) -> Response {
+    let error = match error.code {
+        "deadline" | "closed" | "outcome_uncertain" => error,
+        "unavailable" => {
             Error::unavailable("administration_unavailable", "Administration unavailable")
         }
         _ => Error::storage(),
@@ -397,29 +393,12 @@ fn parse_callback(query: &str) -> Result<CallbackInput, LoginError> {
         provider_error,
     })
 }
-fn authorization_error(error: OidcAuthorizationError) -> LoginError {
-    match error {
-        OidcAuthorizationError::Control(error) => LoginError::Control(error),
-        OidcAuthorizationError::InvalidRequest => LoginError::Input,
-        OidcAuthorizationError::InvalidClient
-        | OidcAuthorizationError::InvalidRedirect
-        | OidcAuthorizationError::InvalidLogin => LoginError::State,
-        OidcAuthorizationError::ReadLimitExceeded => {
-            LoginError::Control(ControlError::IdentityLimitExceeded)
-        }
-        _ => LoginError::Control(ControlError::Storage),
-    }
-}
 /// A failed authorization step of the OAuth half of the callback.
 fn failed(error: Error) -> LoginError {
     match error.code {
         "invalid_request" => LoginError::Input,
         "invalid_client" | "invalid_redirect" | "invalid_login" => LoginError::State,
-        "deadline" => LoginError::Control(ControlError::Deadline),
-        "outcome_uncertain" => LoginError::Control(ControlError::OutcomeUncertain),
-        "closed" => LoginError::Control(ControlError::Closed),
-        "read_limit" => LoginError::Control(ControlError::IdentityLimitExceeded),
-        _ => LoginError::Control(ControlError::Storage),
+        _ => LoginError::Control(error),
     }
 }
 fn callback_failure(
@@ -510,10 +489,8 @@ async fn callback(State(state): State<Arc<LoginState>>, request: Request) -> Res
                         state.config.cookie_secure,
                     )?);
                 }
-                if matches!(
-                    error.failure(),
-                    UpstreamLoginFailure::ProviderError | UpstreamLoginFailure::InvalidIdentity
-                ) && let Some(FlowContinuation::OAuth { request_id, .. }) = error.continuation()
+                if matches!(error.error().code, "provider_error" | "invalid_identity")
+                    && let Some(FlowContinuation::OAuth { request_id, .. }) = error.continuation()
                 {
                     state.config.oidc.as_ref().ok_or(LoginError::Unavailable)?;
                     let info = state
@@ -522,15 +499,13 @@ async fn callback(State(state): State<Arc<LoginState>>, request: Request) -> Res
                         .await
                         .map_err(failed)?
                         .ok_or(LoginError::State)?;
-                    let target = info
-                        .response_target(original)
-                        .map_err(authorization_error)?;
+                    let target = info.response_target(original).map_err(failed)?;
                     return state
                         .renderer
                         .as_ref()
                         .ok_or(LoginError::Unavailable)?
                         .denied(target)
-                        .map_err(authorization_error);
+                        .map_err(failed);
                 }
                 return Err(upstream_error(error));
             }
@@ -574,7 +549,7 @@ async fn callback(State(state): State<Arc<LoginState>>, request: Request) -> Res
                     .as_ref()
                     .ok_or(LoginError::Unavailable)?
                     .authorized(authorized, original)
-                    .map_err(authorization_error)
+                    .map_err(failed)
             }
         }
     }

@@ -1,4 +1,4 @@
-use crate::ControlError;
+use crate::Error;
 use broker_store::time::TimestampMicros;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -83,7 +83,7 @@ impl FlowContinuation {
             Self::OAuth { request_id, .. } => Some(request_id),
         }
     }
-    pub fn to_json(&self, limits: FlowLimits) -> Result<String, ControlError> {
+    pub fn to_json(&self, limits: FlowLimits) -> Result<String, Error> {
         bounded_text(self.provider_id(), limits.provider_bytes.get())?;
         let result = match self {
             Self::Admin { provider_id } => serde_json::to_string(&AdminContinuation {
@@ -100,31 +100,27 @@ impl FlowContinuation {
                 })
             }
         }
-        .map_err(|_| ControlError::InvalidFlow)?;
+        .map_err(|_| Error::invalid_flow())?;
         if result.len() > limits.continuation_bytes.get() {
-            return Err(ControlError::InvalidFlow);
+            return Err(Error::invalid_flow());
         }
         Ok(result)
     }
-    pub fn from_json(
-        purpose: FlowPurpose,
-        value: &str,
-        limits: FlowLimits,
-    ) -> Result<Self, ControlError> {
+    pub fn from_json(purpose: FlowPurpose, value: &str, limits: FlowLimits) -> Result<Self, Error> {
         if value.len() > limits.continuation_bytes.get() {
-            return Err(ControlError::InvalidFlow);
+            return Err(Error::invalid_flow());
         }
         let result = match purpose {
             FlowPurpose::Admin => {
                 let v: AdminContinuation =
-                    serde_json::from_str(value).map_err(|_| ControlError::InvalidFlow)?;
+                    serde_json::from_str(value).map_err(|_| Error::invalid_flow())?;
                 Self::Admin {
                     provider_id: v.provider_id,
                 }
             }
             FlowPurpose::OAuth => {
                 let v: OAuthContinuation =
-                    serde_json::from_str(value).map_err(|_| ControlError::InvalidFlow)?;
+                    serde_json::from_str(value).map_err(|_| Error::invalid_flow())?;
                 Self::OAuth {
                     provider_id: v.provider_id,
                     request_id: v.request_id,
@@ -135,9 +131,9 @@ impl FlowContinuation {
         Ok(result)
     }
 }
-fn bounded_text(value: &str, limit: usize) -> Result<(), ControlError> {
+fn bounded_text(value: &str, limit: usize) -> Result<(), Error> {
     if value.is_empty() || value.len() > limit || value.contains('\0') {
-        Err(ControlError::InvalidFlow)
+        Err(Error::invalid_flow())
     } else {
         Ok(())
     }
@@ -160,18 +156,17 @@ impl OidcFlow {
         continuation: FlowContinuation,
         expires_at: SystemTime,
         limits: FlowLimits,
-    ) -> Result<Self, ControlError> {
+    ) -> Result<Self, Error> {
         let value = Self {
             nonce: Zeroizing::new(nonce),
             pkce_verifier: Zeroizing::new(pkce_verifier),
             continuation,
-            expires_at: TimestampMicros::try_from(expires_at)
-                .map_err(|_| ControlError::InvalidFlow)?,
+            expires_at: TimestampMicros::try_from(expires_at).map_err(|_| Error::invalid_flow())?,
         };
         value.validate(limits)?;
         Ok(value)
     }
-    pub(crate) fn validate(&self, limits: FlowLimits) -> Result<String, ControlError> {
+    pub(crate) fn validate(&self, limits: FlowLimits) -> Result<String, Error> {
         bounded_text(&self.nonce, 128)?;
         if !(43..=128).contains(&self.pkce_verifier.len())
             || !self
@@ -179,7 +174,7 @@ impl OidcFlow {
                 .bytes()
                 .all(|v| v.is_ascii_alphanumeric() || b"-._~".contains(&v))
         {
-            return Err(ControlError::InvalidFlow);
+            return Err(Error::invalid_flow());
         }
         self.continuation.to_json(limits)
     }
@@ -206,32 +201,41 @@ impl OidcFlow {
         expires_at: i64,
         created_at: i64,
         limits: FlowLimits,
-    ) -> Result<Self, ControlError> {
+    ) -> Result<Self, Error> {
         let purpose = match purpose {
             "admin" => FlowPurpose::Admin,
             "oauth" => FlowPurpose::OAuth,
-            _ => return Err(ControlError::CorruptFlow),
+            _ => {
+                return Err(Error::internal(
+                    "corrupt_flow",
+                    "stored sign-in flow is invalid",
+                ));
+            }
         };
         if created_at < 0 || expires_at <= created_at || expires_at - created_at > FLOW_TTL_MICROS {
-            return Err(ControlError::CorruptFlow);
+            return Err(Error::internal(
+                "corrupt_flow",
+                "stored sign-in flow is invalid",
+            ));
         }
         let result = Self {
             nonce: Zeroizing::new(nonce),
             pkce_verifier: Zeroizing::new(pkce_verifier),
             continuation: FlowContinuation::from_json(purpose, continuation, limits)
-                .map_err(|_| ControlError::CorruptFlow)?,
-            expires_at: TimestampMicros::new(expires_at).map_err(|_| ControlError::CorruptFlow)?,
+                .map_err(|_| Error::internal("corrupt_flow", "stored sign-in flow is invalid"))?,
+            expires_at: TimestampMicros::new(expires_at)
+                .map_err(|_| Error::internal("corrupt_flow", "stored sign-in flow is invalid"))?,
         };
         result
             .validate(limits)
-            .map_err(|_| ControlError::CorruptFlow)?;
+            .map_err(|_| Error::internal("corrupt_flow", "stored sign-in flow is invalid"))?;
         Ok(result)
     }
 }
-pub(crate) fn now_micros() -> Result<i64, ControlError> {
+pub(crate) fn now_micros() -> Result<i64, Error> {
     TimestampMicros::try_from(SystemTime::now())
         .map(|v| v.as_i64())
-        .map_err(|_| ControlError::Clock)
+        .map_err(|_| Error::clock())
 }
 
 /// The wall clock in microseconds since the Unix epoch.

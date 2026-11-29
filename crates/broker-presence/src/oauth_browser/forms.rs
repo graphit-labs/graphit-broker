@@ -103,7 +103,7 @@ pub(super) async fn read(
     fields.append(query.as_bytes(), known, query_allowed, authorize)?;
     let bytes = tokio::time::timeout_at(original.into(), to_bytes(body, cap - query.len()))
         .await
-        .map_err(|_| broker_control::ControlError::Deadline)?
+        .map_err(|_| broker_control::Error::deadline())?
         .map_err(|_| Error::Input(StatusCode::BAD_REQUEST))?;
     let bytes = Zeroizing::new(bytes.to_vec());
     if post && !bytes.is_empty() {

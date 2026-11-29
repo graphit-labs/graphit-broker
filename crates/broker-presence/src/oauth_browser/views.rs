@@ -5,8 +5,8 @@ use axum::{
     response::Response,
 };
 use broker_control::{
-    ControlError, LocalAuthStage, LocalCaptchaChallenge, LocalCaptchaProvider, LoginError,
-    PendingLocalAuth, UpstreamBrowserOption, UpstreamLoginFailure,
+    LocalAuthStage, LocalCaptchaChallenge, LocalCaptchaProvider, LoginError, PendingLocalAuth,
+    UpstreamBrowserOption,
 };
 use minijinja::{AutoEscape, Environment, context};
 use std::time::{Duration, Instant};
@@ -29,12 +29,12 @@ pub(super) struct Views {
     environment: Environment<'static>,
 }
 impl Views {
-    pub fn new() -> Result<Self, ControlError> {
+    pub fn new() -> Result<Self, broker_control::Error> {
         let mut environment = Environment::new();
         environment.set_auto_escape_callback(|_| AutoEscape::Html);
         environment
             .add_template("browser.html", BROWSER)
-            .map_err(|_| ControlError::Configuration)?;
+            .map_err(|_| broker_control::Error::configuration())?;
         Ok(Self { environment })
     }
     fn render(
@@ -50,7 +50,7 @@ impl Views {
             .environment
             .get_template("browser.html")
             .and_then(|t| t.render(values))
-            .map_err(|_| ControlError::Configuration)?;
+            .map_err(|_| broker_control::Error::configuration())?;
         let mut response = html_response(html, &format!("'self' {origin}"), provider)?;
         if let Some(error) = error {
             apply_error(&mut response, error);
@@ -73,7 +73,7 @@ impl Views {
             |(_, username)| if username.len() <= 128 { username } else { "" },
         );
         if local.is_none() && options.is_empty() {
-            return Err(ControlError::Unavailable.into());
+            return Err(broker_control::Error::temporarily_unavailable().into());
         }
         let local_available = local.is_some();
         let challenge = local.and_then(|p| p.challenge);
@@ -154,7 +154,7 @@ pub(crate) fn html_response(
     html: String,
     form_origin: &str,
     provider: Option<LocalCaptchaProvider>,
-) -> Result<Response, ControlError> {
+) -> Result<Response, broker_control::Error> {
     let (scripts, frames, connect) = match provider {
         None => ("'none'", "'none'", "'none'"),
         Some(LocalCaptchaProvider::Turnstile) => (
@@ -178,19 +178,19 @@ pub(crate) fn html_response(
     );
     response.headers_mut().insert(
         "content-security-policy",
-        HeaderValue::from_str(&csp).map_err(|_| ControlError::Configuration)?,
+        HeaderValue::from_str(&csp).map_err(|_| broker_control::Error::configuration())?,
     );
     super::super::oauth_response::privacy_headers(&mut response);
     Ok(response)
 }
-fn control(error: ControlError) -> (StatusCode, &'static str, Option<Duration>) {
-    match error {
-        ControlError::Deadline => (
+fn control(error: &broker_control::Error) -> (StatusCode, &'static str, Option<Duration>) {
+    match error.code {
+        "deadline" => (
             StatusCode::GATEWAY_TIMEOUT,
             "Sign-in took too long. Restart sign-in from your application.",
             None,
         ),
-        ControlError::OutcomeUncertain => (
+        "outcome_uncertain" => (
             StatusCode::SERVICE_UNAVAILABLE,
             "The sign-in result could not be confirmed. Restart sign-in from your application.",
             None,
@@ -210,14 +210,12 @@ fn failed(error: &broker_control::Error) -> (StatusCode, &'static str, Option<Du
             "This sign-in request is invalid or expired. Restart sign-in from your application.",
             None,
         ),
-        "deadline" => control(ControlError::Deadline),
-        "outcome_uncertain" => control(ControlError::OutcomeUncertain),
-        _ => control(ControlError::Unavailable),
+        _ => control(error),
     }
 }
 fn auth(error: &LoginError) -> (StatusCode, &'static str, Option<Duration>) {
     match error {
-        LoginError::Failed(e) => control(ControlError::from(e.clone())),
+        LoginError::Failed(e) => control(e),
         LoginError::Denied => (
             StatusCode::UNAUTHORIZED,
             "The credentials or sign-in challenge are invalid. Try again or restart sign-in.",
@@ -250,27 +248,9 @@ fn detail(error: &Error) -> (StatusCode, &'static str, Option<Duration>) {
             "The sign-in form is invalid. Check the fields or restart sign-in from your application.",
             None,
         ),
-        Error::Control(e)
-        | Error::Authorization(broker_control::OidcAuthorizationError::Control(e)) => control(*e),
         Error::Failed(e) => failed(e),
         Error::Login(e) => auth(e),
-        Error::Authorization(
-            broker_control::OidcAuthorizationError::InvalidRequest
-            | broker_control::OidcAuthorizationError::InvalidClient
-            | broker_control::OidcAuthorizationError::InvalidRedirect
-            | broker_control::OidcAuthorizationError::InvalidScope
-            | broker_control::OidcAuthorizationError::InvalidTarget
-            | broker_control::OidcAuthorizationError::LoginRequired,
-        ) => (
-            StatusCode::BAD_REQUEST,
-            "This sign-in request is invalid or expired. Restart sign-in from your application.",
-            None,
-        ),
-        Error::Upstream(e) => match e.failure() {
-            UpstreamLoginFailure::Control(c) => control(c),
-            _ => control(ControlError::Unavailable),
-        },
-        _ => control(ControlError::Unavailable),
+        Error::Upstream(e) => control(e.error()),
     }
 }
 fn message(error: &Error) -> &'static str {

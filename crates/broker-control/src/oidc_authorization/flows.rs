@@ -1,8 +1,8 @@
 //! Pending authorization requests and their codes, stored in `oidc_auth_requests`.
 use super::{
-    BrowserOidcAuthorization, ClientData, OidcAuthorizationCode, OidcAuthorizationError,
-    OidcAuthorizationInput, OidcAuthorizationRejectionCode, OidcAuthorizationRequestInfo,
-    PendingFields, PendingOidcAuthorization, RejectedOidcAuthorization, completion::CodeGrant,
+    BrowserOidcAuthorization, ClientData, OidcAuthorizationCode, OidcAuthorizationInput,
+    OidcAuthorizationRejectionCode, OidcAuthorizationRequestInfo, PendingFields,
+    PendingOidcAuthorization, RejectedOidcAuthorization, completion::CodeGrant, invalid_login,
     parse_pending,
 };
 use crate::{
@@ -35,34 +35,6 @@ static AUTHORIZE: Sql = Sql::new(
     "UPDATE oidc_auth_requests SET identity_subject=$1,request_json=$2,code_hash=$3 \
      WHERE request_hash=$4 AND identity_subject='' AND code_hash IS NULL AND expires_at>$5",
 );
-
-impl From<OidcAuthorizationError> for Error {
-    fn from(error: OidcAuthorizationError) -> Self {
-        use OidcAuthorizationError as E;
-        match error {
-            E::InvalidRequest => oauth("invalid_request"),
-            E::InvalidClient => oauth("invalid_client"),
-            E::InvalidScope => oauth("invalid_scope"),
-            E::InvalidTarget => oauth("invalid_target"),
-            E::LoginRequired => Error::invalid("login_required", "the user must sign in"),
-            E::InvalidRedirect => Error::invalid("invalid_redirect", "invalid redirect URI"),
-            E::InvalidLogin => {
-                Error::invalid("invalid_login", "the sign-in does not match this request")
-            }
-            E::MalformedStored => malformed(),
-            E::ReadLimitExceeded => crate::oidc::too_large(),
-            E::Credential => crate::oidc::credential(),
-            E::Random => crate::oidc::random(),
-            E::InvalidConfiguration | E::InvalidLimits => {
-                Error::internal("configuration", "invalid OIDC authorization settings")
-            }
-            E::Control(error) => error.into(),
-        }
-    }
-}
-fn invalid_login() -> Error {
-    OidcAuthorizationError::InvalidLogin.into()
-}
 
 /// One `oidc_auth_requests` row.
 #[derive(PartialEq, Eq)]

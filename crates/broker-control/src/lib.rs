@@ -54,9 +54,8 @@ pub use jsonwebtoken::Algorithm as UpstreamSignatureAlgorithm;
 pub use upstream_oidc::{
     IssuedUpstreamAuthorization, SessionProfile, UpstreamAccessPolicy, UpstreamBearerVerifier,
     UpstreamBrowserClaimsSource, UpstreamBrowserClient, UpstreamBrowserOption,
-    UpstreamClaimPredicate, UpstreamClaimSelectors, UpstreamError, UpstreamLogin,
-    UpstreamLoginCallback, UpstreamLoginError, UpstreamLoginFailure, UpstreamProviderConfig,
-    UpstreamReadLimits,
+    UpstreamClaimPredicate, UpstreamClaimSelectors, UpstreamLogin, UpstreamLoginCallback,
+    UpstreamLoginError, UpstreamProviderConfig, UpstreamReadLimits,
 };
 mod login_flow;
 pub use login_flow::{UPSTREAM_LOGIN_STATE_BYTES, upstream_login_purpose_hint};
@@ -82,7 +81,7 @@ mod resource_policy;
 mod storage_admission;
 mod storage_policy;
 pub use config::{ConnectionLimits, Credentials, DbConfig, Endpoint, PoolConfig};
-pub use error::{ControlError, Error, ErrorKind};
+pub use error::{Error, ErrorKind};
 pub use flow::{FlowContinuation, FlowLimits, FlowPurpose, OidcFlow};
 pub use hub_access::HubAccess;
 pub use identity::{LocalIdentityKind, SystemAction, SystemPermission};
@@ -139,16 +138,15 @@ pub use local_password_admission::{LocalPasswordAdmission, LocalPasswordAdmissio
 
 mod oidc_registration;
 pub use oidc_registration::{
-    OIDC_REGISTRATION_BODY_BYTES, OidcRegistrationError, RegisteredOidcClient,
+    OIDC_REGISTRATION_BODY_BYTES, RegisteredOidcClient, invalid_client_metadata,
 };
 
 mod oidc_authorization;
 pub use oidc_authorization::{
     BrowserOidcAuthorization, OidcAuthorizationCode, OidcAuthorizationConfiguration,
-    OidcAuthorizationError, OidcAuthorizationInput, OidcAuthorizationLimits,
-    OidcAuthorizationPolicy, OidcAuthorizationRejectionCode, OidcAuthorizationRequestInfo,
-    OidcAuthorizationResponseMode, OidcAuthorizationResponseTarget, PendingOidcAuthorization,
-    RejectedOidcAuthorization,
+    OidcAuthorizationInput, OidcAuthorizationLimits, OidcAuthorizationPolicy,
+    OidcAuthorizationRejectionCode, OidcAuthorizationRequestInfo, OidcAuthorizationResponseMode,
+    OidcAuthorizationResponseTarget, PendingOidcAuthorization, RejectedOidcAuthorization,
 };
 
 mod now_channel;

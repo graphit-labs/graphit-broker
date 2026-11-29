@@ -4,9 +4,8 @@ use axum::{
     response::Response,
 };
 use broker_control::{
-    ControlError, OidcAuthorizationCode, OidcAuthorizationError as Error,
-    OidcAuthorizationResponseMode as Mode, OidcAuthorizationResponseTarget,
-    RejectedOidcAuthorization,
+    Error, OidcAuthorizationCode, OidcAuthorizationResponseMode as Mode,
+    OidcAuthorizationResponseTarget, RejectedOidcAuthorization,
 };
 use broker_security::LocalRecoveryCodes;
 use minijinja::{AutoEscape, Environment, context};
@@ -24,10 +23,10 @@ impl OAuthResponseRenderer {
         environment.set_auto_escape_callback(|_| AutoEscape::Html);
         environment
             .add_template("form-post.html", FORM_POST)
-            .map_err(|_| Error::InvalidConfiguration)?;
+            .map_err(|_| Error::configuration())?;
         environment
             .add_template("recovery.html", super::oauth_browser::views::RECOVERY)
-            .map_err(|_| Error::InvalidConfiguration)?;
+            .map_err(|_| Error::configuration())?;
         Ok(Self { environment })
     }
     pub(crate) fn authorized(
@@ -59,7 +58,7 @@ impl OAuthResponseRenderer {
     ) -> Result<Response, Error> {
         let target = authorized.info().response_target(original)?;
         if target.response_mode() == Mode::FormPost && target.state().contains(['\0', '\r', '\n']) {
-            return Err(Error::InvalidRequest);
+            return Err(broker_control::oauth_error("invalid_request"));
         }
         let fields = [("code", authorized.code()), ("state", target.state())];
         target.check()?;
@@ -75,7 +74,7 @@ impl OAuthResponseRenderer {
         let values: Vec<_> = codes.iter().collect();
         let html = self.environment.get_template("recovery.html")
             .and_then(|t| t.render(context! {title => "Save your recovery codes", origin => target.origin(), codes => values, location => location, redirect => target.redirect_uri(), fields => fields}))
-            .map_err(|_| ControlError::Configuration)?;
+            .map_err(|_| Error::configuration())?;
         let response = super::oauth_browser::views::html_response(html, target.origin(), None)?;
         target.check()?;
         Ok(response)
@@ -95,8 +94,8 @@ impl OAuthResponseRenderer {
             Mode::Query | Mode::Fragment => {
                 let location =
                     response_location(target.redirect_uri(), target.response_mode(), &fields);
-                let location =
-                    HeaderValue::from_str(&location).map_err(|_| Error::InvalidRedirect)?;
+                let location = HeaderValue::from_str(&location)
+                    .map_err(|_| Error::invalid("invalid_redirect", "invalid redirect URI"))?;
                 let mut response = Response::new(Body::empty());
                 *response.status_mut() = StatusCode::SEE_OTHER;
                 response.headers_mut().insert(header::LOCATION, location);
@@ -104,7 +103,7 @@ impl OAuthResponseRenderer {
             }
             Mode::FormPost => {
                 if target.state().contains(['\0', '\r', '\n']) {
-                    return Err(Error::InvalidRequest);
+                    return Err(broker_control::oauth_error("invalid_request"));
                 }
                 let html = self.render_form(target.redirect_uri(), target.origin(), &fields)?;
                 let mut response = Response::new(Body::from(html));
@@ -118,7 +117,8 @@ impl OAuthResponseRenderer {
                 );
                 response.headers_mut().insert(
                     "content-security-policy",
-                    HeaderValue::from_str(&policy).map_err(|_| Error::InvalidRedirect)?,
+                    HeaderValue::from_str(&policy)
+                        .map_err(|_| Error::invalid("invalid_redirect", "invalid redirect URI"))?,
                 );
                 response
             }
@@ -138,7 +138,7 @@ impl OAuthResponseRenderer {
             .and_then(|template| {
                 template.render(context! {redirect => redirect, origin => origin, fields => fields})
             })
-            .map_err(|_| ControlError::Configuration.into())
+            .map_err(|_| Error::configuration())
     }
 }
 fn response_location(redirect: &str, mode: Mode, fields: &[(&str, &str)]) -> String {

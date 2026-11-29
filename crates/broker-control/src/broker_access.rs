@@ -27,6 +27,21 @@ pub enum BrokerAccessError {
     InsufficientScope,
     Deadline,
 }
+impl From<BrokerAccessError> for crate::Error {
+    fn from(error: BrokerAccessError) -> Self {
+        match error {
+            BrokerAccessError::InvalidToken | BrokerAccessError::Expired => Self::unauthorized(),
+            BrokerAccessError::InsufficientScope => {
+                Self::forbidden("insufficient_scope", "the token lacks a required scope")
+            }
+            BrokerAccessError::Deadline => Self::deadline(),
+            BrokerAccessError::InvalidConfiguration => Self::unavailable(
+                "authentication_unavailable",
+                "authentication is not available",
+            ),
+        }
+    }
+}
 impl fmt::Display for BrokerAccessError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

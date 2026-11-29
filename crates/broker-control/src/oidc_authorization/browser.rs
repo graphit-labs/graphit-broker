@@ -1,7 +1,7 @@
 //! Initial browser admission; no identity or grant authority.
 use super::{
     ClientData, Error, OidcAuthorizationInput, OidcAuthorizationResponseMode,
-    OidcAuthorizationResponseTarget, PendingOidcAuthorization, guard_original,
+    OidcAuthorizationResponseTarget, PendingOidcAuthorization, guard_original, invalid_client,
 };
 use std::{fmt, time::Instant};
 
@@ -23,12 +23,12 @@ impl OidcAuthorizationRejectionCode {
         }
     }
     pub(crate) fn from_error(error: Error) -> Result<Self, Error> {
-        match error {
-            Error::InvalidRequest => Ok(Self::InvalidRequest),
-            Error::InvalidScope => Ok(Self::InvalidScope),
-            Error::LoginRequired => Ok(Self::LoginRequired),
-            Error::InvalidTarget => Ok(Self::InvalidTarget),
-            other => Err(other),
+        match error.code {
+            "invalid_request" => Ok(Self::InvalidRequest),
+            "invalid_scope" => Ok(Self::InvalidScope),
+            "login_required" => Ok(Self::LoginRequired),
+            "invalid_target" => Ok(Self::InvalidTarget),
+            _ => Err(error),
         }
     }
 }
@@ -52,7 +52,7 @@ impl<'a> RejectedOidcAuthorization<'a> {
     ) -> Result<Self, Error> {
         guard_original(original)?;
         if input.client_id != client.id {
-            return Err(Error::InvalidClient);
+            return Err(invalid_client());
         }
         client.admit_redirect(input.redirect_uri)?;
         Ok(Self {

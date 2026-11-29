@@ -5,8 +5,8 @@ use axum::{
     response::Response,
 };
 use broker_control::{
-    ControlError, DeviceConsent, ErrorKind, LocalAuthStage, LocalCaptchaChallenge,
-    LocalCaptchaProvider, LoginError, PendingLocalAuth,
+    DeviceConsent, ErrorKind, LocalAuthStage, LocalCaptchaChallenge, LocalCaptchaProvider,
+    LoginError, PendingLocalAuth,
 };
 use minijinja::{AutoEscape, Environment, context};
 use std::time::{Duration, Instant};
@@ -24,11 +24,11 @@ pub(super) struct Views {
     env: Environment<'static>,
 }
 impl Views {
-    pub fn new() -> Result<Self, ControlError> {
+    pub fn new() -> Result<Self, broker_control::Error> {
         let mut env = Environment::new();
         env.set_auto_escape_callback(|_| AutoEscape::Html);
         env.add_template("device.html", DEVICE)
-            .map_err(|_| ControlError::Configuration)?;
+            .map_err(|_| broker_control::Error::configuration())?;
         Ok(Self { env })
     }
     fn render(
@@ -43,7 +43,7 @@ impl Views {
             .env
             .get_template("device.html")
             .and_then(|t| t.render(value))
-            .map_err(|_| ControlError::Configuration)?;
+            .map_err(|_| broker_control::Error::configuration())?;
         let mut response = crate::oauth_browser::views::html_response(html, "'self'", provider)?;
         if let Some(e) = error {
             apply_error(&mut response, e);

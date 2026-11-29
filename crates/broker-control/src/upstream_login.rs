@@ -61,10 +61,10 @@ impl fmt::Debug for UpstreamBrowserClient {
     }
 }
 impl UpstreamBrowserClient {
-    pub(super) fn validate(&self) -> Result<(), ControlError> {
+    pub(super) fn validate(&self) -> Result<(), Error> {
         let name = self.display_name.trim();
         let printable = regex::Regex::new(r"^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]+$")
-            .map_err(|_| ControlError::Configuration)?;
+            .map_err(|_| Error::configuration())?;
         if !(1..=80).contains(&name.chars().count())
             || !printable.is_match(name)
             || self.client_id.trim().is_empty()
@@ -79,7 +79,7 @@ impl UpstreamBrowserClient {
                 .iter()
                 .any(|a| a.trim().is_empty() || a.contains('\0'))
         {
-            return Err(ControlError::Configuration);
+            return Err(Error::configuration());
         }
         Ok(())
     }
@@ -98,44 +98,24 @@ pub struct UpstreamBrowserOption {
     pub name: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UpstreamLoginFailure {
-    InvalidProvider,
-    InvalidState,
-    InvalidIdentity,
-    ProviderError,
-    Control(ControlError),
-}
-impl From<ControlError> for UpstreamLoginFailure {
-    fn from(value: ControlError) -> Self {
-        Self::Control(value)
-    }
-}
-impl From<Error> for UpstreamLoginFailure {
-    fn from(value: Error) -> Self {
-        match value {
-            Error::Control(e) => Self::Control(e),
-            _ => Self::InvalidIdentity,
-        }
-    }
-}
-/// The continuation is available only after this producer consumed a matching SQL flow.
+/// A refused upstream login. The continuation is available only after this producer
+/// consumed a matching SQL flow.
 pub struct UpstreamLoginError {
-    failure: UpstreamLoginFailure,
+    error: Error,
     continuation: Option<FlowContinuation>,
 }
 impl UpstreamLoginError {
-    pub(crate) fn new(
-        failure: UpstreamLoginFailure,
-        continuation: Option<FlowContinuation>,
-    ) -> Self {
+    pub(crate) fn new(error: Error, continuation: Option<FlowContinuation>) -> Self {
         Self {
-            failure,
+            error,
             continuation,
         }
     }
-    pub fn failure(&self) -> UpstreamLoginFailure {
-        self.failure
+    pub fn error(&self) -> &Error {
+        &self.error
+    }
+    pub fn into_error(self) -> Error {
+        self.error
     }
     pub fn continuation(&self) -> Option<&FlowContinuation> {
         self.continuation.as_ref()
@@ -144,7 +124,7 @@ impl UpstreamLoginError {
 impl fmt::Debug for UpstreamLoginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("UpstreamLoginError")
-            .field(&self.failure)
+            .field(&self.error)
             .finish()
     }
 }
@@ -187,7 +167,7 @@ impl IssuedUpstreamAuthorization {
     pub fn expires_at(&self) -> SystemTime {
         self.expires_at
     }
-    pub fn check(&self) -> Result<(), ControlError> {
+    pub fn check(&self) -> Result<(), Error> {
         temporal_gate(self.original, self.expires_at, self.expires_mono)
     }
     pub(crate) fn committed(
@@ -197,7 +177,7 @@ impl IssuedUpstreamAuthorization {
         expires_at: SystemTime,
         expires_mono: Instant,
         original: Instant,
-    ) -> Result<Self, ControlError> {
+    ) -> Result<Self, Error> {
         let value = Self {
             location,
             state,
@@ -266,12 +246,12 @@ pub(crate) fn temporal_gate(
     original: Instant,
     wall: SystemTime,
     mono: Instant,
-) -> Result<(), ControlError> {
+) -> Result<(), Error> {
     if Instant::now() >= original {
-        return Err(ControlError::Deadline);
+        return Err(Error::deadline());
     }
     if Instant::now() >= mono || SystemTime::now() >= wall {
-        return Err(ControlError::Expired);
+        return Err(Error::expired());
     }
     Ok(())
 }
@@ -291,11 +271,8 @@ pub(crate) fn copy_continuation(c: &FlowContinuation) -> FlowContinuation {
 }
 
 impl UpstreamBearerVerifier {
-    pub fn browser_options(
-        &self,
-        original: Instant,
-    ) -> Result<Vec<UpstreamBrowserOption>, ControlError> {
-        deadline(original).map_err(|_| ControlError::Deadline)?;
+    pub fn browser_options(&self, original: Instant) -> Result<Vec<UpstreamBrowserOption>, Error> {
+        deadline(original).map_err(|_| Error::deadline())?;
         let result = self
             .browser_order
             .iter()
@@ -307,13 +284,10 @@ impl UpstreamBearerVerifier {
                 }
             })
             .collect();
-        deadline(original).map_err(|_| ControlError::Deadline)?;
+        deadline(original).map_err(|_| Error::deadline())?;
         Ok(result)
     }
-    fn browser_provider(
-        &self,
-        id: &str,
-    ) -> Result<(&Provider, &UpstreamBrowserClient), UpstreamLoginFailure> {
+    fn browser_provider(&self, id: &str) -> Result<(&Provider, &UpstreamBrowserClient), Error> {
         for (issuer, index) in &self.browser_order {
             let provider = &self.providers[issuer];
             let client = &provider.config.browser_clients[*index];
@@ -321,29 +295,32 @@ impl UpstreamBearerVerifier {
                 return Ok((provider, client));
             }
         }
-        Err(UpstreamLoginFailure::InvalidProvider)
+        Err(invalid_provider())
     }
     async fn browser_metadata(
         &self,
         p: &Provider,
         original: Instant,
-    ) -> Result<CoreProviderMetadata, UpstreamLoginFailure> {
+    ) -> Result<CoreProviderMetadata, Error> {
         deadline(original)?;
         let end = original.min(
             Instant::now()
                 .checked_add(p.config.request_timeout)
-                .ok_or(ControlError::Configuration)?,
+                .ok_or_else(Error::configuration)?,
         );
         let mut cache = tokio::time::timeout_at(end.into(), p.cache.lock())
             .await
-            .map_err(|_| ControlError::Deadline)?;
+            .map_err(|_| Error::deadline())?;
         let fresh = cache
             .updated
             .is_some_and(|at| Instant::now().duration_since(at) < p.config.cache_max_age);
         if !fresh || cache.metadata.is_none() {
             self.refresh(p, &mut cache, end, true).await?;
         }
-        let metadata = cache.metadata.clone().ok_or(ControlError::Unavailable)?;
+        let metadata = cache
+            .metadata
+            .clone()
+            .ok_or_else(Error::temporarily_unavailable)?;
         for endpoint in [
             Some(metadata.authorization_endpoint().as_str()),
             metadata.token_endpoint().map(|u| u.as_str()),
@@ -353,11 +330,11 @@ impl UpstreamBearerVerifier {
         .flatten()
         {
             if !trusted_url(endpoint, p.config.allow_loopback_http) {
-                return Err(ControlError::Unavailable.into());
+                return Err(Error::temporarily_unavailable());
             }
         }
         if metadata.token_endpoint().is_none() {
-            return Err(ControlError::Unavailable.into());
+            return Err(Error::temporarily_unavailable());
         }
         deadline(original)?;
         Ok(metadata)
@@ -367,20 +344,23 @@ impl UpstreamBearerVerifier {
         p: &Provider,
         kid: Option<&str>,
         original: Instant,
-    ) -> Result<CoreProviderMetadata, UpstreamLoginFailure> {
+    ) -> Result<CoreProviderMetadata, Error> {
         deadline(original)?;
         let end = original.min(
             Instant::now()
                 .checked_add(p.config.request_timeout)
-                .ok_or(ControlError::Configuration)?,
+                .ok_or_else(Error::configuration)?,
         );
         let mut cache = tokio::time::timeout_at(end.into(), p.cache.lock())
             .await
-            .map_err(|_| ControlError::Deadline)?;
+            .map_err(|_| Error::deadline())?;
         if kid.is_some_and(|kid| !cache.has(kid)) {
             self.refresh(p, &mut cache, end, false).await?;
         }
-        let metadata = cache.metadata.clone().ok_or(ControlError::Unavailable)?;
+        let metadata = cache
+            .metadata
+            .clone()
+            .ok_or_else(Error::temporarily_unavailable)?;
         deadline(original)?;
         Ok(metadata)
     }
@@ -391,17 +371,17 @@ impl UpstreamBearerVerifier {
         nonce: &str,
         verifier: &str,
         original: Instant,
-    ) -> Result<Url, UpstreamLoginFailure> {
+    ) -> Result<Url, Error> {
         let (p, browser) = self.browser_provider(continuation.provider_id())?;
         let metadata = self.browser_metadata(p, original).await?;
         let client = oauth2::basic::BasicClient::new(ClientId::new(browser.client_id.clone()))
             .set_auth_uri(
                 AuthUrl::new(metadata.authorization_endpoint().as_str().to_owned())
-                    .map_err(|_| ControlError::Unavailable)?,
+                    .map_err(|_| Error::temporarily_unavailable())?,
             )
             .set_redirect_uri(
                 RedirectUrl::new(browser.redirect_url.clone())
-                    .map_err(|_| ControlError::Configuration)?,
+                    .map_err(|_| Error::configuration())?,
             );
         let pkce = PkceCodeChallenge::from_code_verifier_sha256(&PkceCodeVerifier::new(
             verifier.to_owned(),
@@ -426,14 +406,14 @@ impl UpstreamBearerVerifier {
         &self,
         consumed: ConsumedUpstreamFlow,
         code: &str,
-    ) -> Result<UpstreamLogin, UpstreamLoginFailure> {
+    ) -> Result<UpstreamLogin, Error> {
         let original = consumed.original();
         consumed.check()?;
         let flow = consumed.flow();
         let (p, browser) = self.browser_provider(flow.continuation().provider_id())?;
         if code.is_empty() || code.len() > p.config.limits.token_bytes.get() || code.contains('\0')
         {
-            return Err(UpstreamLoginFailure::ProviderError);
+            return Err(provider_error());
         }
         let metadata = self.browser_metadata(p, original).await?;
         let methods = metadata.token_endpoint_auth_methods_supported();
@@ -445,11 +425,11 @@ impl UpstreamBearerVerifier {
         } else if methods.is_some_and(|m| m.contains(&CoreClientAuthMethod::ClientSecretPost)) {
             AuthType::RequestBody
         } else {
-            return Err(ControlError::Unavailable.into());
+            return Err(Error::temporarily_unavailable());
         };
         let endpoint = metadata
             .token_endpoint()
-            .ok_or(ControlError::Unavailable)?
+            .ok_or_else(Error::temporarily_unavailable)?
             .as_str()
             .to_owned();
         let client = CoreClient::from_provider_metadata(
@@ -458,8 +438,7 @@ impl UpstreamBearerVerifier {
             secret.map(|s| ClientSecret::new(s.clone())),
         )
         .set_redirect_uri(
-            RedirectUrl::new(browser.redirect_url.clone())
-                .map_err(|_| ControlError::Configuration)?,
+            RedirectUrl::new(browser.redirect_url.clone()).map_err(|_| Error::configuration())?,
         )
         .set_auth_type(auth);
         let adapter = SdkAdapter {
@@ -468,32 +447,28 @@ impl UpstreamBearerVerifier {
         };
         let request = client
             .exchange_code(AuthorizationCode::new(code.to_owned()))
-            .map_err(|_| ControlError::Unavailable)?
+            .map_err(|_| Error::temporarily_unavailable())?
             .set_pkce_verifier(PkceCodeVerifier::new(flow.pkce_verifier().to_owned()));
         let end = original.min(
             Instant::now()
                 .checked_add(p.config.request_timeout)
-                .ok_or(ControlError::Configuration)?,
+                .ok_or_else(Error::configuration)?,
         );
         let token = tokio::time::timeout_at(end.into(), request.request_async(&adapter))
             .await
-            .map_err(|_| ControlError::Deadline)?
+            .map_err(|_| Error::deadline())?
             .map_err(|error| match error {
-                openidconnect::RequestTokenError::ServerResponse(_) => {
-                    UpstreamLoginFailure::ProviderError
-                }
-                _ => ControlError::Unavailable.into(),
+                openidconnect::RequestTokenError::ServerResponse(_) => provider_error(),
+                _ => Error::temporarily_unavailable(),
             })?;
         consumed.check()?;
         if token.token_type() != &CoreTokenType::Bearer {
-            return Err(UpstreamLoginFailure::InvalidIdentity);
+            return Err(invalid_identity());
         }
-        let id = token
-            .id_token()
-            .ok_or(UpstreamLoginFailure::InvalidIdentity)?;
+        let id = token.id_token().ok_or_else(invalid_identity)?;
         let raw_id = Zeroizing::new(id.to_string());
         if raw_id.len() > p.config.limits.token_bytes.get() {
-            return Err(UpstreamLoginFailure::InvalidIdentity);
+            return Err(invalid_identity());
         }
         let (header, id_claims) = parts(&raw_id)?;
         valid_header(&header, p)?;
@@ -506,7 +481,7 @@ impl UpstreamBearerVerifier {
             .iter()
             .map(|a| {
                 serde_json::from_value::<CoreJwsSigningAlgorithm>(Value::String(format!("{a:?}")))
-                    .map_err(|_| ControlError::Configuration)
+                    .map_err(|_| Error::configuration())
             })
             .collect::<Result<Vec<_>, _>>()?;
         let algorithms = algorithms
@@ -535,31 +510,29 @@ impl UpstreamBearerVerifier {
         } else {
             id.claims(&verifier, |_nonce: Option<&Nonce>| Ok(()))
         }
-        .map_err(|_| UpstreamLoginFailure::InvalidIdentity)?;
+        .map_err(|_| invalid_identity())?;
         let raw_sub = verified.subject().as_str();
         if raw_sub.is_empty()
             || raw_sub.contains('\0')
             || raw_sub.len() > p.config.limits.claim_string_bytes.get()
         {
-            return Err(UpstreamLoginFailure::InvalidIdentity);
+            return Err(invalid_identity());
         }
         validate_azp(&id_claims, &browser.client_id)?;
         if let Some(expected) = verified.access_token_hash() {
             let actual = AccessTokenHash::from_token(
                 token.access_token(),
-                id.signing_alg()
-                    .map_err(|_| UpstreamLoginFailure::InvalidIdentity)?,
-                id.signing_key(&verifier)
-                    .map_err(|_| UpstreamLoginFailure::InvalidIdentity)?,
+                id.signing_alg().map_err(|_| invalid_identity())?,
+                id.signing_key(&verifier).map_err(|_| invalid_identity())?,
             )
-            .map_err(|_| UpstreamLoginFailure::InvalidIdentity)?;
+            .map_err(|_| invalid_identity())?;
             if !bool::from(
                 actual
                     .as_str()
                     .as_bytes()
                     .ct_eq(expected.as_str().as_bytes()),
             ) {
-                return Err(UpstreamLoginFailure::InvalidIdentity);
+                return Err(invalid_identity());
             }
         }
         // The issuer creates these JWTs during the exchange. Observe their temporal
@@ -573,7 +546,7 @@ impl UpstreamBearerVerifier {
             let raw = token.access_token().secret();
             access_claims = self.verify_browser_access(p, raw, original).await?;
             if access_claims.get("sub").and_then(Value::as_str) != Some(raw_sub) {
-                return Err(UpstreamLoginFailure::InvalidIdentity);
+                return Err(invalid_identity());
             }
             expiry = expiry.min(claim_expiry(&access_claims, anchor)?);
             &access_claims
@@ -585,7 +558,7 @@ impl UpstreamBearerVerifier {
         {
             let endpoint = client
                 .user_info_url()
-                .ok_or(ControlError::Unavailable)?
+                .ok_or_else(Error::temporarily_unavailable)?
                 .as_str()
                 .to_owned();
             let captured = StdMutex::new(None);
@@ -598,28 +571,26 @@ impl UpstreamBearerVerifier {
                     token.access_token().clone(),
                     Some(SubjectIdentifier::new(raw_sub.to_owned())),
                 )
-                .map_err(|_| ControlError::Unavailable)?;
+                .map_err(|_| Error::temporarily_unavailable())?;
             let end = original.min(
                 Instant::now()
                     .checked_add(p.config.request_timeout)
-                    .ok_or(ControlError::Configuration)?,
+                    .ok_or_else(Error::configuration)?,
             );
             let _: CoreUserInfoClaims =
                 tokio::time::timeout_at(end.into(), request.request_async(&adapter))
                     .await
-                    .map_err(|_| ControlError::Deadline)?
+                    .map_err(|_| Error::deadline())?
                     .map_err(|error| match error {
-                        openidconnect::UserInfoError::ClaimsVerification(_) => {
-                            UpstreamLoginFailure::InvalidIdentity
-                        }
-                        _ => ControlError::Unavailable.into(),
+                        openidconnect::UserInfoError::ClaimsVerification(_) => invalid_identity(),
+                        _ => Error::temporarily_unavailable(),
                     })?;
             let value = captured
                 .into_inner()
-                .map_err(|_| ControlError::Unavailable)?
-                .ok_or(ControlError::Unavailable)?;
+                .map_err(|_| Error::temporarily_unavailable())?
+                .ok_or_else(Error::temporarily_unavailable)?;
             if value.get("sub").and_then(Value::as_str) != Some(raw_sub) {
-                return Err(UpstreamLoginFailure::InvalidIdentity);
+                return Err(invalid_identity());
             }
             Some(value)
         } else {
@@ -629,9 +600,9 @@ impl UpstreamBearerVerifier {
             .mapped_profile(selected, supplementary.as_ref())
             .map_err(|error| {
                 if supplementary.is_some() {
-                    UpstreamLoginFailure::Control(ControlError::Unavailable)
+                    Error::temporarily_unavailable()
                 } else {
-                    error.into()
+                    error
                 }
             })?;
         let result = UpstreamLogin {
@@ -646,7 +617,7 @@ impl UpstreamBearerVerifier {
             expires_at: expiry,
         };
         if result.expired() {
-            return Err(ControlError::Expired.into());
+            return Err(Error::expired());
         }
         Ok(result)
     }
@@ -655,25 +626,25 @@ impl UpstreamBearerVerifier {
         p: &Provider,
         raw: &str,
         original: Instant,
-    ) -> Result<Value, UpstreamLoginFailure> {
+    ) -> Result<Value, Error> {
         if raw.is_empty() || raw.len() > p.config.limits.token_bytes.get() {
-            return Err(UpstreamLoginFailure::InvalidIdentity);
+            return Err(invalid_identity());
         }
         let (header, _) = parts(raw)?;
         let algorithm = valid_header(&header, p)?;
         let kid = match header.get("kid") {
             None => None,
             Some(Value::String(kid)) if !kid.is_empty() => Some(kid.as_str()),
-            _ => return Err(UpstreamLoginFailure::InvalidIdentity),
+            _ => return Err(invalid_identity()),
         };
         let end = original.min(
             Instant::now()
                 .checked_add(p.config.request_timeout)
-                .ok_or(ControlError::Configuration)?,
+                .ok_or_else(Error::configuration)?,
         );
         let mut cache = tokio::time::timeout_at(end.into(), p.cache.lock())
             .await
-            .map_err(|_| ControlError::Deadline)?;
+            .map_err(|_| Error::deadline())?;
         if kid.is_some_and(|kid| !cache.has(kid)) {
             self.refresh(p, &mut cache, end, false).await?;
         }
@@ -683,7 +654,7 @@ impl UpstreamBearerVerifier {
         let validation = p
             .login_validation
             .get(&algorithm)
-            .ok_or(UpstreamLoginFailure::InvalidIdentity)?;
+            .ok_or_else(invalid_identity)?;
         // A missing kid does not discard a valid signature: try the bounded, filtered
         // configured key set. This is private to the genuine code-exchange producer.
         let value = keys
@@ -694,39 +665,35 @@ impl UpstreamBearerVerifier {
                     .ok()
                     .map(|token| token.claims.0)
             })
-            .ok_or(UpstreamLoginFailure::InvalidIdentity)?;
+            .ok_or_else(invalid_identity)?;
         deadline(original)?;
         Ok(value)
     }
 }
 
-fn valid_header(header: &Value, p: &Provider) -> Result<Algorithm, UpstreamLoginFailure> {
+fn valid_header(header: &Value, p: &Provider) -> Result<Algorithm, Error> {
     if ["crit", "b64", "jku", "x5u", "jwk", "x5c"]
         .iter()
         .any(|k| header.get(*k).is_some())
     {
-        return Err(UpstreamLoginFailure::InvalidIdentity);
+        return Err(invalid_identity());
     }
-    let algorithm: Algorithm = serde_json::from_value(
-        header
-            .get("alg")
-            .cloned()
-            .ok_or(UpstreamLoginFailure::InvalidIdentity)?,
-    )
-    .map_err(|_| UpstreamLoginFailure::InvalidIdentity)?;
+    let algorithm: Algorithm =
+        serde_json::from_value(header.get("alg").cloned().ok_or_else(invalid_identity)?)
+            .map_err(|_| invalid_identity())?;
     if !p.config.allowed_algorithms.contains(&algorithm) {
-        return Err(UpstreamLoginFailure::InvalidIdentity);
+        return Err(invalid_identity());
     }
     Ok(algorithm)
 }
-fn validate_azp(claims: &Value, client: &str) -> Result<(), UpstreamLoginFailure> {
+fn validate_azp(claims: &Value, client: &str) -> Result<(), Error> {
     let audience = match claims.get("aud") {
         Some(Value::String(s)) => vec![s.as_str()],
         Some(Value::Array(a)) if !a.is_empty() => a
             .iter()
-            .map(|v| v.as_str().ok_or(UpstreamLoginFailure::InvalidIdentity))
+            .map(|v| v.as_str().ok_or_else(invalid_identity))
             .collect::<Result<_, _>>()?,
-        _ => return Err(UpstreamLoginFailure::InvalidIdentity),
+        _ => return Err(invalid_identity()),
     };
     if !audience.contains(&client)
         || claims
@@ -734,38 +701,33 @@ fn validate_azp(claims: &Value, client: &str) -> Result<(), UpstreamLoginFailure
             .is_some_and(|a| a.as_str() != Some(client))
         || (audience.len() > 1 && claims.get("azp").and_then(Value::as_str) != Some(client))
     {
-        return Err(UpstreamLoginFailure::InvalidIdentity);
+        return Err(invalid_identity());
     }
     Ok(())
 }
-fn claim_expiry(
-    claims: &Value,
-    anchor: (SystemTime, Instant),
-) -> Result<SystemTime, UpstreamLoginFailure> {
+fn claim_expiry(claims: &Value, anchor: (SystemTime, Instant)) -> Result<SystemTime, Error> {
     let exp = claims
         .get("exp")
         .and_then(Value::as_u64)
-        .ok_or(UpstreamLoginFailure::InvalidIdentity)?;
+        .ok_or_else(invalid_identity)?;
     let now = anchor
         .0
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| ControlError::Clock)?
+        .map_err(|_| Error::clock())?
         .as_secs();
     for key in ["iat", "nbf"] {
         if let Some(value) = claims.get(key) {
-            let n = value
-                .as_u64()
-                .ok_or(UpstreamLoginFailure::InvalidIdentity)?;
+            let n = value.as_u64().ok_or_else(invalid_identity)?;
             if n > now || (key == "iat" && n >= exp) {
-                return Err(UpstreamLoginFailure::InvalidIdentity);
+                return Err(invalid_identity());
             }
         }
     }
     let expiry = UNIX_EPOCH
         .checked_add(Duration::from_secs(exp))
-        .ok_or(UpstreamLoginFailure::InvalidIdentity)?;
+        .ok_or_else(invalid_identity)?;
     if expiry <= anchor.0 {
-        return Err(ControlError::Expired.into());
+        return Err(Error::expired());
     }
     Ok(expiry)
 }
@@ -778,7 +740,7 @@ pub(super) struct MappedProfile {
     pub(super) roles: Option<Vec<String>>,
 }
 impl Provider {
-    fn needs_userinfo(&self, base: &Value) -> Result<bool, UpstreamLoginFailure> {
+    fn needs_userinfo(&self, base: &Value) -> Result<bool, Error> {
         // Validate every present selected value before treating absent profile data as supplementary.
         let c = &self.claims;
         let cap = self.config.limits.claim_string_bytes.get();
@@ -804,7 +766,7 @@ impl Provider {
         if let Some(selector) = &c.roles {
             let roles = selector.multi(base, 128, self.config.limits.token_bytes.get())?;
             if roles.iter().any(|role| !safe_identity_segment(role, 128)) {
-                return Err(UpstreamLoginFailure::InvalidIdentity);
+                return Err(invalid_identity());
             }
         }
         Ok(missing)

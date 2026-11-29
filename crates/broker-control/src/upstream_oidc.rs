@@ -2,14 +2,12 @@
 #[path = "upstream_login.rs"]
 pub(crate) mod browser;
 use crate::{
-    BrokerAccessError, ControlError, broker_access::UniqueRoot, identity::safe_identity_segment,
+    BrokerAccessError, Error, ErrorKind, broker_access::UniqueRoot, identity::safe_identity_segment,
 };
-use UpstreamError as Error;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use browser::{
     IssuedUpstreamAuthorization, UpstreamBrowserClaimsSource, UpstreamBrowserClient,
     UpstreamBrowserOption, UpstreamLogin, UpstreamLoginCallback, UpstreamLoginError,
-    UpstreamLoginFailure,
 };
 use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, decode,
@@ -91,15 +89,15 @@ struct Selector {
     path: Option<JsonPath>,
 }
 impl Selector {
-    fn new(key: String, cap: usize) -> Result<Self, ControlError> {
+    fn new(key: String, cap: usize) -> Result<Self, Error> {
         if key.is_empty() || key.len() > cap {
-            return Err(ControlError::Configuration);
+            return Err(Error::configuration());
         }
         let path = key
             .starts_with('$')
             .then(|| JsonPath::parse(&key))
             .transpose()
-            .map_err(|_| ControlError::Configuration)?;
+            .map_err(|_| Error::configuration())?;
         Ok(Self { key, path })
     }
     fn select<'a>(&self, claims: &'a Value) -> Vec<&'a Value> {
@@ -237,43 +235,37 @@ pub struct SessionProfile {
 }
 broker_security::redacted!(SessionProfile);
 
-/// Why an upstream token or browser login was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UpstreamError {
-    Authentication(BrokerAccessError),
-    Control(ControlError),
+/// The provider identity or its claims are not accepted.
+pub(crate) fn invalid_identity() -> Error {
+    Error::unauthenticated("invalid_identity", "the provider identity is not accepted")
 }
-impl From<ControlError> for UpstreamError {
-    fn from(value: ControlError) -> Self {
-        Self::Control(value)
+/// During a browser login a refused provider token means the identity is not accepted.
+pub(crate) fn login_failure(error: Error) -> Error {
+    if error.code == "unauthenticated" {
+        invalid_identity()
+    } else {
+        error
     }
 }
-impl From<BrokerAccessError> for UpstreamError {
-    fn from(value: BrokerAccessError) -> Self {
-        Self::Authentication(value)
-    }
+pub(crate) fn invalid_provider() -> Error {
+    Error::invalid("invalid_provider", "unknown sign-in provider")
 }
-impl fmt::Display for UpstreamError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Authentication(error) => error.fmt(f),
-            Self::Control(error) => error.fmt(f),
-        }
-    }
+pub(crate) fn invalid_state() -> Error {
+    Error::unauthenticated("invalid_state", "invalid browser login state")
 }
-impl std::error::Error for UpstreamError {}
-impl UpstreamError {
-    pub(crate) fn into_error(self) -> crate::Error {
-        match self {
-            Self::Authentication(BrokerAccessError::Deadline)
-            | Self::Control(ControlError::Deadline) => crate::Error::deadline(),
-            Self::Authentication(_) => crate::Error::unauthorized(),
-            Self::Control(ControlError::OutcomeUncertain) => crate::Error::outcome_uncertain(),
-            Self::Control(_) => crate::Error::unavailable(
-                "authentication_unavailable",
-                "authentication is not available",
-            ),
-        }
+/// The provider answered the sign-in with an error.
+pub(crate) fn provider_error() -> Error {
+    Error::unauthenticated("provider_error", "the provider refused the sign-in")
+}
+/// An upstream bearer that fails as a credential is unauthenticated; a deadline or an unknown
+/// commit keeps its code; anything else means authentication is unavailable.
+pub(crate) fn bearer_failure(error: Error) -> Error {
+    match (error.kind, error.code) {
+        (ErrorKind::Unauthenticated, _) | (_, "deadline" | "outcome_uncertain") => error,
+        _ => Error::unavailable(
+            "authentication_unavailable",
+            "authentication is not available",
+        ),
     }
 }
 
@@ -340,7 +332,7 @@ impl UpstreamBearerVerifier {
         native_issuer: &str,
         native_token_bytes: NonZeroUsize,
         configs: Vec<UpstreamProviderConfig>,
-    ) -> Result<Self, ControlError> {
+    ) -> Result<Self, Error> {
         let mut providers = BTreeMap::new();
         let mut ids = BTreeSet::new();
         let mut token_bytes = native_token_bytes.get();
@@ -365,7 +357,7 @@ impl UpstreamBearerVerifier {
                     .any(|s| s.is_empty() || s.bytes().any(|b| b <= b' ' || b >= 127))
                 || config.min_refresh_interval > config.cache_max_age
             {
-                return Err(ControlError::Configuration);
+                return Err(Error::configuration());
             }
             for cap in [
                 l.token_bytes,
@@ -379,8 +371,8 @@ impl UpstreamBearerVerifier {
                 cap.get()
                     .checked_add(1)
                     .and_then(|n| isize::try_from(n).ok())
-                    .ok_or(ControlError::Configuration)?;
-                i64::try_from(cap.get()).map_err(|_| ControlError::Configuration)?;
+                    .ok_or_else(Error::configuration)?;
+                i64::try_from(cap.get()).map_err(|_| Error::configuration())?;
             }
             for duration in [
                 config.request_timeout,
@@ -388,7 +380,7 @@ impl UpstreamBearerVerifier {
                 config.min_refresh_interval,
             ] {
                 if duration.is_zero() || Instant::now().checked_add(duration).is_none() {
-                    return Err(ControlError::Configuration);
+                    return Err(Error::configuration());
                 }
             }
             match &config.access_policy {
@@ -398,14 +390,14 @@ impl UpstreamBearerVerifier {
                             .iter()
                             .any(|id| config.audiences.contains(id))
                     {
-                        return Err(ControlError::Configuration);
+                        return Err(Error::configuration());
                     }
                 }
                 UpstreamAccessPolicy::SignedMarker { typ, claim } => {
                     if typ.is_none() && claim.is_none()
                         || typ.as_ref().is_some_and(|v| v.trim().is_empty())
                     {
-                        return Err(ControlError::Configuration);
+                        return Err(Error::configuration());
                     }
                 }
             }
@@ -421,9 +413,9 @@ impl UpstreamBearerVerifier {
                 roles: c.roles.clone().map(mk).transpose()?,
                 scope: mk(c.scope.clone())?,
             };
-            let predicate = |p: &UpstreamClaimPredicate| -> Result<_, ControlError> {
+            let predicate = |p: &UpstreamClaimPredicate| -> Result<_, Error> {
                 if p.value.is_empty() || p.value.len() > l.claim_string_bytes.get() {
-                    return Err(ControlError::Configuration);
+                    return Err(Error::configuration());
                 }
                 Ok((mk(p.selector.clone())?, p.value.clone()))
             };
@@ -443,22 +435,22 @@ impl UpstreamBearerVerifier {
             for (index, browser) in config.browser_clients.iter().enumerate() {
                 browser.validate()?;
                 if !browser_ids.insert(browser.id(&issuer)) {
-                    return Err(ControlError::Configuration);
+                    return Err(Error::configuration());
                 }
                 browser_order.push((issuer.clone(), index));
             }
             let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
             if let Some(pem) = &config.trusted_ca_pem {
                 let certificates = reqwest::Certificate::from_pem_bundle(pem)
-                    .map_err(|_| ControlError::Configuration)?;
+                    .map_err(|_| Error::configuration())?;
                 if certificates.is_empty() {
-                    return Err(ControlError::Configuration);
+                    return Err(Error::configuration());
                 }
                 for certificate in certificates {
                     client = client.add_root_certificate(certificate);
                 }
             }
-            let client = client.build().map_err(|_| ControlError::Configuration)?;
+            let client = client.build().map_err(|_| Error::configuration())?;
             let provider = Provider {
                 bearer_validation: validations(&config, false),
                 login_validation: validations(&config, true),
@@ -475,7 +467,7 @@ impl UpstreamBearerVerifier {
                 }),
             };
             if providers.insert(issuer, provider).is_some() {
-                return Err(ControlError::Configuration);
+                return Err(Error::configuration());
             }
         }
         Ok(Self {
@@ -538,13 +530,13 @@ impl UpstreamBearerVerifier {
         let end = original.min(
             Instant::now()
                 .checked_add(provider.config.request_timeout)
-                .ok_or(ControlError::Configuration)?,
+                .ok_or_else(Error::configuration)?,
         );
         let anchor_mono = Instant::now();
         let anchor = (SystemTime::now(), anchor_mono);
         let mut cache = tokio::time::timeout_at(end.into(), provider.cache.lock())
             .await
-            .map_err(|_| ControlError::Deadline)?;
+            .map_err(|_| Error::deadline())?;
         let fresh = cache
             .updated
             .is_some_and(|at| Instant::now().duration_since(at) < provider.config.cache_max_age);
@@ -567,7 +559,7 @@ impl UpstreamBearerVerifier {
         let claims = decode::<UniqueRoot<Value>>(raw, &key.key, validation)
             .map_err(|e| {
                 if matches!(e.kind(), jsonwebtoken::errors::ErrorKind::ExpiredSignature) {
-                    Error::Authentication(BrokerAccessError::Expired)
+                    Error::from(BrokerAccessError::Expired)
                 } else {
                     invalid()
                 }
@@ -591,7 +583,7 @@ impl UpstreamBearerVerifier {
             .is_some_and(|at| now.duration_since(at) < provider.config.min_refresh_interval)
         {
             return if required {
-                Err(ControlError::Unavailable.into())
+                Err(Error::temporarily_unavailable())
             } else {
                 Ok(())
             };
@@ -602,19 +594,19 @@ impl UpstreamBearerVerifier {
             provider,
             operation: SdkOperation::Metadata(&captured),
         };
-        let issuer = IssuerUrl::new(provider.config.issuer.clone())
-            .map_err(|_| ControlError::Configuration)?;
+        let issuer =
+            IssuerUrl::new(provider.config.issuer.clone()).map_err(|_| Error::configuration())?;
         let metadata = tokio::time::timeout_at(
             end.into(),
             CoreProviderMetadata::discover_async(issuer, &adapter),
         )
         .await
-        .map_err(|_| ControlError::Deadline)?
-        .map_err(|_| ControlError::Unavailable)?;
+        .map_err(|_| Error::deadline())?
+        .map_err(|_| Error::temporarily_unavailable())?;
         let jwks = captured
             .into_inner()
-            .map_err(|_| ControlError::Unavailable)?
-            .ok_or(ControlError::Unavailable)?;
+            .map_err(|_| Error::temporarily_unavailable())?
+            .ok_or_else(Error::temporarily_unavailable)?;
         let mut keys = JwkSet { keys: Vec::new() };
         let mut verify_keys = Vec::new();
         let mut identified = BTreeSet::new();
@@ -639,12 +631,13 @@ impl UpstreamBearerVerifier {
             ) {
                 continue;
             }
-            let decoding = DecodingKey::from_jwk(&key).map_err(|_| ControlError::Unavailable)?;
+            let decoding =
+                DecodingKey::from_jwk(&key).map_err(|_| Error::temporarily_unavailable())?;
             let kid = key.common.key_id.clone().filter(|s| !s.is_empty());
             if let Some(kid) = &kid
                 && !identified.insert(kid.clone())
             {
-                return Err(ControlError::Unavailable.into());
+                return Err(Error::temporarily_unavailable());
             }
             // A declared `alg` that is not a JWS algorithm can never verify a token.
             let algorithm = match &key.common.key_algorithm {
@@ -662,12 +655,12 @@ impl UpstreamBearerVerifier {
             keys.keys.push(key);
         }
         if keys.keys.is_empty() {
-            return Err(ControlError::Unavailable.into());
+            return Err(Error::temporarily_unavailable());
         }
         let sdk_keys = serde_json::from_value(
-            serde_json::to_value(&keys).map_err(|_| ControlError::Unavailable)?,
+            serde_json::to_value(&keys).map_err(|_| Error::temporarily_unavailable())?,
         )
-        .map_err(|_| ControlError::Unavailable)?;
+        .map_err(|_| Error::temporarily_unavailable())?;
         cache.keys = verify_keys.into();
         cache.metadata = Some(metadata.set_jwks(sdk_keys));
         cache.updated = Some(Instant::now());
@@ -704,7 +697,7 @@ fn invalid() -> Error {
 }
 fn deadline(end: Instant) -> Result<(), Error> {
     if Instant::now() >= end {
-        Err(ControlError::Deadline.into())
+        Err(Error::deadline())
     } else {
         Ok(())
     }

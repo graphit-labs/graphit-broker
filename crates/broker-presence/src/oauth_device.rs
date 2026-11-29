@@ -231,11 +231,6 @@ impl From<broker_control::Error> for Error {
         Self::Failed(e)
     }
 }
-impl From<broker_control::ControlError> for Error {
-    fn from(e: broker_control::ControlError) -> Self {
-        Self::Failed(e.into())
-    }
-}
 impl From<LoginError> for Error {
     fn from(e: LoginError) -> Self {
         Self::Login(e)

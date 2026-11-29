@@ -1,5 +1,5 @@
 //! Native pending authorization DATA; no resource-owner or token authority.
-use crate::{ControlError, identity::safe_identity_segment};
+use crate::{Error, identity::safe_identity_segment};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use iri_string::types::IriAbsoluteStr;
 use oxide_auth::{
@@ -25,38 +25,30 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OidcAuthorizationError {
-    InvalidConfiguration,
-    InvalidLimits,
-    InvalidRequest,
-    InvalidClient,
-    InvalidRedirect,
-    InvalidScope,
-    LoginRequired,
-    InvalidTarget,
-    InvalidLogin,
-    MalformedStored,
-    ReadLimitExceeded,
-    Credential,
-    Random,
-    Control(ControlError),
+fn invalid_request() -> Error {
+    crate::oidc::oauth("invalid_request")
 }
-impl fmt::Display for OidcAuthorizationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Control(e) => e.fmt(f),
-            _ => write!(f, "OIDC authorization {self:?}"),
-        }
-    }
+fn invalid_client() -> Error {
+    crate::oidc::oauth("invalid_client")
 }
-impl std::error::Error for OidcAuthorizationError {}
-impl From<ControlError> for OidcAuthorizationError {
-    fn from(e: ControlError) -> Self {
-        Self::Control(e)
-    }
+fn invalid_scope() -> Error {
+    crate::oidc::oauth("invalid_scope")
 }
-type Error = OidcAuthorizationError;
+fn invalid_target() -> Error {
+    crate::oidc::oauth("invalid_target")
+}
+fn login_required() -> Error {
+    Error::invalid("login_required", "the user must sign in")
+}
+fn invalid_redirect() -> Error {
+    Error::invalid("invalid_redirect", "invalid redirect URI")
+}
+pub(crate) fn invalid_login() -> Error {
+    Error::invalid("invalid_login", "the sign-in does not match this request")
+}
+fn invalid_settings() -> Error {
+    Error::internal("configuration", "invalid OIDC authorization settings")
+}
 
 mod completion;
 pub(crate) use completion::CodeGrant;
@@ -94,11 +86,11 @@ impl OidcAuthorizationLimits {
     }
     pub fn new(json_bytes: NonZeroUsize, parameter_bytes: NonZeroUsize) -> Result<Self, Error> {
         if json_bytes.get() > isize::MAX as usize || parameter_bytes.get() > isize::MAX as usize {
-            return Err(Error::InvalidLimits);
+            return Err(invalid_settings());
         }
-        let json_bytes = i64::try_from(json_bytes.get()).map_err(|_| Error::InvalidLimits)?;
-        json_bytes.checked_add(1).ok_or(Error::InvalidLimits)?;
-        i64::try_from(parameter_bytes.get()).map_err(|_| Error::InvalidLimits)?;
+        let json_bytes = i64::try_from(json_bytes.get()).map_err(|_| invalid_settings())?;
+        json_bytes.checked_add(1).ok_or_else(invalid_settings)?;
+        i64::try_from(parameter_bytes.get()).map_err(|_| invalid_settings())?;
         Ok(Self {
             json_bytes,
             parameter_bytes: parameter_bytes.get(),
@@ -138,15 +130,15 @@ impl OidcAuthorizationPolicy {
             || c.cli_redirect_path.len() > limits.parameter_bytes
             || !(Duration::from_secs(30)..=Duration::from_secs(600)).contains(&c.authorization_ttl)
         {
-            return Err(Error::InvalidConfiguration);
+            return Err(invalid_settings());
         }
         let cli_redirect = format!("http://127.0.0.1{}", c.cli_redirect_path);
-        redirect(&cli_redirect).map_err(|_| Error::InvalidConfiguration)?;
+        redirect(&cli_redirect).map_err(|_| invalid_settings())?;
         let mut accepted_resources = Vec::new();
         for resource in c.accepted_resources {
             let resource = resource.trim();
             if !valid_resource(resource) {
-                return Err(Error::InvalidConfiguration);
+                return Err(invalid_settings());
             }
             if !accepted_resources.iter().any(|v| v == resource) {
                 accepted_resources.push(resource.to_owned())
@@ -159,7 +151,7 @@ impl OidcAuthorizationPolicy {
             accepted_resources,
             dynamic_registration: c.dynamic_registration,
             ttl_micros: i64::try_from(c.authorization_ttl.as_micros())
-                .map_err(|_| Error::InvalidConfiguration)?,
+                .map_err(|_| invalid_settings())?,
             limits,
         })
     }
@@ -189,14 +181,14 @@ impl OidcAuthorizationPolicy {
         ) {
             guard_original(original)?;
             if text.len() > self.limits.parameter_bytes {
-                return Err(Error::InvalidRequest);
+                return Err(invalid_request());
             }
             total = total
                 .checked_add(text.len())
                 .and_then(|n| n.checked_add(delimiter))
-                .ok_or(Error::InvalidRequest)?;
+                .ok_or_else(invalid_request)?;
             if total > self.limits.parameter_bytes {
-                return Err(Error::InvalidRequest);
+                return Err(invalid_request());
             }
         }
         Ok(())
@@ -209,21 +201,21 @@ impl OidcAuthorizationPolicy {
     ) -> Result<PendingFields, Error> {
         self.bound(input, original)?;
         if OidcClientId::parse(input.client_id).map(|id| id.as_str()) != Some(client.id.as_str()) {
-            return Err(Error::InvalidClient);
+            return Err(invalid_client());
         }
         if input.state.trim().is_empty() || input.state.len() > 512 || input.nonce.trim().is_empty()
         {
-            return Err(Error::InvalidRequest);
+            return Err(invalid_request());
         }
         if input.prompts.contains(&"none") {
             return Err(if input.prompts.len() == 1 {
-                Error::LoginRequired
+                login_required()
             } else {
-                Error::InvalidRequest
+                invalid_request()
             });
         }
         if input.code_challenge_method != "S256" || !canonical_challenge(input.code_challenge) {
-            return Err(Error::InvalidRequest);
+            return Err(invalid_request());
         }
         let mut resource = None;
         for value in input.resources {
@@ -236,12 +228,12 @@ impl OidcAuthorizationPolicy {
                 || !valid_resource(value)
                 || !self.accepted_resources.iter().any(|r| r == value)
             {
-                return Err(Error::InvalidTarget);
+                return Err(invalid_target());
             }
             resource = Some(value.to_owned());
         }
         if input.client_id != self.cli_client_id && resource.is_none() {
-            return Err(Error::InvalidTarget);
+            return Err(invalid_target());
         }
         client.admit_redirect(input.redirect_uri)?;
         let mut scopes = Vec::new();
@@ -256,7 +248,7 @@ impl OidcAuthorizationPolicy {
             }
         }
         if !scopes.iter().any(|s| s == "openid") {
-            return Err(Error::InvalidScope);
+            return Err(invalid_scope());
         }
         let filtered_scope = scopes.join(" ");
         drive_sdk(input, &filtered_scope, original)?;
@@ -304,7 +296,7 @@ impl OidcAuthorizationPolicy {
             || fields.phase != phase
             || fields.api_audience != self.api_audience
         {
-            return Err(Error::MalformedStored);
+            return Err(crate::oidc::malformed());
         }
         let scope = fields.scopes.join(" ");
         let resources: Vec<&str> = fields.resource.as_deref().into_iter().collect();
@@ -321,13 +313,19 @@ impl OidcAuthorizationPolicy {
             resources: &resources,
             prompts: &[],
         };
-        let mut admitted = self.admit(&input, client, original).map_err(|e| match e {
-            Error::Control(_) => e,
-            _ => Error::MalformedStored,
-        })?;
+        // A stored request the current policy now refuses is malformed.
+        let mut admitted = self
+            .admit(&input, client, original)
+            .map_err(|e| match e.code {
+                "invalid_request" | "invalid_client" | "invalid_scope" | "invalid_target"
+                | "login_required" | "invalid_redirect" | "invalid_login" => {
+                    crate::oidc::malformed()
+                }
+                _ => e,
+            })?;
         admitted.phase = phase.into();
         if admitted != *fields {
-            return Err(Error::MalformedStored);
+            return Err(crate::oidc::malformed());
         }
         Ok(())
     }
@@ -404,7 +402,7 @@ pub(crate) struct PendingFields {
     pub(crate) code_challenge_method: String,
 }
 pub(crate) fn parse_pending(raw: &str) -> Result<PendingFields, Error> {
-    broker_now_wire::parse_object(raw).map_err(|_| Error::MalformedStored)
+    broker_now_wire::parse_object(raw).map_err(|_| crate::oidc::malformed())
 }
 pub struct OidcAuthorizationRequestInfo {
     pub(crate) fields: PendingFields,
@@ -465,7 +463,7 @@ impl PendingOidcAuthorization {
 }
 pub(crate) fn guard_original(original: Instant) -> Result<(), Error> {
     if Instant::now() >= original {
-        Err(ControlError::Deadline.into())
+        Err(Error::deadline())
     } else {
         Ok(())
     }
@@ -491,20 +489,20 @@ struct Redirect<'a> {
     https: bool,
 }
 fn redirect(raw: &str) -> Result<Redirect<'_>, Error> {
-    let uri = IriAbsoluteStr::new(raw).map_err(|_| Error::InvalidRedirect)?;
-    url::Url::parse(raw).map_err(|_| Error::InvalidRedirect)?;
+    let uri = IriAbsoluteStr::new(raw).map_err(|_| invalid_redirect())?;
+    url::Url::parse(raw).map_err(|_| invalid_redirect())?;
     let https = uri.scheme_str().eq_ignore_ascii_case("https");
     if !https && !uri.scheme_str().eq_ignore_ascii_case("http") {
-        return Err(Error::InvalidRedirect);
+        return Err(invalid_redirect());
     }
-    let auth = uri.authority_components().ok_or(Error::InvalidRedirect)?;
+    let auth = uri.authority_components().ok_or_else(invalid_redirect)?;
     if auth.userinfo().is_some() || auth.host().is_empty() {
-        return Err(Error::InvalidRedirect);
+        return Err(invalid_redirect());
     }
     if let Some(port) = auth.port()
-        && port.parse::<u16>().map_err(|_| Error::InvalidRedirect)? == 0
+        && port.parse::<u16>().map_err(|_| invalid_redirect())? == 0
     {
-        return Err(Error::InvalidRedirect);
+        return Err(invalid_redirect());
     }
     let host = auth.host();
     let host = host
@@ -527,15 +525,15 @@ pub(crate) struct ClientData {
 impl ClientData {
     pub(crate) fn validate_registration(&self) -> Result<(), Error> {
         if OidcClientId::parse(&self.id).is_none() || self.redirects.is_empty() {
-            return Err(Error::MalformedStored);
+            return Err(crate::oidc::malformed());
         }
         for raw in &self.redirects {
             if raw.trim() != raw || raw.is_empty() {
-                return Err(Error::MalformedStored);
+                return Err(crate::oidc::malformed());
             }
-            let r = redirect(raw).map_err(|_| Error::MalformedStored)?;
+            let r = redirect(raw).map_err(|_| crate::oidc::malformed())?;
             if (!r.https && !r.loopback) || (r.https && r.loopback) {
-                return Err(Error::MalformedStored);
+                return Err(crate::oidc::malformed());
             }
         }
         let saw_https = self
@@ -543,7 +541,7 @@ impl ClientData {
             .iter()
             .any(|uri| redirect(uri).is_ok_and(|r| r.https));
         if self.native == saw_https {
-            return Err(Error::MalformedStored);
+            return Err(crate::oidc::malformed());
         }
         Ok(())
     }
@@ -567,7 +565,7 @@ impl ClientData {
         if accepted {
             Ok(())
         } else {
-            Err(Error::InvalidRedirect)
+            Err(invalid_redirect())
         }
     }
 }
@@ -663,7 +661,7 @@ fn drive_sdk(
                         client_id: Cow::Owned(client_id),
                         redirect_uri: redirect_uri.map(Cow::Owned),
                     })
-                    .map_err(|_| Error::InvalidRedirect)?,
+                    .map_err(|_| invalid_redirect())?,
             },
             authorization::Output::Extend => {
                 let challenge = pkce
@@ -671,8 +669,8 @@ fn drive_sdk(
                         request.extension("code_challenge_method"),
                         request.extension("code_challenge"),
                     )
-                    .map_err(|_| Error::InvalidRequest)?
-                    .ok_or(Error::InvalidRequest)?;
+                    .map_err(|_| invalid_request())?
+                    .ok_or_else(invalid_request)?;
                 let mut extensions = Extensions::new();
                 extensions.set(&pkce, challenge);
                 authorization::Input::Extended(extensions)
@@ -683,22 +681,19 @@ fn drive_sdk(
             } => authorization::Input::Negotiated {
                 pre_grant: registrar
                     .negotiate(bound_client.clone(), scope)
-                    .map_err(|_| Error::InvalidScope)?,
+                    .map_err(|_| invalid_scope())?,
                 state: Some(input.state.to_owned()),
             },
             authorization::Output::Ok { pre_grant, .. } => {
-                let exact: ExactUrl = input
-                    .redirect_uri
-                    .parse()
-                    .map_err(|_| Error::InvalidRedirect)?;
+                let exact: ExactUrl = input.redirect_uri.parse().map_err(|_| invalid_redirect())?;
                 if pre_grant.client_id != input.client_id
                     || pre_grant.redirect_uri != RegisteredUrl::Exact(exact)
                 {
-                    return Err(Error::InvalidRequest);
+                    return Err(invalid_request());
                 }
                 return Ok(());
             }
-            authorization::Output::Err(_) => return Err(Error::InvalidRequest),
+            authorization::Output::Err(_) => return Err(invalid_request()),
         }
     }
 }
@@ -815,16 +810,16 @@ mod tests {
                     config(ttl),
                     OidcAuthorizationLimits::new(n(4096), n(8192)).unwrap()
                 ),
-                Err(Error::InvalidConfiguration)
+                Err(e) if e.code == "configuration"
             ))
         }
         assert!(matches!(
             OidcAuthorizationLimits::new(n(usize::MAX), n(1)),
-            Err(Error::InvalidLimits)
+            Err(e) if e.code == "configuration"
         ));
         assert!(matches!(
             OidcAuthorizationLimits::new(n(1), n(usize::MAX)),
-            Err(Error::InvalidLimits)
+            Err(e) if e.code == "configuration"
         ));
         for path in ["callback", "/callback?x", "/callback#x"] {
             let mut c = config(60);
@@ -834,7 +829,7 @@ mod tests {
                     c,
                     OidcAuthorizationLimits::new(n(4096), n(8192)).unwrap()
                 ),
-                Err(Error::InvalidConfiguration)
+                Err(e) if e.code == "configuration"
             ))
         }
         for resource in ["relative", "https://broker.example/v1#x", ""] {
@@ -845,14 +840,14 @@ mod tests {
                     c,
                     OidcAuthorizationLimits::new(n(4096), n(8192)).unwrap()
                 ),
-                Err(Error::InvalidConfiguration)
+                Err(e) if e.code == "configuration"
             ))
         }
         assert_eq!(policy().accepted_resources, ["https://broker.example/v1"]);
         let p = policy();
         assert_eq!(
             p.bound(&input(), Instant::now()).unwrap_err(),
-            Error::Control(ControlError::Deadline)
+            Error::deadline()
         );
         let mut p = policy();
         let i = input();
@@ -876,21 +871,21 @@ mod tests {
         assert_eq!(
             p.bound(&i, Instant::now() + Duration::from_secs(2))
                 .unwrap_err(),
-            Error::InvalidRequest
+            invalid_request()
         );
         i.resources = &[];
         i.prompts = &[""];
         assert_eq!(
             p.bound(&i, Instant::now() + Duration::from_secs(2))
                 .unwrap_err(),
-            Error::InvalidRequest
+            invalid_request()
         );
         p.limits.parameter_bytes = bytes - 1;
         i.prompts = &[];
         assert_eq!(
             p.bound(&i, Instant::now() + Duration::from_secs(2))
                 .unwrap_err(),
-            Error::InvalidRequest
+            invalid_request()
         );
     }
     #[test]
@@ -923,7 +918,7 @@ mod tests {
         for method in ["plain", "s256", ""] {
             let mut i = input();
             i.code_challenge_method = method;
-            assert_eq!(admit(&i).err(), Some(Error::InvalidRequest))
+            assert_eq!(admit(&i).err(), Some(invalid_request()))
         }
         for challenge in [
             "",
@@ -933,23 +928,23 @@ mod tests {
         ] {
             let mut i = input();
             i.code_challenge = challenge;
-            assert_eq!(admit(&i).err(), Some(Error::InvalidRequest))
+            assert_eq!(admit(&i).err(), Some(invalid_request()))
         }
         for response in ["token", "id_token", "code token", ""] {
             let mut i = input();
             i.response_type = response;
-            assert_eq!(admit(&i).err(), Some(Error::InvalidRequest))
+            assert_eq!(admit(&i).err(), Some(invalid_request()))
         }
         for scope in ["", "email unknown", "OPENID"] {
             let mut i = input();
             i.scope = scope;
-            assert_eq!(admit(&i).err(), Some(Error::InvalidScope))
+            assert_eq!(admit(&i).err(), Some(invalid_scope()))
         }
         let mut i = input();
         i.prompts = &["none"];
-        assert_eq!(admit(&i).err(), Some(Error::LoginRequired));
+        assert_eq!(admit(&i).err(), Some(login_required()));
         i.prompts = &["none", "login"];
-        assert_eq!(admit(&i).err(), Some(Error::InvalidRequest));
+        assert_eq!(admit(&i).err(), Some(invalid_request()));
         i.prompts = &["login", "consent"];
         assert!(admit(&i).is_ok());
         let mut i = input();
@@ -958,14 +953,14 @@ mod tests {
         assert!(admit(&i).is_ok());
         let state = "s".repeat(513);
         i.state = &state;
-        assert_eq!(admit(&i).err(), Some(Error::InvalidRequest));
+        assert_eq!(admit(&i).err(), Some(invalid_request()));
         for field in ["", " \t "] {
             let mut i = input();
             i.state = field;
-            assert_eq!(admit(&i).err(), Some(Error::InvalidRequest));
+            assert_eq!(admit(&i).err(), Some(invalid_request()));
             i = input();
             i.nonce = field;
-            assert_eq!(admit(&i).err(), Some(Error::InvalidRequest))
+            assert_eq!(admit(&i).err(), Some(invalid_request()))
         }
         let mut i = input();
         i.resources = &["", " https://broker.example/v1 ", ""];
@@ -980,7 +975,7 @@ mod tests {
             &["relative"],
         ] {
             i.resources = resources;
-            assert_eq!(admit(&i).err(), Some(Error::InvalidTarget))
+            assert_eq!(admit(&i).err(), Some(invalid_target()))
         }
         let p = policy();
         let c = ClientData {
@@ -993,7 +988,7 @@ mod tests {
         assert_eq!(
             p.admit(&i, &c, Instant::now() + Duration::from_secs(2))
                 .err(),
-            Some(Error::InvalidTarget)
+            Some(invalid_target())
         );
         i.resources = &["https://broker.example/v1"];
         assert!(
@@ -1027,7 +1022,7 @@ mod tests {
         ] {
             let mut i = input();
             i.redirect_uri = uri;
-            assert_eq!(admit(&i).err(), Some(Error::InvalidRedirect), "{uri}")
+            assert_eq!(admit(&i).err(), Some(invalid_redirect()), "{uri}")
         }
         for (registered, requested, expected) in [
             ("http://127.0.0.1/café", "https://localhost/caf%C3%A9", true),
@@ -1074,7 +1069,7 @@ mod tests {
             "https://client.example/callback?q=%78",
             "http://client.example/callback?q=x",
         ] {
-            assert_eq!(c.admit_redirect(raw), Err(Error::InvalidRedirect))
+            assert_eq!(c.admit_redirect(raw).unwrap_err().code, "invalid_redirect")
         }
     }
 
@@ -1101,7 +1096,7 @@ mod tests {
             "https://client.example/cb?q=%2f",
             "https://client.example:443/cb?q=%2F",
         ] {
-            assert_eq!(c.admit_redirect(raw), Err(Error::InvalidRedirect), "{raw}");
+            assert_eq!(c.admit_redirect(raw), Err(invalid_redirect()), "{raw}");
         }
     }
     #[test]
@@ -1110,7 +1105,7 @@ mod tests {
         let json = serde_json::to_string(&fields).unwrap();
         assert!(parse_pending(&json).is_ok());
         for raw in ["[]", "{}", "null", "1"] {
-            assert_eq!(parse_pending(raw).err(), Some(Error::MalformedStored))
+            assert_eq!(parse_pending(raw).err(), Some(crate::oidc::malformed()))
         }
         for raw in [
             format!("{json} {{}}"),
@@ -1126,7 +1121,7 @@ mod tests {
             )
             .unwrap(),
         ] {
-            assert_eq!(parse_pending(&raw).err(), Some(Error::MalformedStored))
+            assert_eq!(parse_pending(&raw).err(), Some(crate::oidc::malformed()))
         }
         let p = policy();
         let c = ClientData {
@@ -1145,8 +1140,10 @@ mod tests {
             v[field] = value.into();
             let f = parse_pending(&v.to_string()).unwrap();
             assert_eq!(
-                p.revalidate(&f, &c, Instant::now() + Duration::from_secs(2)),
-                Err(Error::MalformedStored)
+                p.revalidate(&f, &c, Instant::now() + Duration::from_secs(2))
+                    .unwrap_err()
+                    .code,
+                "corrupt_row"
             )
         }
     }
