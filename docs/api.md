@@ -217,10 +217,14 @@ Subscribe to a project, optionally narrowed to one instance or version:
 {"type":"welcome","heartbeat_timeout_ns":"30000000000"}
 ```
 
-A subscriber then receives the full view of the matching publishers and updates as they
-change. A publisher that sends nothing within `heartbeat_timeout` is dropped from the view.
-The role and project of a connection cannot change. On lost authorization the server sends an
-error frame and closes with code 1008.
+A subscriber then receives the full view of the matching publishers, and a new full view
+whenever one of them changes. A subscriber may send `{"op":"heartbeat"}`: the server checks
+its access to the project again and replies only if that fails.
+
+The server sends a WebSocket Ping every third of `heartbeat_timeout`. A connection that sends
+no frame at all (a Pong counts) for `heartbeat_timeout` is closed, and its publication leaves
+the view; so does one whose token expires. The role and project of a connection cannot
+change. On lost authorization the server sends an error frame and closes with code 1008.
 
 ## Agent instructions
 
