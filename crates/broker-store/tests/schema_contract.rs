@@ -668,65 +668,6 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .count(),
         3
     );
-    let shapes = TABLES
-        .iter()
-        .map(|table| table.mysql_shape())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        shapes
-            .iter()
-            .map(|table| table.indexes().len())
-            .sum::<usize>(),
-        31
-    );
-    assert_eq!(
-        shapes
-            .iter()
-            .flat_map(|table| table.indexes())
-            .map(|index| index.columns().len())
-            .sum::<usize>(),
-        41
-    );
-    for (definition, shape) in definitions.iter().zip(&shapes) {
-        assert_eq!(definition.name(), shape.name());
-        assert_eq!(definition.columns().len(), shape.columns().len());
-        for (offset, (column, physical)) in
-            definition.columns().iter().zip(shape.columns()).enumerate()
-        {
-            assert_eq!(column.name(), physical.name());
-            assert_eq!(column.column_type(), physical.column_type());
-            assert_eq!(physical.ordinal(), offset + 1);
-            assert_eq!(
-                physical.nullable(),
-                !(column.declared_not_null()
-                    || definition.primary_key().columns().contains(&column.name()))
-            );
-            assert_eq!(physical.extra(), "");
-            assert_eq!(physical.generation_expression(), "");
-        }
-        for foreign in definition.foreign_keys() {
-            assert!(
-                shape
-                    .indexes()
-                    .iter()
-                    .any(|index| index.columns().first() == Some(&foreign.column()))
-            );
-        }
-    }
-    assert!(
-        Table::RoleAssignments
-            .mysql_shape()
-            .indexes()
-            .iter()
-            .any(|index| !index.unique() && index.columns() == ["role"])
-    );
-    assert!(
-        Table::LocalAuthChallenges
-            .mysql_shape()
-            .indexes()
-            .iter()
-            .any(|index| !index.unique() && index.columns() == ["subject"])
-    );
 }
 
 #[test]
@@ -762,7 +703,6 @@ fn sqlite_nullable_inline_primary_keys_and_explicit_composite_keys_remain_distin
         error.sqlite_error().unwrap().extended_code,
         rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL
     );
-    assert!(!Table::Roles.mysql_shape().columns()[0].nullable());
     assert!(!Table::Roles.definition().columns()[0].declared_not_null());
 }
 
@@ -791,23 +731,6 @@ fn typed_dialects_preserve_large_text_empty_defaults_and_utf8_capacities() {
                 .contains("LONGTEXT")
         );
     }
-    let cache_shape = Table::EmbeddingCache.mysql_shape();
-    assert_eq!(
-        cache_shape
-            .columns()
-            .last()
-            .unwrap()
-            .character_maximum_length(),
-        Some(4_294_967_295)
-    );
-    assert_eq!(
-        cache_shape.columns()[2].character_maximum_length(),
-        Some(65_535)
-    );
-    assert_eq!(
-        cache_shape.columns()[2].character_octet_length(),
-        Some(65_535)
-    );
     let tokens = Table::LocalTokens.definition();
     let resource = tokens
         .columns()
@@ -815,18 +738,11 @@ fn typed_dialects_preserve_large_text_empty_defaults_and_utf8_capacities() {
         .find(|column| column.name() == "resource")
         .unwrap();
     assert_eq!(resource.default(), ColumnDefault::EmptyString);
-    let token_shape = Table::LocalTokens.mysql_shape();
-    let physical = token_shape
-        .columns()
-        .iter()
-        .find(|column| column.name() == "resource")
-        .unwrap();
-    assert_eq!(physical.column_default(), Some(""));
-    assert_eq!(physical.character_maximum_length(), Some(512));
-    assert_eq!(physical.character_octet_length(), Some(2048));
-    assert_eq!(physical.character_set(), Some("utf8mb4"));
-    assert_eq!(physical.collation(), Some("utf8mb4_bin"));
-    assert_eq!(token_shape.columns()[0].column_default(), None);
+    assert!(
+        Table::LocalTokens
+            .create_statement(Dialect::Mysql)
+            .ends_with("DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin")
+    );
 }
 
 #[test]

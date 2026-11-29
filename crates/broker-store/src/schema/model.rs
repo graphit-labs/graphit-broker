@@ -141,42 +141,6 @@ impl ForeignKeyDefinition {
     }
 }
 
-/// Fixed MySQL options owned by the canonical table declaration.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct MysqlTableOptions {
-    engine: &'static str,
-    row_format: &'static str,
-    character_set: &'static str,
-    collation: &'static str,
-    max_character_bytes: u8,
-}
-
-const MYSQL_TABLE_OPTIONS: MysqlTableOptions = MysqlTableOptions {
-    engine: "InnoDB",
-    row_format: "Dynamic",
-    character_set: "utf8mb4",
-    collation: "utf8mb4_bin",
-    max_character_bytes: 4,
-};
-
-impl MysqlTableOptions {
-    pub(super) const fn engine(&self) -> &'static str {
-        self.engine
-    }
-    pub(super) const fn row_format(&self) -> &'static str {
-        self.row_format
-    }
-    pub(super) const fn character_set(&self) -> &'static str {
-        self.character_set
-    }
-    pub(super) const fn collation(&self) -> &'static str {
-        self.collation
-    }
-    pub(super) const fn max_character_bytes(&self) -> u8 {
-        self.max_character_bytes
-    }
-}
-
 /// Immutable canonical declaration, shared by all renderers and physical projections.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TableDefinition {
@@ -184,7 +148,6 @@ pub struct TableDefinition {
     columns: &'static [ColumnDefinition],
     primary_key: PrimaryKeyDefinition,
     foreign_keys: &'static [ForeignKeyDefinition],
-    mysql_options: MysqlTableOptions,
 }
 impl TableDefinition {
     pub(super) const fn new(
@@ -198,7 +161,6 @@ impl TableDefinition {
             columns,
             primary_key,
             foreign_keys,
-            mysql_options: MYSQL_TABLE_OPTIONS,
         }
     }
     pub const fn name(&self) -> &'static str {
@@ -212,9 +174,6 @@ impl TableDefinition {
     }
     pub const fn foreign_keys(&self) -> &'static [ForeignKeyDefinition] {
         self.foreign_keys
-    }
-    pub(super) const fn mysql_options(&self) -> &MysqlTableOptions {
-        &self.mysql_options
     }
     pub(super) fn render(&self, dialect: Dialect) -> String {
         let mut items = self
@@ -260,14 +219,9 @@ impl TableDefinition {
             items.join(", ")
         );
         if dialect == Dialect::Mysql {
-            let options = self.mysql_options();
-            sql.push_str(&format!(
-                " ENGINE={} ROW_FORMAT={} DEFAULT CHARSET={} COLLATE={}",
-                options.engine(),
-                options.row_format().to_ascii_uppercase(),
-                options.character_set(),
-                options.collation(),
-            ));
+            sql.push_str(
+                " ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin",
+            );
         }
         sql
     }

@@ -33,15 +33,11 @@ impl fmt::Display for SchemaMismatch {
 impl std::error::Error for SchemaMismatch {}
 
 mod model;
-mod mysql;
 use CheckCondition::{EqualOne, Positive};
 use ColumnType::{BigInt, LargeText, SmallInt, Text, Varchar};
 pub use model::{
     CheckCondition, ColumnDefault, ColumnDefinition, ColumnType, ForeignKeyDefinition,
     PrimaryKeyDefinition, TableDefinition,
-};
-pub use mysql::{
-    MysqlCheckShape, MysqlColumnShape, MysqlForeignKeyShape, MysqlIndexShape, MysqlTableShape,
 };
 
 const fn column(name: &'static str, kind: ColumnType, not_null: bool) -> ColumnDefinition {
@@ -73,7 +69,6 @@ macro_rules! tables {
             }
             pub const fn name(self) -> &'static str { self.definition().name() }
             pub fn create_statement(self, dialect: Dialect) -> String { self.definition().render(dialect) }
-            pub fn mysql_shape(self) -> MysqlTableShape { MysqlTableShape::derive(self.definition()) }
         }
     };
 }
