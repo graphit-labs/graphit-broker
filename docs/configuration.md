@@ -464,9 +464,6 @@ and `manifest_limits` (defaults: 64 KiB manifest, 16 artifacts, 8192 tokens).
 - `gguf-bge-reranker-v2-m3` scores each `<s> query </s></s> document </s>` pair through the
   classification head, truncating the longer side first, and applies the manifest's `score`
   transform (`raw_logit` or `sigmoid`).
-- The bundled llama.cpp (`llama-cpp-2` 0.1.160) does not yet know the `gemma-embedding2`
-  architecture, so EmbeddingGemma 2 bundles fail at load with `502 upstream_failed` until the
-  crate is upgraded. BGE reranker bundles load.
 - `device: cuda` needs a binary built with the `cuda` feature; `auto` uses the selected GPU
   when there is one and the CPU otherwise.
 

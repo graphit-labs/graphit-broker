@@ -1,7 +1,8 @@
 # Architecture
 
 The Broker is one Rust executable, `graphit-broker`, built from a self-contained Cargo
-workspace. It depends only on crates.io crates; [Graphit Code](https://github.com/graphit-labs/graphit-code)
+workspace. It depends on crates.io crates and the upstream `llama-cpp-rs` bindings, pinned by Git
+revision; [Graphit Code](https://github.com/graphit-labs/graphit-code)
 talks to it over HTTP and keeps its own copy of the wire types.
 
 ## Crates

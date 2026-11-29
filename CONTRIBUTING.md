@@ -8,8 +8,10 @@
 - Node 22 for the console checks; Python 3 for the installer tests.
 - On Windows, `git config --global core.longpaths true` before fetching.
 
-Every dependency comes from crates.io at the version in `Cargo.lock`; nothing else needs to
-be checked out.
+Every dependency comes from crates.io at the version in `Cargo.lock`, except the llama.cpp
+bindings (`llama-cpp-2`, `llama-cpp-sys-2`), which are pinned to a `utilityai/llama-cpp-rs` Git
+revision whose llama.cpp knows the EmbeddingGemma 2 architecture. Nothing else needs to be
+checked out.
 
 ```sh
 cargo fetch --locked

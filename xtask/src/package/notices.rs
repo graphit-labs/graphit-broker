@@ -43,11 +43,9 @@ pub(super) fn collect(root: &Path) -> io::Result<NativeSource> {
     if selected.len() != 1
         || !selected[0]["source"]
             .as_str()
-            .is_some_and(|s| s.starts_with("registry+"))
+            .is_some_and(|s| s.starts_with("git+https://github.com/utilityai/llama-cpp-rs?rev="))
     {
-        return Err(io::Error::other(
-            "expected one locked crates.io llama binding",
-        ));
+        return Err(io::Error::other("expected one locked llama-cpp-rs binding"));
     }
     let manifest = Path::new(
         selected[0]["manifest_path"]
@@ -67,6 +65,18 @@ pub(super) fn collect(root: &Path) -> io::Result<NativeSource> {
             source.join("llama.cpp/LICENSE"),
             "graphit-runtime/licenses/broker/ggml/LICENSE",
         ),
+        (
+            source.join("llama.cpp/licenses/LICENSE-jsonhpp"),
+            "graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp",
+        ),
+        (
+            source.join("../LICENSE-MIT"),
+            "graphit-runtime/licenses/broker/ggml/LICENSE-MIT",
+        ),
+        (
+            source.join("../LICENSE-APACHE"),
+            "graphit-runtime/licenses/broker/ggml/LICENSE-APACHE",
+        ),
     ] {
         let bytes = fs::read(source)?;
         if bytes.is_empty() {
@@ -78,17 +88,6 @@ pub(super) fn collect(root: &Path) -> io::Result<NativeSource> {
         fs::write(destination, bytes)?;
         entries.push(relative);
     }
-    // The crates.io bindings carry no license file; record the license they are used under.
-    let bindings = PathBuf::from("graphit-runtime/licenses/broker/ggml/BINDINGS");
-    fs::write(
-        root.join(&bindings),
-        format!(
-            "llama-cpp-sys-2 {} and llama-cpp-2 (https://github.com/utilityai/llama-cpp-rs) are \
-             licensed MIT OR Apache-2.0 and used here under the MIT terms of ggml/LICENSE.\n",
-            selected[0]["version"].as_str().unwrap_or("")
-        ),
-    )?;
-    entries.push(bindings);
     let id = selected[0]["id"]
         .as_str()
         .ok_or_else(|| io::Error::other("Cargo package ID missing"))?

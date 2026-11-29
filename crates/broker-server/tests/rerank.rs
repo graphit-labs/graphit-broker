@@ -702,7 +702,7 @@ async fn compiled_rerank_gguf_cpu_manifest_sdk_and_load_on_first_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs GRAPHIT_TEST_GEMMA_BUNDLE GGUF weights and a llama-cpp-2 release that knows gemma-embedding2"]
+#[ignore = "needs GRAPHIT_TEST_GEMMA_BUNDLE GGUF weights"]
 async fn compiled_embeddings_gguf_cpu_sdk_cache_and_authority() {
     let source_bundle = std::fs::canonicalize(
         std::env::var_os("GRAPHIT_TEST_GEMMA_BUNDLE").expect("explicit verified Gemma GGUF bundle"),
