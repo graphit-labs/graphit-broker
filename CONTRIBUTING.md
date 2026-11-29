@@ -8,8 +8,8 @@
 - Node 22 for the console checks; Python 3 for the installer tests.
 - On Windows, `git config --global core.longpaths true` before fetching.
 
-The shared Graphit Code crates come from Git at the revision pinned in `Cargo.toml` and
-`Cargo.lock`; no Graphit Code checkout is needed.
+Every dependency comes from crates.io at the version in `Cargo.lock`; nothing else needs to
+be checked out.
 
 ```sh
 cargo fetch --locked

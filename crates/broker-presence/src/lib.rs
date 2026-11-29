@@ -5,15 +5,8 @@ pub use app::{AdminHttp, HttpConfig, OidcHttp, PresenceHttp, StorageHttp, app};
 mod http;
 mod rerank;
 pub use rerank::{RerankHttpConfig, disabled_rerank_router, rerank_router};
-mod local_model;
-pub use local_model::{LocalEmbeddingConfig, LocalRerankConfig};
-mod rerank_backend;
-pub use rerank_backend::{RemoteRerankConfig, RerankBackend, RerankBackendError, RerankResult};
 mod embeddings;
-pub use embeddings::{
-    EmbeddingBackend, EmbeddingsHttpConfig, RemoteEmbeddingsConfig, disabled_embeddings_router,
-    embeddings_router,
-};
+pub use embeddings::{EmbeddingsHttpConfig, disabled_embeddings_router, embeddings_router};
 mod instruction_overrides;
 pub use instruction_overrides::{InstructionHttpConfig, instruction_overrides_router};
 mod admin;

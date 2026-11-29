@@ -154,39 +154,11 @@ pub async fn serve(
     let embeddings = config.embeddings.as_ref().map(|e| e.backend.clone());
     let rerank = config.rerank.as_ref().map(|r| r.backend.clone());
     let timeout = config.server.shutdown_timeout();
-    let mut config = config;
-    let native_sdk = config.native_sdk.take();
     let result = serve_inner(config, shutdown).await;
-    let cancel = graphit_core::file_lock::Cancellation::default();
-    let end = Instant::now()
+    let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or(ServerError::Configuration)?;
-    let context = graphit_ai::context::InferenceContext::new(&cancel, end);
-    let (a, b) = tokio::join!(
-        async {
-            match &embeddings {
-                Some(backend) => backend
-                    .shutdown(context)
-                    .await
-                    .map_err(|_| ServerError::Shutdown),
-                None => Ok(()),
-            }
-        },
-        async {
-            match &rerank {
-                Some(backend) => backend
-                    .shutdown(context)
-                    .await
-                    .map_err(|_| ServerError::Shutdown),
-                None => Ok(()),
-            }
-        },
-    );
-    drop(embeddings);
-    drop(rerank);
-    drop(native_sdk);
-    a?;
-    b?;
+    crate::config::shutdown_models(embeddings.as_deref(), rerank.as_deref(), deadline).await?;
     result
 }
 async fn serve_inner(
@@ -218,7 +190,6 @@ async fn serve_inner(
         rerank,
         configuration_yaml,
         instruction_overrides_file,
-        native_sdk: _,
     } = config;
     let embeddings_backend = embeddings.as_ref().map(|e| e.backend.clone());
     let embeddings_http = embeddings.as_ref().map(|e| e.http.clone());

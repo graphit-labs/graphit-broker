@@ -141,7 +141,7 @@ fn package_provenance(
             ));
         }
         let origin = if engine {
-            json!({"kind":"cargo", "package":"llama-cpp-sys-2", "version":"0.1.161"})
+            json!({"kind":"cargo", "package":"llama-cpp-sys-2", "version":runtime.engine_version})
         } else {
             json!({"kind":"nvidia", "file": source.file_name().and_then(|s| s.to_str())})
         };
@@ -261,6 +261,18 @@ pub(super) fn prepare(
         );
         roots.push(target);
         entries.push(relative);
+    }
+    if let Some(toolkit) = runtime.toolkit.as_ref().filter(|_| {
+        records
+            .iter()
+            .any(|record| record["distribution"]["kind"] == "nvidia")
+    }) {
+        // The CUDA runtime is redistributed under the toolkit's own license.
+        entries.push(copy_notice(
+            root,
+            "graphit-runtime/licenses/broker/nvidia/LICENSE",
+            &toolkit.join("EULA.txt"),
+        )?);
     }
     if !records.is_empty() {
         // Debian GCC runtime copyright refers to the full GPL text here.

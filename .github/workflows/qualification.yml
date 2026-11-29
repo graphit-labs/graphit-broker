@@ -16,12 +16,6 @@ on:
         type: string
         default: all
     outputs:
-      code_repository:
-        description: Code repository selected by Cargo
-        value: ${{ jobs.resolve-sources.outputs.code_repository }}
-      code_commit:
-        description: Locked Code commit used for qualification
-        value: ${{ jobs.resolve-sources.outputs.code_commit }}
       broker_commit:
         description: Broker commit used for qualification
         value: ${{ jobs.resolve-sources.outputs.broker_commit }}
@@ -40,11 +34,9 @@ env:
 
 jobs:
   resolve-sources:
-    name: Read locked source revisions
+    name: Read the source revision
     runs-on: ubuntu-24.04
     outputs:
-      code_repository: ${{ steps.sources.outputs.repository }}
-      code_commit: ${{ steps.sources.outputs.code_commit }}
       broker_commit: ${{ steps.sources.outputs.broker_commit }}
     steps:
       - uses: actions/checkout@v4
@@ -57,22 +49,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import os
-          import re
           import subprocess
-          import tomllib
 
           if os.environ["QUALIFICATION_PLATFORM"] not in {"all", "linux-amd64", "darwin-arm64", "windows-amd64"}:
               raise SystemExit("Invalid native platform; expected all, linux-amd64, darwin-arm64 or windows-amd64")
 
-          with open("Cargo.lock", "rb") as lock:
-              source, = [p["source"] for p in tomllib.load(lock)["package"] if p["name"] == "graphit-ai"]
-          match = re.fullmatch(r"git\+https://github\.com/(graphit-labs/graphit-code)\.git\?rev=([a-f0-9]{40})#\2", source)
-          if not match:
-              raise SystemExit("Expected graphit-ai locked to an exact Code revision")
-          repository, code_commit = match.groups()
           broker_commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], text=True).strip()
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"repository={repository}\ncode_commit={code_commit}\nbroker_commit={broker_commit}", file=output)
+              print(f"broker_commit={broker_commit}", file=output)
           PY
 
   verify:
@@ -81,8 +65,6 @@ jobs:
     if: ${{ inputs.platform == 'all' || inputs.platform == 'linux-amd64' }}
     runs-on: ubuntu-24.04
     env:
-      CODE_REPOSITORY: ${{ needs.resolve-sources.outputs.code_repository }}
-      CODE_REF: ${{ needs.resolve-sources.outputs.code_commit }}
     defaults:
       run:
         working-directory: graphit-broker
@@ -101,14 +83,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Record locked Code and Broker sources
-        run: |
-          {
-            printf 'broker_commit=%s\n' "$(git rev-parse --verify HEAD)"
-            printf 'code_repository=%s\n' "$CODE_REPOSITORY"
-            printf 'code_ref=%s\n' "$CODE_REF"
-            printf 'code_commit=%s\n' "$CODE_REF"
-          } > code-source.txt
+      - name: Record the Broker source
+        run: printf 'broker_commit=%s\n' "$(git rev-parse --verify HEAD)" > source.txt
       - name: Set up native toolchain
         run: |
           rustup toolchain install 1.98.0 --profile minimal --component rustfmt --component clippy
@@ -292,13 +268,13 @@ jobs:
             echo "::error::Release tag does not match the native Broker version."
             exit 1
           fi
-          printf 'platform=linux-amd64\nversion=%s\n' "${version#graphit-broker }" >> code-source.txt
+          printf 'platform=linux-amd64\nversion=%s\n' "${version#graphit-broker }" >> source.txt
       - name: Preserve built Linux installer before qualification
         uses: actions/upload-artifact@v4
         with:
           name: graphit-broker-linux-amd64-built
           path: |
-            graphit-broker/code-source.txt
+            graphit-broker/source.txt
             graphit-broker/installer-package/graphit-broker-linux-amd64.tar.gz
             graphit-broker/installer-package/graphit-broker-linux-amd64.sha256
           if-no-files-found: error
@@ -322,7 +298,7 @@ jobs:
           path: |
             graphit-broker/graphit-broker
             graphit-broker/graphit-runtime/
-            graphit-broker/code-source.txt
+            graphit-broker/source.txt
             graphit-broker/installer-package/graphit-broker-linux-amd64.tar.gz
             graphit-broker/installer-package/graphit-broker-linux-amd64.sha256
           if-no-files-found: error
@@ -334,8 +310,6 @@ jobs:
     if: ${{ inputs.platform == 'all' || inputs.platform == 'darwin-arm64' }}
     runs-on: macos-15
     env:
-      CODE_REPOSITORY: ${{ needs.resolve-sources.outputs.code_repository }}
-      CODE_REF: ${{ needs.resolve-sources.outputs.code_commit }}
       BROKER_COMMIT: ${{ needs.resolve-sources.outputs.broker_commit }}
     defaults:
       run:
@@ -352,14 +326,8 @@ jobs:
           test "$(uname -s)" = Darwin
           test "$(uname -m)" = arm64
           test "$(git rev-parse --verify HEAD)" = "$BROKER_COMMIT"
-      - name: Record locked Code and Broker sources
-        run: |
-          {
-            printf 'broker_commit=%s\n' "$(git rev-parse --verify HEAD)"
-            printf 'code_repository=%s\n' "$CODE_REPOSITORY"
-            printf 'code_ref=%s\n' "$CODE_REF"
-            printf 'code_commit=%s\n' "$CODE_REF"
-          } > code-source.txt
+      - name: Record the Broker source
+        run: printf 'broker_commit=%s\n' "$(git rev-parse --verify HEAD)" > source.txt
       - name: Set up native package producer
         uses: actions/setup-node@v4
         with:
@@ -386,7 +354,7 @@ jobs:
             echo "::error::Release tag does not match the native Darwin Broker version."
             exit 1
           fi
-          printf 'platform=darwin-arm64\nversion=%s\n' "${version#graphit-broker }" >> code-source.txt
+          printf 'platform=darwin-arm64\nversion=%s\n' "${version#graphit-broker }" >> source.txt
       - name: Validate Darwin package and installer failure paths
         run: |
           cargo test --locked --offline -p xtask --test native_package existing_binary_package_preserves_bytes_and_rejects_invalid_inputs -- --ignored --exact
@@ -405,7 +373,7 @@ jobs:
         with:
           name: graphit-broker-darwin-arm64-ci
           path: |
-            graphit-broker/code-source.txt
+            graphit-broker/source.txt
             graphit-broker/installer-package/graphit-broker-darwin-arm64.tar.gz
             graphit-broker/installer-package/graphit-broker-darwin-arm64.sha256
           if-no-files-found: error
@@ -417,8 +385,6 @@ jobs:
     if: ${{ inputs.platform == 'all' || inputs.platform == 'windows-amd64' }}
     runs-on: windows-2022
     env:
-      CODE_REPOSITORY: ${{ needs.resolve-sources.outputs.code_repository }}
-      CODE_REF: ${{ needs.resolve-sources.outputs.code_commit }}
       BROKER_COMMIT: ${{ needs.resolve-sources.outputs.broker_commit }}
     defaults:
       run:
@@ -446,7 +412,7 @@ jobs:
           git config --global core.longpaths true
           if ($LASTEXITCODE -ne 0) { throw 'Git long-path configuration failed.' }
           if (-not (Test-Path -LiteralPath .cargo/config.toml -PathType Leaf)) { throw 'Broker Cargo build configuration missing.' }
-          @("broker_commit=$env:BROKER_COMMIT", "code_repository=$env:CODE_REPOSITORY", "code_ref=$env:CODE_REF", "code_commit=$env:CODE_REF") | Set-Content -Encoding utf8 code-source.txt
+          @("broker_commit=$env:BROKER_COMMIT") | Set-Content -Encoding utf8 source.txt
           rustup toolchain install 1.98.0 --profile minimal
           if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain installation failed.' }
           rustup default 1.98.0
@@ -473,7 +439,7 @@ jobs:
           & ./install.ps1 -Archive $archive -Dir .build/installed
           $version = & ./.build/installed/graphit-broker.exe --version
           if ($LASTEXITCODE -ne 0 -or ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne ('v' + $version.Substring('graphit-broker '.Length)))) { throw 'Native version/tag mismatch.' }
-          @('platform=windows-amd64', ('version=' + $version.Substring('graphit-broker '.Length))) | Add-Content -Encoding utf8 code-source.txt
+          @('platform=windows-amd64', ('version=' + $version.Substring('graphit-broker '.Length))) | Add-Content -Encoding utf8 source.txt
       - name: Exercise installed native Windows Broker
         run: |
           $env:GRAPHIT_TEST_BROKER_BINARY = (Resolve-Path .build/installed/graphit-broker.exe).Path
@@ -502,7 +468,7 @@ jobs:
         with:
           name: graphit-broker-windows-amd64-ci
           path: |
-            graphit-broker/code-source.txt
+            graphit-broker/source.txt
             graphit-broker/installer-package/graphit-broker-windows-amd64.tar.gz
             graphit-broker/installer-package/graphit-broker-windows-amd64.sha256
           if-no-files-found: error

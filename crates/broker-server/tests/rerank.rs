@@ -1,12 +1,6 @@
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post as post_route};
 use broker_control::{BrokerAccessIssuer, BrokerAccessTokenInput};
 use broker_test_support::postgres as support;
-use graphit_ai::{
-    context::InferenceContext, graphit_rerank::GraphitReranker, native_rerank::NativeRerankLimits,
-};
-use graphit_auth::broker::{BrokerModelIdentity, BrokerRerankService};
-use graphit_core::file_lock::Cancellation;
-use graphit_http::client::{BoundedClient, ClientPolicy, Limits};
 use rcgen::KeyPair;
 use serde_json::{Value, json};
 use sqlx_core::{connection::Connection, executor::Executor};
@@ -273,71 +267,41 @@ async fn post(
 async fn read_json(response: reqwest::Response) -> Value {
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
 }
+/// A consumer of `/v1/rerank`: every document's score in input order, with the response
+/// identity checked against the advertised service.
 async fn consumer_scores(
     address: SocketAddr,
     token: &str,
     query: &str,
     documents: &[&str],
 ) -> Vec<f64> {
-    let origin = format!("http://{address}");
-    let endpoint = format!("{origin}/v1/rerank");
-    let client = BoundedClient::new(
-        ClientPolicy {
-            origin: &origin,
-            allow_loopback_http: true,
-            proxy: None,
-            additional_roots: &[],
-        },
-        Limits {
-            request_body_bytes: 4096,
-            response_body_bytes: 16384,
-            url_bytes: 2048,
-            header_bytes: 8192,
-            header_count: 32,
-            max_in_flight: 2,
-            max_idle_per_host: 2,
-            idle_timeout: Duration::from_secs(1),
-            max_certificates: 1,
-            max_certificate_bytes: 4096,
-        },
-    )
-    .unwrap();
-    let discovery = metadata(&loopback_client(), address).await;
+    let client = loopback_client();
+    let discovery = metadata(&client, address).await;
     let advertised = &discovery["services"]["rerank"];
-    let descriptor = BrokerRerankService {
-        endpoint,
-        identity: BrokerModelIdentity {
-            model: advertised["model"].as_str().unwrap().into(),
-            model_revision: advertised["model_revision"].as_str().unwrap().into(),
-            recipe: advertised["recipe"].as_str().unwrap().into(),
-            service_revision: advertised["revision"].as_str().unwrap().into(),
-        },
-        max_documents: advertised["max_documents"]
-            .as_u64()
-            .unwrap()
-            .try_into()
-            .unwrap(),
-    };
-    let sdk = GraphitReranker::new(
-        &client,
-        &descriptor,
-        NativeRerankLimits::new(8, 8, 4096, 4096, 16384).unwrap(),
-    )
-    .unwrap();
-    let mut headers = HeaderMap::new();
-    let mut value = axum::http::HeaderValue::from_str(&format!("Bearer {token}")).unwrap();
-    value.set_sensitive(true);
-    headers.insert("authorization", value);
-    let cancel = Cancellation::default();
-    sdk.score_guarded(
-        query,
-        documents,
-        &headers,
-        InferenceContext::new(&cancel, Instant::now() + Duration::from_secs(5)),
-        &mut || Ok::<(), std::convert::Infallible>(()),
-    )
-    .await
-    .unwrap()
+    let response = client
+        .post(format!("http://{address}/v1/rerank"))
+        .bearer_auth(token)
+        .header("content-type", "application/json")
+        .body(json!({"query": query, "documents": documents, "top_n": documents.len()}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = read_json(response).await;
+    for (field, advertised_field) in [
+        ("revision", "revision"),
+        ("model", "model"),
+        ("model_revision", "model_revision"),
+        ("recipe", "recipe"),
+    ] {
+        assert_eq!(body["graphit"][field], advertised[advertised_field]);
+    }
+    let mut scores = vec![f64::NAN; documents.len()];
+    for row in body["results"].as_array().unwrap() {
+        scores[row["index"].as_u64().unwrap() as usize] = row["relevance_score"].as_f64().unwrap();
+    }
+    assert!(scores.iter().all(|s| s.is_finite()));
+    scores
 }
 fn both_services(value: &mut Value, endpoint: &str) {
     value["services"]["embeddings"] = json!({"enabled":true,"revision":"unused-embedding-v1","dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
@@ -596,7 +560,7 @@ fn private_model_bundle(root: &std::path::Path, source: &std::path::Path) -> std
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "real SQLite executable and explicit verified GRAPHIT_TEST_RERANK_BUNDLE GGUF weights"]
+#[ignore = "needs GRAPHIT_TEST_RERANK_BUNDLE GGUF weights"]
 async fn compiled_rerank_gguf_cpu_manifest_sdk_and_load_on_first_request() {
     let source_bundle = std::fs::canonicalize(
         std::env::var_os("GRAPHIT_TEST_RERANK_BUNDLE").expect("explicit verified BGE GGUF bundle"),
@@ -738,13 +702,8 @@ async fn compiled_rerank_gguf_cpu_manifest_sdk_and_load_on_first_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "real SQLite executable and explicit verified GRAPHIT_TEST_GEMMA_BUNDLE GGUF weights"]
+#[ignore = "needs GRAPHIT_TEST_GEMMA_BUNDLE GGUF weights and a llama-cpp-2 release that knows gemma-embedding2"]
 async fn compiled_embeddings_gguf_cpu_sdk_cache_and_authority() {
-    use graphit_ai::{
-        embedding::EmbeddingLimits,
-        graphit_embedding::{GraphitEmbeddingInput, GraphitEmbeddings},
-    };
-    use graphit_auth::broker::BrokerEmbeddingService;
     let source_bundle = std::fs::canonicalize(
         std::env::var_os("GRAPHIT_TEST_GEMMA_BUNDLE").expect("explicit verified Gemma GGUF bundle"),
     )
@@ -779,72 +738,24 @@ async fn compiled_embeddings_gguf_cpu_sdk_cache_and_authority() {
     let advertised = &discovery["services"]["embeddings"];
     assert_eq!(advertised["model"], "embeddinggemma2");
     assert!(discovery["services"].get("rerank").is_none());
-    let origin = format!("http://{address}");
-    let endpoint = format!("{origin}/v1/embeddings");
-    let client = BoundedClient::new(
-        ClientPolicy {
-            origin: &origin,
-            allow_loopback_http: true,
-            proxy: None,
-            additional_roots: &[],
-        },
-        Limits {
-            request_body_bytes: 4096,
-            response_body_bytes: 65536,
-            url_bytes: 2048,
-            header_bytes: 8192,
-            header_count: 32,
-            max_in_flight: 1,
-            max_idle_per_host: 1,
-            idle_timeout: Duration::from_secs(1),
-            max_certificates: 1,
-            max_certificate_bytes: 4096,
-        },
-    )
-    .unwrap();
-    let service = BrokerEmbeddingService {
-        endpoint: endpoint.clone(),
-        identity: BrokerModelIdentity {
-            model: advertised["model"].as_str().unwrap().into(),
-            model_revision: advertised["model_revision"].as_str().unwrap().into(),
-            recipe: advertised["recipe"].as_str().unwrap().into(),
-            service_revision: advertised["revision"].as_str().unwrap().into(),
-        },
-        dimensions: 768,
-        max_batch: advertised["max_batch"]
-            .as_u64()
-            .unwrap()
-            .try_into()
-            .unwrap(),
-        max_input_bytes: advertised["max_input_bytes"]
-            .as_u64()
-            .unwrap()
-            .try_into()
-            .unwrap(),
-    };
-    let sdk = GraphitEmbeddings::new(
-        &client,
-        &service,
-        EmbeddingLimits::new(8, 4096, 768, 6144, 8, 4096, 65536).unwrap(),
-    )
-    .unwrap();
-    let mut headers = HeaderMap::new();
-    let mut auth =
-        axum::http::HeaderValue::from_str(&format!("Bearer {}", token.as_str())).unwrap();
-    auth.set_sensitive(true);
-    headers.insert("authorization", auth);
-    let cancel = Cancellation::default();
-    let vectors = sdk
-        .embed_guarded(
-            &["Paris is the capital of France."],
-            GraphitEmbeddingInput::Document,
-            &headers,
-            InferenceContext::new(&cancel, Instant::now() + Duration::from_secs(30)),
-            &mut || Ok::<(), std::convert::Infallible>(()),
+    let endpoint = format!("http://{address}/v1/embeddings");
+    let first = http
+        .post(&endpoint)
+        .bearer_auth(token.as_str())
+        .header("content-type", "application/json")
+        .body(
+            json!({"input":["Paris is the capital of France."],"input_type":"document"})
+                .to_string(),
         )
+        .send()
         .await
-        .unwrap()
-        .into_vectors();
+        .unwrap();
+    assert_eq!(first.status().as_u16(), 200);
+    assert_eq!(first.headers()["x-graphit-cache"], "MISS");
+    let first = read_json(first).await;
+    assert_eq!(first["graphit"]["revision"], advertised["revision"]);
+    let vectors: Vec<Vec<f64>> =
+        vec![serde_json::from_value(first["data"][0]["embedding"].clone()).unwrap()];
     assert_eq!(vectors.len(), 1);
     assert_eq!(vectors[0].len(), 768);
     assert!(vectors[0].iter().all(|value| value.is_finite()));

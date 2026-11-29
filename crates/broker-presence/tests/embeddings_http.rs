@@ -22,13 +22,9 @@ use axum::{
 use broker_control::{
     BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, EmbeddingCacheLimits,
 };
-use broker_presence::{
-    EmbeddingBackend, EmbeddingsHttpConfig, RemoteEmbeddingsConfig, disabled_embeddings_router,
-    embeddings_router,
-};
+use broker_models::{EmbeddingBackend, GoogleFamily, HttpClient, HttpOptions, RemoteEmbeddings};
+use broker_presence::{EmbeddingsHttpConfig, disabled_embeddings_router, embeddings_router};
 use broker_test_support::oidc as transport;
-use graphit_ai::{embedding::EmbeddingLimits, google_embedding::GoogleFamily};
-use graphit_http::client::{BoundedClient, ClientPolicy, Limits};
 use opaque::{Fixture, n};
 use serde_json::{Value, json};
 use std::sync::{
@@ -183,30 +179,17 @@ impl Peer {
             join,
         }
     }
-    fn configuration(&self, protocol: &str, headers: HeaderMap) -> RemoteEmbeddingsConfig {
-        let client = BoundedClient::new(
-            ClientPolicy {
-                origin: &self.origin,
-                allow_loopback_http: true,
-                proxy: None,
-                additional_roots: &[],
-            },
-            Limits {
-                request_body_bytes: 4096,
-                response_body_bytes: 16384,
-                url_bytes: 2048,
-                header_bytes: 4096,
-                header_count: 32,
-                max_in_flight: 2,
-                max_idle_per_host: 2,
-                idle_timeout: Duration::from_secs(1),
-                max_certificates: 1,
-                max_certificate_bytes: 4096,
-            },
-        )
+    fn configuration(&self, protocol: &str, headers: HeaderMap) -> RemoteEmbeddings {
+        let client = HttpClient::new(HttpOptions {
+            request_body_bytes: 4096,
+            response_body_bytes: 16384,
+            max_in_flight: 2,
+            allow_loopback_http: true,
+            ..HttpOptions::default()
+        })
         .unwrap();
         let google = self.state.family == "google";
-        RemoteEmbeddingsConfig {
+        RemoteEmbeddings {
             client,
             protocol: protocol.into(),
             endpoint: format!(
@@ -230,16 +213,8 @@ impl Peer {
             request_dimensions: (protocol == "openai-compatible").then_some(2),
             google_family: google.then_some(GoogleFamily::Gemini2),
             headers,
-            limits: EmbeddingLimits::new(
-                8,
-                64 + 8 * GoogleFamily::Gemini2.max_input_prefix_bytes(),
-                2,
-                16,
-                2,
-                4096,
-                16384,
-            )
-            .unwrap(),
+            max_batch: 2,
+            max_input_bytes: 64 + 8 * GoogleFamily::Gemini2.max_input_prefix_bytes(),
         }
     }
     fn backend(&self, protocol: &str, headers: HeaderMap) -> Arc<EmbeddingBackend> {
@@ -301,7 +276,6 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
             7 => {
                 remote.dimensions = 3;
                 remote.request_dimensions = Some(3);
-                remote.limits = EmbeddingLimits::new(8, 64, 3, 24, 2, 4096, 16384).unwrap();
                 http.dimensions = n(3);
                 http.cache_limits.dimensions = n(3);
                 peer.state.width.store(3, Ordering::SeqCst);

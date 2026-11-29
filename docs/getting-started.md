@@ -117,11 +117,13 @@ The Broker can run embeddings and rerank locally with GGUF models:
 | Embeddings | `gguf-embeddinggemma2` | EmbeddingGemma 2 |
 | Rerank | `gguf-bge-reranker-v2-m3` | BAAI bge-reranker-v2-m3, F16 |
 
-The Broker does not download models. Provision a bundle directory with the GGUF weights
-and a typed manifest that declares the model ID, revision, artifact digests and recipe, then
-point `upstream.directory`, `upstream.manifest_file` and `upstream.model` at it. Startup
-validates the manifest; weights are verified and loaded on the first uncached request and
-unloaded after `idle_timeout_seconds` (default 300) without inference.
+The models run inside the Broker process on llama.cpp. The Broker does not download them.
+Provision a bundle directory with the GGUF weights and a typed manifest that declares the
+model ID, revision, artifact digests and recipe, then point `upstream.directory`,
+`upstream.manifest_file` and `upstream.model` at it. Startup validates the manifest; weights
+are verified and loaded on the first uncached request and unloaded after
+`idle_timeout_seconds` (default 300) without inference. See
+[local models](configuration.md#local-models) for how they run.
 
 `upstream.device` is `cpu` by default. `auto` uses a supported GPU when one is available
 and falls back to CPU; `cuda` and `metal` require that backend. `threads` defaults to half

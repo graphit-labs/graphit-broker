@@ -1,7 +1,6 @@
-//! Rerank HTTP over current SQL capability admission and the existing inference owner.
+//! `POST /v1/rerank`: authenticated reranking with a per-caller response cache.
 mod request;
 
-use crate::{RerankBackend, RerankBackendError, RerankResult};
 use axum::{
     Router,
     body::Body,
@@ -14,8 +13,7 @@ use broker_control::{
     Control, Error as ModelAdmissionError, ErrorKind, ModelAdmission, ModelKind,
     new_admin_request_id,
 };
-use graphit_ai::context::InferenceContext;
-use graphit_core::file_lock::Cancellation;
+use broker_models::{RerankBackend, RerankResult};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -178,19 +176,11 @@ fn admission_error(error: ModelAdmissionError) -> WireError {
         _ => WireError::AuthorizationUnavailable,
     }
 }
-fn check(proof: &mut ModelAdmission, cancel: &Cancellation) -> Result<(), WireError> {
-    proof.check().map_err(admission_error)?;
-    if cancel.is_cancelled() {
-        return Err(WireError::Upstream);
-    }
-    Ok(())
+fn check(proof: &mut ModelAdmission) -> Result<(), WireError> {
+    proof.check().map_err(admission_error)
 }
-fn check_owner(
-    backend: &RerankBackend,
-    proof: &mut ModelAdmission,
-    cancel: &Cancellation,
-) -> Result<(), WireError> {
-    check(proof, cancel)?;
+fn check_owner(backend: &RerankBackend, proof: &mut ModelAdmission) -> Result<(), WireError> {
+    check(proof)?;
     if backend.closed() {
         return Err(WireError::Upstream);
     }
@@ -202,8 +192,7 @@ async fn handle(State(state): State<Arc<RerankState>>, request: Request) -> Resp
         Err(_) => return error_response(WireError::Upstream, None),
     };
     let original = Instant::now() + state.config.request_timeout;
-    let cancel = crate::http::RequestCancellation(Cancellation::default());
-    serve(&state, request, original, &cancel.0)
+    serve(&state, request, original)
         .await
         .unwrap_or_else(|e| error_response(e, Some(&id)))
 }
@@ -211,7 +200,6 @@ async fn serve(
     state: &RerankState,
     request: Request,
     original: Instant,
-    cancel: &Cancellation,
 ) -> Result<Response, WireError> {
     let authorization =
         crate::http::optional_bearer(request.headers()).map_err(|()| WireError::Authentication)?;
@@ -219,39 +207,29 @@ async fn serve(
     let mut proof = authorize(state, raw, original)
         .await
         .map_err(admission_error)?;
-    check_owner(&state.backend, &mut proof, cancel)?;
+    check_owner(&state.backend, &mut proof)?;
     let read = tokio::time::timeout_at(
         proof.deadline().into(),
         axum::body::to_bytes(request.into_body(), state.config.request_body_bytes.get()),
     )
     .await;
-    check_owner(&state.backend, &mut proof, cancel)?;
+    check_owner(&state.backend, &mut proof)?;
     let bytes = read
         .map_err(|_| WireError::Upstream)?
         .map_err(|_| WireError::TooLarge)?;
-    let input = request::decode(&bytes, &state.config, &mut proof, cancel)?;
-    let key = cache_key(state, &input, &mut proof, cancel)?;
+    let input = request::decode(&bytes, &state.config, &mut proof)?;
+    let key = cache_key(state, &input, &mut proof)?;
     let hit = state.cache.get(&key);
-    check_owner(&state.backend, &mut proof, cancel)?;
+    check_owner(&state.backend, &mut proof)?;
     let (results, was_hit) = match hit {
         Some(results) => (results, true),
         None => {
-            let context = InferenceContext::new(cancel, proof.deadline());
             let result = state
                 .backend
-                .infer_guarded(
-                    input.query,
-                    input.documents,
-                    input.top_n,
-                    context,
-                    &mut || proof.check(),
-                )
+                .rerank(input.query, input.documents, input.top_n, proof.deadline())
                 .await;
             let results = match result {
                 Ok(results) => results,
-                Err(RerankBackendError::Admission { source, .. }) => {
-                    return Err(admission_error(source));
-                }
                 Err(error) => {
                     if error.temporal() {
                         proof.check().map_err(admission_error)?;
@@ -259,12 +237,12 @@ async fn serve(
                     return Err(WireError::Upstream);
                 }
             };
-            check_owner(&state.backend, &mut proof, cancel)?;
+            check_owner(&state.backend, &mut proof)?;
             (Arc::new(results), false)
         }
     };
     // Refresh SQL after computation/HIT; retain the first genuine authentication cutoff.
-    check_owner(&state.backend, &mut proof, cancel)?;
+    check_owner(&state.backend, &mut proof)?;
     let captured_cutoff = proof.deadline();
     let mut fresh = match authorize(state, raw, captured_cutoff).await {
         Ok(fresh) => fresh,
@@ -275,15 +253,15 @@ async fn serve(
             return Err(admission_error(error));
         }
     };
-    check_current(state, &mut proof, &mut fresh, cancel)?;
+    check_current(state, &mut proof, &mut fresh)?;
     if fresh.cache_scope() != proof.cache_scope() {
         return Err(WireError::Authentication);
     }
-    let bytes = encode(state, &results, &mut proof, &mut fresh, cancel)?;
+    let bytes = encode(state, &results, &mut proof, &mut fresh)?;
     if !was_hit && !state.config.cache_ttl.is_zero() && state.config.cache_entries > 0 {
         state.cache.insert(key, results);
     }
-    check_current(state, &mut proof, &mut fresh, cancel)?;
+    check_current(state, &mut proof, &mut fresh)?;
     let mut response = Response::new(Body::from(bytes));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -302,7 +280,6 @@ fn cache_key(
     state: &RerankState,
     input: &request::Decoded,
     proof: &mut ModelAdmission,
-    cancel: &Cancellation,
 ) -> Result<[u8; 32], WireError> {
     let mut hash = Sha256::new();
     hash.update(b"graphit-rerank-response-v1");
@@ -317,18 +294,18 @@ fn cache_key(
         &state.config.recipe,
         &input.query,
     ] {
-        check_owner(&state.backend, proof, cancel)?;
+        check_owner(&state.backend, proof)?;
         hash.update((part.len() as u64).to_le_bytes());
         hash.update(part.as_bytes());
     }
     hash.update((input.top_n as u64).to_le_bytes());
     hash.update((input.documents.len() as u64).to_le_bytes());
     for doc in &input.documents {
-        check_owner(&state.backend, proof, cancel)?;
+        check_owner(&state.backend, proof)?;
         hash.update((doc.len() as u64).to_le_bytes());
         hash.update(doc.as_bytes());
     }
-    check_owner(&state.backend, proof, cancel)?;
+    check_owner(&state.backend, proof)?;
     Ok(hash.finalize().into())
 }
 #[derive(Serialize)]
@@ -348,13 +325,12 @@ struct Output<'a> {
     maximum: usize,
     proof: &'a mut ModelAdmission,
     fresh: &'a mut ModelAdmission,
-    cancel: &'a Cancellation,
     backend: &'a RerankBackend,
     error: Option<WireError>,
 }
 impl Write for Output<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let result = check_owner(self.backend, self.proof, self.cancel)
+        let result = check_owner(self.backend, self.proof)
             .and_then(|()| self.fresh.check().map_err(admission_error))
             .and_then(|()| {
                 if self
@@ -386,14 +362,12 @@ fn encode(
     results: &[RerankResult],
     proof: &mut ModelAdmission,
     fresh: &mut ModelAdmission,
-    cancel: &Cancellation,
 ) -> Result<Vec<u8>, WireError> {
     let mut output = Output {
         bytes: Vec::new(),
         maximum: state.config.response_body_bytes.get(),
         proof,
         fresh,
-        cancel,
         backend: &state.backend,
         error: None,
     };
@@ -408,7 +382,7 @@ fn encode(
     };
     serde_json::to_writer(&mut output, &response)
         .map_err(|_| output.error.unwrap_or(WireError::Upstream))?;
-    check_owner(output.backend, output.proof, output.cancel)?;
+    check_owner(output.backend, output.proof)?;
     output.fresh.check().map_err(admission_error)?;
     Ok(output.bytes)
 }
@@ -437,8 +411,7 @@ fn check_current(
     state: &RerankState,
     proof: &mut ModelAdmission,
     fresh: &mut ModelAdmission,
-    cancel: &Cancellation,
 ) -> Result<(), WireError> {
-    check_owner(&state.backend, proof, cancel)?;
+    check_owner(&state.backend, proof)?;
     fresh.check().map_err(admission_error)
 }

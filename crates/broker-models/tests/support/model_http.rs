@@ -1,4 +1,4 @@
-//! Loopback HTTP fixture for the Broker model protocol tests.
+//! Loopback HTTP fixture for the model provider tests.
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::{

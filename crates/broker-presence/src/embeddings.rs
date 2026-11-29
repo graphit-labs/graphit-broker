@@ -1,7 +1,5 @@
-//! Authenticated embeddings over the existing SQL owners and Code inference SDK.
-mod provider;
+//! `POST /v1/embeddings`: authenticated, cached embeddings from the configured provider.
 mod request;
-pub use provider::{EmbeddingBackend, RemoteEmbeddingsConfig};
 
 use axum::{
     Router,
@@ -15,7 +13,7 @@ use broker_control::{
     Control, EmbeddingCacheEntry, EmbeddingCacheKey, EmbeddingCacheLimits,
     EmbeddingCacheProvenance, Error, ErrorKind, ModelAdmission, ModelKind, new_admin_request_id,
 };
-use graphit_core::file_lock::Cancellation;
+use broker_models::{EmbeddingBackend, InputType};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
@@ -44,17 +42,10 @@ pub struct EmbeddingsHttpConfig {
     pub required_scopes: Vec<String>,
     pub cache_limits: EmbeddingCacheLimits,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum InputType {
-    Query,
-    Document,
-}
-impl InputType {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Query => "query",
-            Self::Document => "document",
-        }
+fn input_name(input: InputType) -> &'static str {
+    match input {
+        InputType::Query => "query",
+        InputType::Document => "document",
     }
 }
 struct EmbeddingsState {
@@ -209,15 +200,13 @@ async fn handle(State(state): State<Arc<EmbeddingsState>>, request: Request) -> 
         Err(_) => return error_response(WireError::Upstream, None),
     };
     let original = Instant::now() + state.config.request_timeout;
-    let cancel = crate::http::RequestCancellation(Cancellation::default());
-    let result = serve(&state, request, original, &cancel.0).await;
+    let result = serve(&state, request, original).await;
     result.unwrap_or_else(|error| error_response(error, Some(&request_id)))
 }
 async fn serve(
     state: &EmbeddingsState,
     request: Request,
     original: Instant,
-    cancel: &Cancellation,
 ) -> Result<Response, WireError> {
     let authorization =
         crate::http::optional_bearer(request.headers()).map_err(|()| WireError::Authentication)?;
@@ -233,7 +222,7 @@ async fn serve(
         )
         .await
         .map_err(admission_error)?;
-    check_owner(&state.backend, &mut proof, cancel)?;
+    check_owner(&state.backend, &mut proof)?;
     if state.backend.closed() {
         return Err(WireError::Upstream);
     }
@@ -242,26 +231,18 @@ async fn serve(
         axum::body::to_bytes(request.into_body(), state.config.request_body_bytes.get()),
     )
     .await;
-    check_owner(&state.backend, &mut proof, cancel)?;
+    check_owner(&state.backend, &mut proof)?;
     let bytes = read
         .map_err(|_| WireError::Upstream)?
         .map_err(|_| WireError::TooLarge)?;
-    let request = request::decode(&bytes, &state.config, &mut proof, cancel)?;
-    pipeline(state, request, proof, cancel).await
+    let request = request::decode(&bytes, &state.config, &mut proof)?;
+    pipeline(state, request, proof).await
 }
-fn check(proof: &mut ModelAdmission, cancel: &Cancellation) -> Result<(), WireError> {
-    proof.check().map_err(admission_error)?;
-    if cancel.is_cancelled() {
-        return Err(WireError::Upstream);
-    }
-    Ok(())
+fn check(proof: &mut ModelAdmission) -> Result<(), WireError> {
+    proof.check().map_err(admission_error)
 }
-fn check_owner(
-    backend: &EmbeddingBackend,
-    proof: &mut ModelAdmission,
-    cancel: &Cancellation,
-) -> Result<(), WireError> {
-    check(proof, cancel)?;
+fn check_owner(backend: &EmbeddingBackend, proof: &mut ModelAdmission) -> Result<(), WireError> {
+    check(proof)?;
     if backend.closed() {
         return Err(WireError::Upstream);
     }
@@ -284,7 +265,7 @@ fn namespace(state: &EmbeddingsState, input: InputType) -> [u8; 32] {
         } else {
             "false"
         },
-        input.as_str(),
+        input_name(input),
     ] {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part.as_bytes());
@@ -295,7 +276,6 @@ async fn pipeline(
     state: &EmbeddingsState,
     request: request::Decoded,
     mut proof: ModelAdmission,
-    cancel: &Cancellation,
 ) -> Result<Response, WireError> {
     let mut unique = Vec::new();
     let mut positions = HashMap::new();
@@ -303,7 +283,7 @@ async fn pipeline(
     let mut keys = Vec::new();
     let compatibility = namespace(state, request.input_type);
     for text in request.inputs {
-        check_owner(&state.backend, &mut proof, cancel)?;
+        check_owner(&state.backend, &mut proof)?;
         let digest: [u8; 32] = Sha256::digest(text.as_bytes()).into();
         let index = match positions.entry(digest) {
             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
@@ -325,7 +305,7 @@ async fn pipeline(
     )
     .await;
     // Preserve a non-temporal SQL/COMMIT failure before checking later proof expiry.
-    let mut vectors = cache_result(cached, &mut proof, cancel)?;
+    let mut vectors = cache_result(cached, &mut proof)?;
     let mut misses = Vec::new();
     let mut texts = Vec::new();
     for (index, vector) in vectors.iter().enumerate() {
@@ -338,20 +318,20 @@ async fn pipeline(
     let mut usage = Vec::new();
     let mut first_failure = None;
     if !hit {
-        check_owner(&state.backend, &mut proof, cancel)?;
+        check_owner(&state.backend, &mut proof)?;
         let outcome = state
             .backend
-            .infer(texts, request.input_type, &mut proof, cancel)
+            .embed(texts, request.input_type, proof.deadline())
             .await;
         usage = outcome.usage;
         first_failure = outcome.failure;
         // An already-observed non-temporal upstream error remains first, but the
         // authority boundary still prevents persisting any later completion.
-        if let Err(error) = check_owner(&state.backend, &mut proof, cancel) {
+        if let Err(error) = check_owner(&state.backend, &mut proof) {
             return Err(first_failure
                 .as_ref()
                 .filter(|failure| !failure.temporal())
-                .map_or(error, failure_wire));
+                .map_or(error, |_| WireError::Upstream));
         }
         let mut inserted = Vec::new();
         for (index, vector) in outcome.entries {
@@ -368,14 +348,14 @@ async fn pipeline(
             inserted.push(position);
         }
         if !inserted.is_empty() {
-            if let Err(error) = check_owner(&state.backend, &mut proof, cancel) {
-                return Err(first_failure.as_ref().map_or(error, failure_wire));
+            if let Err(error) = check_owner(&state.backend, &mut proof) {
+                return Err(first_failure.map_or(error, |_| WireError::Upstream));
             }
             let provenance = EmbeddingCacheProvenance {
                 provider: state.backend.protocol(),
                 revision: &state.config.revision,
                 model: state.backend.model(),
-                input_type: request.input_type.as_str(),
+                input_type: input_name(request.input_type),
             };
             let entries: Vec<_> = inserted
                 .into_iter()
@@ -394,18 +374,18 @@ async fn pipeline(
                     .insert_embeddings(state.config.cache_limits, &entries),
             )
             .await;
-            if let Err(error) = cache_result(written, &mut proof, cancel) {
-                return Err(first_failure.as_ref().map_or(error, failure_wire));
+            if let Err(error) = cache_result(written, &mut proof) {
+                return Err(first_failure.map_or(error, |_| WireError::Upstream));
             }
         }
     }
-    if let Some(failure) = first_failure {
-        return Err(failure_wire(&failure));
+    if first_failure.is_some() {
+        return Err(WireError::Upstream);
     }
     if vectors.iter().any(Option::is_none) {
         return Err(WireError::Upstream);
     }
-    check_owner(&state.backend, &mut proof, cancel)?;
+    check_owner(&state.backend, &mut proof)?;
     let data: Vec<_> = order
         .into_iter()
         .enumerate()
@@ -435,7 +415,6 @@ async fn pipeline(
         bytes: Vec::new(),
         maximum: state.config.response_body_bytes.get(),
         proof: &mut proof,
-        cancel,
         backend: &state.backend,
         failure: None,
     };
@@ -443,7 +422,7 @@ async fn pipeline(
         return Err(writer.failure.unwrap_or(WireError::Upstream));
     }
     let bytes = writer.bytes;
-    check_owner(&state.backend, &mut proof, cancel)?;
+    check_owner(&state.backend, &mut proof)?;
     let mut response = Response::new(Body::from(bytes));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -463,12 +442,6 @@ async fn pipeline(
     );
     Ok(response)
 }
-fn failure_wire(failure: &provider::Failure) -> WireError {
-    match failure {
-        provider::Failure::Admission(error, _) => admission_error(error.clone()),
-        _ => WireError::Upstream,
-    }
-}
 /// A cache operation never outlives the caller's authentication.
 async fn until<T>(
     deadline: std::time::Instant,
@@ -478,18 +451,14 @@ async fn until<T>(
         .await
         .unwrap_or_else(|_| Err(Error::deadline()))
 }
-fn cache_result<T>(
-    result: Result<T, Error>,
-    proof: &mut ModelAdmission,
-    cancel: &Cancellation,
-) -> Result<T, WireError> {
+fn cache_result<T>(result: Result<T, Error>, proof: &mut ModelAdmission) -> Result<T, WireError> {
     match result {
         Ok(value) => {
-            check(proof, cancel)?;
+            check(proof)?;
             Ok(value)
         }
         Err(error) if error.code == "deadline" => {
-            check(proof, cancel)?;
+            check(proof)?;
             Err(WireError::Upstream)
         }
         Err(_) => Err(WireError::Upstream),
@@ -527,13 +496,12 @@ struct BoundedWriter<'a> {
     bytes: Vec<u8>,
     maximum: usize,
     proof: &'a mut ModelAdmission,
-    cancel: &'a Cancellation,
     backend: &'a EmbeddingBackend,
     failure: Option<WireError>,
 }
 impl Write for BoundedWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if let Err(error) = check_owner(self.backend, self.proof, self.cancel) {
+        if let Err(error) = check_owner(self.backend, self.proof) {
             self.failure.get_or_insert(error);
             return Err(io::Error::other("embedding operation expired"));
         }

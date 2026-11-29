@@ -7,7 +7,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use broker_control::{Accept, Control, Error, ErrorKind, Principal};
-use graphit_core::file_lock::Cancellation;
 use headers::{Authorization, Header, authorization::Bearer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -119,14 +118,6 @@ pub(crate) fn finish(router: axum::Router) -> axum::Router {
             Error::invalid("method_not_allowed", "method not allowed")
                 .with_status(StatusCode::METHOD_NOT_ALLOWED)
         })
-}
-
-/// Cancels a request's in-flight work when the handler future is dropped.
-pub(crate) struct RequestCancellation(pub(crate) Cancellation);
-impl Drop for RequestCancellation {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
 }
 
 /// A router layer that marks every response `Cache-Control: no-store`.

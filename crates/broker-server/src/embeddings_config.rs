@@ -1,23 +1,11 @@
-//! Captured native embeddings configuration and verified provider preparation.
+//! The `services.embeddings` configuration and the provider settings shared with rerank.
 use super::*;
 use broker_control::EmbeddingCacheLimits;
-use broker_presence::{
-    EmbeddingBackend, EmbeddingsHttpConfig, LocalEmbeddingConfig, RemoteEmbeddingsConfig,
+use broker_models::{
+    Device, EmbeddingBackend, GoogleFamily, HttpClient, HttpOptions, LocalModel, LocalOptions,
+    Manifest, ManifestLimits, RemoteEmbeddings, Task,
 };
-use graphit_ai::{
-    context::InferenceContext,
-    embedding::EmbeddingLimits,
-    google_embedding::GoogleFamily,
-    local_execution::LocalProvider,
-    model_artifact::GgufModelSource,
-    model_manifest::{
-        ArtifactFormat, GemmaPrecision, ManifestLimits, ModelBackend, ModelManifest,
-        decode_manifest,
-    },
-    native_embedding::{NativeEmbeddingOptions, NativeWeightPrecision},
-};
-use graphit_core::file_lock::Cancellation;
-use graphit_http::client::{BoundedClient, ClientPolicy, Limits};
+use broker_presence::EmbeddingsHttpConfig;
 use serde::Serialize;
 
 #[derive(Deserialize)]
@@ -77,7 +65,7 @@ pub(super) struct Upstream {
     pub(super) device: Option<String>,
     #[serde(default)]
     pub(super) device_id: i32,
-    pub(super) manifest_limits: Option<ManifestBounds>,
+    pub(super) manifest_limits: Option<ManifestLimits>,
 }
 impl Upstream {
     /// The provider API-key header: `x-goog-api-key` for Google, otherwise a bearer
@@ -128,112 +116,60 @@ impl Upstream {
         result.insert(name, value);
         Ok(result)
     }
+    /// A local model takes no remote settings; a remote one no local settings.
+    pub(super) fn check_kind(&self, local: bool) -> Result<(), ServerError> {
+        let remote_set = self.url.is_some()
+            || self.api_key.is_some()
+            || self.api_key_header.is_some()
+            || self.api_key_scheme.is_some()
+            || self.send_dimensions
+            || self.transport.is_some()
+            || self.model_revision.is_some();
+        let local_set = self.directory.is_some()
+            || self.manifest_file.is_some()
+            || self.max_artifact_bytes.is_some()
+            || self.threads.is_some()
+            || self.queue_capacity.is_some()
+            || self.idle_timeout_seconds.is_some()
+            || self.device.is_some()
+            || self.device_id != 0
+            || self.manifest_limits.is_some();
+        if (local && remote_set) || (!local && local_set) {
+            return Err(ServerError::Configuration);
+        }
+        Ok(())
+    }
 }
+/// The HTTP client settings of one remote provider. Unset values take the defaults of
+/// [`HttpOptions`].
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Transport {
-    pub(super) request_body_bytes: NonZeroUsize,
-    pub(super) response_body_bytes: NonZeroUsize,
-    pub(super) url_bytes: NonZeroUsize,
-    pub(super) header_bytes: NonZeroUsize,
-    pub(super) header_count: NonZeroUsize,
-    pub(super) max_in_flight: NonZeroUsize,
-    pub(super) max_idle_per_host: NonZeroUsize,
-    pub(super) idle_timeout: Budget,
-    pub(super) max_certificates: NonZeroUsize,
-    pub(super) max_certificate_bytes: NonZeroUsize,
+    pub(super) request_body_bytes: Option<NonZeroUsize>,
+    pub(super) response_body_bytes: Option<NonZeroUsize>,
+    url_bytes: Option<NonZeroUsize>,
+    header_bytes: Option<NonZeroUsize>,
+    header_count: Option<NonZeroUsize>,
+    max_in_flight: Option<NonZeroUsize>,
+    max_idle_per_host: Option<NonZeroUsize>,
+    idle_timeout: Option<Budget>,
+    max_certificates: Option<NonZeroUsize>,
+    max_certificate_bytes: Option<NonZeroUsize>,
     #[serde(default)]
-    pub(super) allow_loopback_http: bool,
-    pub(super) ca_file: Option<PathBuf>,
-}
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ManifestBounds {
-    pub(super) max_manifest_bytes: NonZeroUsize,
-    pub(super) max_artifacts: NonZeroUsize,
-    pub(super) max_role_bytes: NonZeroUsize,
-    pub(super) max_relative_path_bytes: NonZeroUsize,
-    pub(super) max_id_bytes: NonZeroUsize,
-    pub(super) max_revision_bytes: NonZeroUsize,
-    pub(super) max_dimension: NonZeroU64,
-    pub(super) max_tokens: NonZeroU64,
-}
-impl ManifestBounds {
-    pub(super) fn limits(&self) -> ManifestLimits {
-        ManifestLimits {
-            max_manifest_bytes: self.max_manifest_bytes.get(),
-            max_artifacts: self.max_artifacts.get(),
-            max_role_bytes: self.max_role_bytes.get(),
-            max_relative_path_bytes: self.max_relative_path_bytes.get(),
-            max_id_bytes: self.max_id_bytes.get(),
-            max_revision_bytes: self.max_revision_bytes.get(),
-            max_dimension: self.max_dimension.get(),
-            max_tokens: self.max_tokens.get(),
-        }
-    }
+    allow_loopback_http: bool,
+    ca_file: Option<PathBuf>,
 }
 #[derive(Clone, Serialize)]
 pub(super) struct ServicesView {
     #[serde(skip_serializing_if = "Option::is_none")]
-    embeddings: Option<EmbeddingsView>,
+    embeddings: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rerank: Option<serde_json::Value>,
-}
-#[derive(Clone, Serialize)]
-struct EmbeddingsView {
-    enabled: bool,
-    revision: String,
-    model: String,
-    model_revision: String,
-    recipe: String,
-    dimensions: NonZeroUsize,
-    max_batch: NonZeroUsize,
-    max_input_bytes: NonZeroUsize,
-    request_timeout: admin_config_view::Time,
-    required_scopes: Vec<String>,
-    request_body_bytes: NonZeroUsize,
-    response_body_bytes: NonZeroUsize,
-    identity_json_bytes: NonZeroUsize,
-    grants_json_bytes: NonZeroUsize,
-    vector_json_bytes: NonZeroUsize,
-    metadata_bytes: NonZeroUsize,
-    upstream: UpstreamView,
-}
-#[derive(Clone, Serialize)]
-struct UpstreamView {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    transport: Option<TransportView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    manifest_limits: Option<ManifestBounds>,
-    protocol: String,
-    model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    url: Option<String>,
-    api_key: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api_key_header: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api_key_scheme: Option<String>,
-    send_dimensions: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    directory: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    manifest_file: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    max_artifact_bytes: Option<NonZeroU64>,
-    threads: Option<NonZeroU32>,
-    queue_capacity: Option<NonZeroUsize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    idle_timeout_seconds: Option<NonZeroU64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    device: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    device_id: Option<i32>,
 }
 pub(crate) struct PreparedEmbeddings {
     pub http: EmbeddingsHttpConfig,
     pub backend: Arc<EmbeddingBackend>,
-    pub(super) view: ServicesView,
+    pub(super) view: serde_json::Value,
 }
 pub(super) fn required<T>(value: Option<T>) -> Result<T, ServerError> {
     value.ok_or(ServerError::Configuration)
@@ -242,27 +178,6 @@ pub(super) fn nz(value: usize) -> Result<NonZeroUsize, ServerError> {
     let value = NonZeroUsize::new(value).ok_or(ServerError::Configuration)?;
     presence_sql_cap(value)?;
     Ok(value)
-}
-fn sdk_limits(
-    batch: NonZeroUsize,
-    input: NonZeroUsize,
-    dimensions: usize,
-    request: usize,
-    response: usize,
-) -> Result<EmbeddingLimits, ServerError> {
-    EmbeddingLimits::new(
-        batch.get(),
-        input.get(),
-        dimensions,
-        batch
-            .get()
-            .checked_mul(dimensions)
-            .ok_or(ServerError::Configuration)?,
-        batch.get(),
-        request,
-        response,
-    )
-    .map_err(|_| ServerError::Configuration)
 }
 fn safe_model(model: &str) -> bool {
     !model.is_empty()
@@ -278,6 +193,8 @@ pub(super) fn google(protocol: &str) -> bool {
         "google" | "google-embed-content-v1beta" | "gemini" | "gemini-embed-content-v1beta"
     )
 }
+/// The single and batch endpoints, the `models/<name>` resource and the family of a
+/// Google model under `endpoint`.
 pub(super) fn google_endpoints(
     endpoint: &str,
     model: &str,
@@ -301,36 +218,138 @@ pub(super) fn google_endpoints(
         .strip_suffix(":batchEmbedContents")
         .ok_or(ServerError::Configuration)?;
     single.set_path(&format!("{path}:embedContent"));
-    let family = if model.to_ascii_lowercase().starts_with("gemini-embedding-2") {
-        GoogleFamily::Gemini2
+    Ok((
+        single.into(),
+        batch.into(),
+        resource,
+        GoogleFamily::of(model),
+    ))
+}
+
+/// A remote embedding provider from `upstream`, sending up to `max_batch` texts per request.
+/// One call embeds at most `max_texts` texts of `max_input_bytes` before protocol prefixes.
+pub(super) fn remote_embeddings(
+    upstream: Upstream,
+    base: &Path,
+    dimensions: usize,
+    max_batch: usize,
+    max_texts: usize,
+    max_input_bytes: usize,
+) -> Result<RemoteEmbeddings, ServerError> {
+    let headers = upstream.api_key_headers()?;
+    let endpoint = required(upstream.url)?;
+    let client = required(upstream.transport)?.client(base, &endpoint, &headers)?;
+    let (endpoint, batch_endpoint, model, family) = if google(&upstream.protocol) {
+        let (one, batch, model, family) = google_endpoints(&endpoint, &upstream.model)?;
+        (one, Some(batch), model, Some(family))
     } else {
-        GoogleFamily::Gemini1
+        (endpoint, None, upstream.model, None)
     };
-    Ok((single.into(), batch.into(), resource, family))
-}
-pub(super) fn local_provider(value: Option<&str>) -> Result<LocalProvider, ServerError> {
-    match value.unwrap_or("cpu") {
-        "cpu" => Ok(LocalProvider::CPU),
-        "cuda" => Ok(LocalProvider::CUDA),
-        "metal" => Ok(LocalProvider::Metal),
-        "auto" => Ok(LocalProvider::Auto),
-        _ => Err(ServerError::Configuration),
-    }
-}
-pub(super) fn local_threads(value: Option<NonZeroU32>) -> Result<NonZeroU32, ServerError> {
-    match value {
-        Some(value) => Ok(value),
-        None => NonZeroU32::new(
-            u32::try_from(
-                std::thread::available_parallelism()
-                    .map_err(|_| ServerError::Configuration)?
-                    .get()
-                    .div_ceil(2),
+    let prefix = family.map_or(0, GoogleFamily::max_input_prefix_bytes);
+    Ok(RemoteEmbeddings {
+        client,
+        protocol: upstream.protocol,
+        endpoint,
+        batch_endpoint,
+        model,
+        dimensions,
+        request_dimensions: upstream.send_dimensions.then_some(dimensions),
+        google_family: family,
+        headers,
+        max_batch,
+        max_input_bytes: max_input_bytes
+            .checked_add(
+                max_texts
+                    .checked_mul(prefix)
+                    .ok_or(ServerError::Configuration)?,
             )
-            .map_err(|_| ServerError::Configuration)?,
-        )
-        .ok_or(ServerError::Configuration),
+            .ok_or(ServerError::Configuration)?,
+    })
+}
+
+/// A verified local model bundle and its administrative description.
+pub(super) struct Local {
+    pub(super) model: Arc<LocalModel>,
+    pub(super) manifest: Manifest,
+    /// The canonical manifest JSON, the identity of the model.
+    pub(super) identity: Vec<u8>,
+    pub(super) recipe: String,
+    pub(super) view: serde_json::Value,
+}
+/// Reads the bundle manifest of `upstream`, which must describe `model` for the given task.
+pub(super) fn local_model(
+    upstream: Upstream,
+    base: &Path,
+    embedding: bool,
+) -> Result<Local, ServerError> {
+    let bundle = resolve(base, required(upstream.directory)?)?
+        .canonicalize()
+        .map_err(|_| ServerError::ConfigurationIo)?;
+    let manifest_path = resolve(base, required(upstream.manifest_file)?)?;
+    let limits = upstream.manifest_limits.unwrap_or_default();
+    let bytes = read_bounded(
+        &manifest_path,
+        limits.max_manifest_bytes,
+        ServerError::ConfigurationIo,
+    )?;
+    let manifest = Manifest::decode(&bytes, &limits).map_err(|_| ServerError::Configuration)?;
+    if manifest.id != upstream.model || embedding != matches!(manifest.task, Task::Embedding { .. })
+    {
+        return Err(ServerError::Configuration);
     }
+    let maximum_bytes = required(upstream.max_artifact_bytes)?.get();
+    let device_name = upstream.device.as_deref().unwrap_or("cpu");
+    let device = match device_name {
+        "cpu" => Device::Cpu,
+        "cuda" => Device::Cuda,
+        "metal" => Device::Metal,
+        "auto" => Device::Auto,
+        _ => return Err(ServerError::Configuration),
+    };
+    let device_id = u32::try_from(upstream.device_id).map_err(|_| ServerError::Configuration)?;
+    let threads = match upstream.threads {
+        Some(threads) => threads,
+        None => std::thread::available_parallelism()
+            .ok()
+            .and_then(|n| NonZeroU32::new(u32::try_from(n.get().div_ceil(2)).ok()?))
+            .ok_or(ServerError::Configuration)?,
+    };
+    let queue = upstream
+        .queue_capacity
+        .unwrap_or(NonZeroUsize::new(8).expect("nonzero"));
+    let idle_timeout = local_idle_timeout(upstream.idle_timeout_seconds)?;
+    let model = LocalModel::new(LocalOptions {
+        name: manifest.id.clone(),
+        bundle: bundle.clone(),
+        file: manifest.path.clone(),
+        sha256: manifest.sha256,
+        minimum_bytes: manifest.minimum_bytes,
+        maximum_bytes,
+        max_tokens: manifest.max_tokens,
+        task: manifest.task,
+        threads,
+        device,
+        device_id,
+        queue,
+        idle_timeout,
+    })
+    .map_err(|_| ServerError::Configuration)?;
+    let identity = local_identity(&bytes)?;
+    let recipe = local_recipe(&bytes, upstream.recipe)?;
+    let view = serde_json::json!({
+        "protocol": upstream.protocol, "model": manifest.id, "directory": bundle,
+        "manifest_file": manifest_path, "max_artifact_bytes": maximum_bytes,
+        "threads": threads, "queue_capacity": queue,
+        "idle_timeout_seconds": idle_timeout.as_secs(), "device": device_name,
+        "device_id": device_id, "manifest_limits": limits,
+    });
+    Ok(Local {
+        model,
+        manifest,
+        identity,
+        recipe,
+        view,
+    })
 }
 pub(super) fn local_idle_timeout(value: Option<NonZeroU64>) -> Result<Duration, ServerError> {
     let timeout = Duration::from_secs(value.map_or(300, NonZeroU64::get));
@@ -338,30 +357,6 @@ pub(super) fn local_idle_timeout(value: Option<NonZeroU64>) -> Result<Duration, 
         .checked_add(timeout)
         .ok_or(ServerError::Configuration)?;
     Ok(timeout)
-}
-pub(super) fn gguf_source(
-    manifest: &ModelManifest,
-    role: &str,
-    root: PathBuf,
-    maximum_bytes: u64,
-) -> Result<GgufModelSource, ServerError> {
-    let artifact = manifest
-        .artifacts
-        .iter()
-        .find(|a| a.role == role && a.required && a.format == ArtifactFormat::Gguf)
-        .ok_or(ServerError::Configuration)?;
-    if artifact.minimum_bytes > maximum_bytes {
-        return Err(ServerError::Configuration);
-    }
-    Ok(GgufModelSource {
-        model: manifest.id.clone(),
-        revision: manifest.revision.clone(),
-        root,
-        path: artifact.path.clone(),
-        minimum_bytes: artifact.minimum_bytes,
-        maximum_bytes,
-        sha256: artifact.digest,
-    })
 }
 pub(super) fn local_identity(manifest: &[u8]) -> Result<Vec<u8>, ServerError> {
     let manifest: serde_json::Value =
@@ -379,14 +374,35 @@ pub(super) fn local_recipe(
     if let Some(recipe) = declared {
         return declared_metadata(recipe);
     }
-    let bytes = local_identity(manifest)?;
-    use std::fmt::Write;
-    let mut recipe = String::with_capacity(81);
-    recipe.push_str("gguf-manifest-v1:");
-    for byte in Sha256::digest(bytes) {
-        write!(&mut recipe, "{byte:02x}").expect("writing a digest to String");
+    let digest = Sha256::digest(local_identity(manifest)?);
+    Ok(format!("gguf-manifest-v1:{}", hex(&digest)))
+}
+pub(super) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+/// The view of a remote upstream: everything but the API key, which is only marked.
+pub(super) fn remote_view(
+    upstream: &Upstream,
+    base: &Path,
+) -> Result<serde_json::Value, ServerError> {
+    let mut view = serde_json::json!({
+        "protocol": upstream.protocol, "model": upstream.model,
+        "api_key": upstream.api_key.as_ref().map(admin_config_view::secret_marker).unwrap_or(""),
+        "send_dimensions": upstream.send_dimensions,
+    });
+    for (key, value) in [
+        ("url", upstream.url.as_deref()),
+        ("api_key_header", upstream.api_key_header.as_deref()),
+        ("api_key_scheme", upstream.api_key_scheme.as_deref()),
+    ] {
+        if let Some(value) = value {
+            view[key] = serde_json::json!(value);
+        }
     }
-    Ok(recipe)
+    if let Some(transport) = &upstream.transport {
+        view["transport"] = transport.view(base)?;
+    }
+    Ok(view)
 }
 impl ServicesView {
     pub(super) fn combined(
@@ -397,29 +413,16 @@ impl ServicesView {
             return None;
         }
         Some(Self {
-            embeddings: embeddings.and_then(|e| e.view.embeddings.clone()),
+            embeddings: embeddings.map(|e| e.view.clone()),
             rerank: rerank.map(|r| r.view.clone()),
         })
     }
 }
 impl Services {
-    pub(super) fn needs_native_sdk(&self) -> bool {
-        self.embeddings.as_ref().is_some_and(|c| {
-            c.enabled
-                && c.upstream.as_ref().is_some_and(|u| {
-                    u.protocol
-                        .trim()
-                        .eq_ignore_ascii_case("gguf-embeddinggemma2")
-                })
-        }) || self.rerank.as_ref().is_some_and(|c| c.needs_native_sdk())
-    }
-    pub(super) async fn prepare_all(
+    pub(super) fn prepare_all(
         self,
-        snapshot_parent: Option<Arc<PathBuf>>,
         base: &Path,
         audience: &str,
-        startup_timeout: Duration,
-        shutdown_timeout: Duration,
     ) -> Result<
         (
             Option<PreparedEmbeddings>,
@@ -427,62 +430,19 @@ impl Services {
         ),
         ServerError,
     > {
-        Instant::now()
-            .checked_add(shutdown_timeout)
-            .ok_or(ServerError::Configuration)?;
         let embeddings = match self.embeddings.filter(|c| c.enabled) {
-            Some(c) => Some(
-                c.prepare(
-                    snapshot_parent.clone(),
-                    base,
-                    audience,
-                    startup_timeout,
-                    shutdown_timeout,
-                )
-                .await?,
-            ),
+            Some(c) => Some(c.prepare(base, audience)?),
             None => None,
         };
         let rerank = match self.rerank.filter(|c| c.enabled) {
-            Some(c) => match c
-                .prepare(
-                    snapshot_parent,
-                    base,
-                    audience,
-                    startup_timeout,
-                    shutdown_timeout,
-                )
-                .await
-            {
-                Ok(prepared) => Some(prepared),
-                Err(error) => {
-                    if let Some(embedding) = &embeddings {
-                        let cancel = Cancellation::default();
-                        let end = Instant::now()
-                            .checked_add(startup_timeout)
-                            .ok_or(ServerError::Configuration)?;
-                        let _ = embedding
-                            .backend
-                            .shutdown(InferenceContext::new(&cancel, end))
-                            .await;
-                    }
-                    return Err(error);
-                }
-            },
+            Some(c) => Some(c.prepare(base, audience)?),
             None => None,
         };
         Ok((embeddings, rerank))
     }
 }
 impl Embeddings {
-    async fn prepare(
-        self,
-        snapshot_parent: Option<Arc<PathBuf>>,
-        base: &Path,
-        audience: &str,
-        startup_timeout: Duration,
-        shutdown_timeout: Duration,
-    ) -> Result<PreparedEmbeddings, ServerError> {
+    fn prepare(self, base: &Path, audience: &str) -> Result<PreparedEmbeddings, ServerError> {
         let scopes = required(self.required_scopes)?;
         presence_scopes(&scopes, true)?;
         let max_batch = nz(if self.max_batch == 0 {
@@ -511,207 +471,50 @@ impl Embeddings {
         let mut upstream = required(self.upstream)?;
         upstream.protocol = upstream.protocol.trim().to_ascii_lowercase();
         let local = upstream.protocol == "gguf-embeddinggemma2";
-        let mut view = UpstreamView {
-            transport: upstream
-                .transport
-                .as_ref()
-                .map(|t| t.view(base))
-                .transpose()?,
-            manifest_limits: upstream.manifest_limits.clone(),
-            protocol: upstream.protocol.clone(),
-            model: upstream.model.clone(),
-            url: upstream.url.clone(),
-            api_key: upstream
-                .api_key
-                .as_ref()
-                .map(admin_config_view::secret_marker)
-                .unwrap_or(""),
-            api_key_header: upstream.api_key_header.clone(),
-            api_key_scheme: upstream.api_key_scheme.clone(),
-            send_dimensions: upstream.send_dimensions,
-            directory: None,
-            manifest_file: None,
-            max_artifact_bytes: upstream.max_artifact_bytes,
-            threads: upstream.threads,
-            queue_capacity: upstream.queue_capacity,
-            idle_timeout_seconds: upstream.idle_timeout_seconds,
-            device: None,
-            device_id: None,
-        };
-        let (backend, revision, model_revision, recipe) = if local {
-            if upstream.model_revision.is_some() {
+        upstream.check_kind(local)?;
+        let (backend, revision, model_revision, recipe, view) = if local {
+            declared_metadata(upstream.model.clone())?;
+            let Local {
+                model,
+                manifest,
+                identity,
+                recipe,
+                view,
+            } = local_model(upstream, base, true)?;
+            if self.dimensions != 0 && Some(self.dimensions) != model.dimensions() {
                 return Err(ServerError::Configuration);
             }
-            if upstream.url.is_some()
-                || upstream.api_key.is_some()
-                || upstream.api_key_header.is_some()
-                || upstream.api_key_scheme.is_some()
-                || upstream.send_dimensions
-                || upstream.transport.is_some()
-            {
-                return Err(ServerError::Configuration);
-            }
-            let model = declared_metadata(upstream.model.clone())?;
-            let bundle = resolve(base, required(upstream.directory)?)?
-                .canonicalize()
-                .map_err(|_| ServerError::ConfigurationIo)?;
-            let manifest_path = resolve(base, required(upstream.manifest_file)?)?;
-            let bounds = required(upstream.manifest_limits)?;
-            let maximum_bytes = required(upstream.max_artifact_bytes)?.get();
-            let threads = local_threads(upstream.threads)?;
-            let capacity = upstream
-                .queue_capacity
-                .unwrap_or(NonZeroUsize::new(8).unwrap());
-            let end = Instant::now()
-                .checked_add(startup_timeout)
-                .ok_or(ServerError::Configuration)?;
-            let cancel = Cancellation::default();
-            let context = InferenceContext::new(&cancel, end);
-            let bytes = read_bounded(
-                &manifest_path,
-                bounds.max_manifest_bytes.get(),
-                ServerError::ConfigurationIo,
-            )?;
-            let manifest = decode_manifest(&bytes, &bounds.limits(), &mut || {
-                context.check().map_err(std::io::Error::other)
-            })
-            .map_err(|_| ServerError::Configuration)?;
-            if manifest.id != model {
-                return Err(ServerError::Configuration);
-            }
-            let ModelBackend::EmbeddingGemma2 {
-                ref model_role,
-                ref recipe,
-            } = manifest.backend
-            else {
-                return Err(ServerError::Configuration);
+            let backend = EmbeddingBackend::local(model, &identity)
+                .map_err(|_| ServerError::Configuration)?;
+            let prefix = match self.revision.trim() {
+                "" => manifest.id.as_str(),
+                revision => revision,
             };
-            let dimensions =
-                usize::try_from(recipe.dimensions).map_err(|_| ServerError::Configuration)?;
-            if self.dimensions != 0 && self.dimensions != dimensions {
-                return Err(ServerError::Configuration);
-            }
-            let prefix = graphit_ai::model_manifest::GemmaEmbeddingRecipe::QUERY_PREFIX
-                .len()
-                .max(graphit_ai::model_manifest::GemmaEmbeddingRecipe::DOCUMENT_PREFIX.len());
-            let sdk_input = nz(max_batch
-                .get()
-                .checked_mul(prefix)
-                .and_then(|n| max_input.get().checked_add(n))
-                .ok_or(ServerError::Configuration)?)?;
-            let limits = sdk_limits(
-                max_batch,
-                sdk_input,
-                dimensions,
-                request.get(),
-                response.get(),
-            )?;
-            let source = gguf_source(&manifest, model_role, bundle.clone(), maximum_bytes)?;
-            let options = NativeEmbeddingOptions {
-                provider: local_provider(upstream.device.as_deref())?,
-                device_id: upstream.device_id,
-                threads,
-                max_tokens: NonZeroU32::new(
-                    u32::try_from(recipe.max_tokens).map_err(|_| ServerError::Configuration)?,
-                )
-                .ok_or(ServerError::Configuration)?,
-                dimensions,
-                precision: match recipe.precision {
-                    GemmaPrecision::Bf16 => NativeWeightPrecision::Bf16,
-                    GemmaPrecision::F32 => NativeWeightPrecision::F32,
-                },
-            };
-            let idle_timeout = local_idle_timeout(upstream.idle_timeout_seconds)?;
-            let identity = local_identity(&bytes)?;
-            view.device = Some(upstream.device.clone().unwrap_or_else(|| "cpu".into()));
-            view.device_id = Some(options.device_id);
-            view.threads = Some(threads);
-            view.queue_capacity = Some(capacity);
-            view.idle_timeout_seconds = NonZeroU64::new(idle_timeout.as_secs());
-            view.model = source.model.clone();
-            view.directory = Some(bundle);
-            view.manifest_file = Some(manifest_path);
-            let model_revision = source.revision.clone();
-            let backend = EmbeddingBackend::local(
-                LocalEmbeddingConfig {
-                    snapshot_parent: snapshot_parent.ok_or(ServerError::Configuration)?,
-                    source,
-                    options,
-                    limits,
-                    capacity,
-                    idle_timeout,
-                    shutdown_timeout,
-                },
-                &identity,
-            );
-            let prefix = if self.revision.trim().is_empty() {
-                view.model.as_str()
-            } else {
-                self.revision.trim()
-            };
-            let revision = format!(
-                "{prefix}@sha256:{}",
-                backend.local_identity().ok_or(ServerError::Configuration)?
-            );
-            let recipe = local_recipe(&bytes, upstream.recipe)?;
-            (backend, revision, model_revision, recipe)
+            let digest = backend.local_identity().ok_or(ServerError::Configuration)?;
+            let revision = format!("{prefix}@sha256:{digest}");
+            (backend, revision, manifest.revision, recipe, view)
         } else {
-            if upstream.directory.is_some()
-                || upstream.manifest_file.is_some()
-                || upstream.max_artifact_bytes.is_some()
-                || upstream.threads.is_some()
-                || upstream.queue_capacity.is_some()
-                || upstream.idle_timeout_seconds.is_some()
-                || upstream.device.is_some()
-                || upstream.device_id != 0
-                || upstream.manifest_limits.is_some()
+            if self.revision.trim().is_empty()
                 || upstream.service_revision.is_some()
                 || upstream.max_documents.is_some()
-                || self.revision.trim().is_empty()
             {
                 return Err(ServerError::Configuration);
             }
-            let headers = upstream.api_key_headers()?;
-            let model_revision = declared_metadata(required(upstream.model_revision)?)?;
-            let recipe = declared_metadata(required(upstream.recipe)?)?;
+            let view = remote_view(&upstream, base)?;
+            let model_revision = declared_metadata(required(upstream.model_revision.take())?)?;
+            let recipe = declared_metadata(required(upstream.recipe.take())?)?;
             let dimensions = nz(self.dimensions)?;
-            let transport = required(upstream.transport)?;
-            let endpoint = required(upstream.url)?;
-            let client = transport.client(base, &endpoint)?;
-            let is_google = google(&upstream.protocol);
-            let (endpoint, batch_endpoint, model, family) = if is_google {
-                let (one, batch, model, family) = google_endpoints(&endpoint, &upstream.model)?;
-                (one, Some(batch), model, Some(family))
-            } else {
-                (endpoint, None, upstream.model, None)
-            };
-            let prefix = family.map(|f| f.max_input_prefix_bytes()).unwrap_or(0);
-            let sdk_input = nz(max_batch
-                .get()
-                .checked_mul(prefix)
-                .and_then(|extra| max_input.get().checked_add(extra))
-                .ok_or(ServerError::Configuration)?)?;
-            let embedding_limits = sdk_limits(
-                max_batch,
-                sdk_input,
+            let remote = remote_embeddings(
+                upstream,
+                base,
                 dimensions.get(),
-                transport.request_body_bytes.get(),
-                transport.response_body_bytes.get(),
+                max_batch.get(),
+                max_batch.get(),
+                max_input.get(),
             )?;
-            let backend = EmbeddingBackend::remote(RemoteEmbeddingsConfig {
-                client,
-                protocol: upstream.protocol,
-                endpoint,
-                batch_endpoint,
-                model,
-                dimensions: dimensions.get(),
-                request_dimensions: upstream.send_dimensions.then_some(dimensions.get()),
-                google_family: family,
-                headers,
-                limits: embedding_limits,
-            })
-            .map_err(|_| ServerError::Configuration)?;
-            (backend, self.revision, model_revision, recipe)
+            let backend =
+                EmbeddingBackend::remote(remote).map_err(|_| ServerError::Configuration)?;
+            (backend, self.revision, model_revision, recipe, view)
         };
         let dimensions = nz(backend.dimensions())?;
         let model = declared_metadata(backend.model().to_owned())?;
@@ -735,28 +538,16 @@ impl Embeddings {
                 metadata_bytes: metadata,
             },
         };
-        let view = ServicesView {
-            embeddings: Some(EmbeddingsView {
-                enabled: true,
-                revision,
-                model,
-                model_revision,
-                recipe,
-                dimensions,
-                max_batch,
-                max_input_bytes: max_input,
-                request_timeout: admin_config_view::Time(request_timeout),
-                required_scopes: scopes,
-                request_body_bytes: request,
-                response_body_bytes: response,
-                identity_json_bytes: identity,
-                grants_json_bytes: grants,
-                vector_json_bytes: vector,
-                metadata_bytes: metadata,
-                upstream: view,
-            }),
-            rerank: None,
-        };
+        let view = serde_json::json!({
+            "enabled": true, "revision": revision, "model": model,
+            "model_revision": model_revision, "recipe": recipe, "dimensions": dimensions,
+            "max_batch": max_batch, "max_input_bytes": max_input,
+            "request_timeout": admin_config_view::Time(request_timeout),
+            "required_scopes": scopes, "request_body_bytes": request,
+            "response_body_bytes": response, "identity_json_bytes": identity,
+            "grants_json_bytes": grants, "vector_json_bytes": vector,
+            "metadata_bytes": metadata, "upstream": view,
+        });
         Ok(PreparedEmbeddings {
             http,
             backend: Arc::new(backend),
@@ -765,87 +556,92 @@ impl Embeddings {
     }
 }
 
-#[derive(Clone, Serialize)]
-pub(super) struct TransportView {
-    request_body_bytes: NonZeroUsize,
-    response_body_bytes: NonZeroUsize,
-    url_bytes: NonZeroUsize,
-    header_bytes: NonZeroUsize,
-    header_count: NonZeroUsize,
-    max_in_flight: NonZeroUsize,
-    max_idle_per_host: NonZeroUsize,
-    idle_timeout: admin_config_view::Time,
-    max_certificates: NonZeroUsize,
-    max_certificate_bytes: NonZeroUsize,
-    allow_loopback_http: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ca_file: Option<PathBuf>,
-}
 impl Transport {
-    /// A bounded HTTP client for one provider origin, trusting the optional CA file.
-    pub(super) fn client(&self, base: &Path, endpoint: &str) -> Result<BoundedClient, ServerError> {
-        let url = Url::parse(endpoint).map_err(|_| ServerError::Configuration)?;
-        let origin = url.origin().ascii_serialization();
-        let mut roots = Vec::new();
-        if let Some(path) = &self.ca_file {
-            let bytes = read_bounded(
-                &resolve(base, path.clone())?,
-                self.max_certificate_bytes.get(),
-                ServerError::Certificate,
-            )?;
-            for cert in CertificateDer::pem_slice_iter(&bytes) {
-                roots.push(
-                    cert.map_err(|_| ServerError::Certificate)?
-                        .as_ref()
-                        .to_vec(),
-                );
-            }
-            if roots.is_empty() {
-                return Err(ServerError::Certificate);
-            }
+    /// The HTTP client of one provider, trusting the optional CA file.
+    pub(super) fn client(
+        &self,
+        base: &Path,
+        endpoint: &str,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<HttpClient, ServerError> {
+        let header_bytes: usize = headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.len())
+            .sum();
+        if self.url_bytes.is_some_and(|max| endpoint.len() > max.get())
+            || self
+                .header_bytes
+                .is_some_and(|max| header_bytes > max.get())
+            || self
+                .header_count
+                .is_some_and(|max| headers.len() > max.get())
+        {
+            return Err(ServerError::Configuration);
         }
-        let refs = roots.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        BoundedClient::new(
-            ClientPolicy {
-                origin: &origin,
-                allow_loopback_http: self.allow_loopback_http,
-                proxy: None,
-                additional_roots: &refs,
-            },
-            Limits {
-                request_body_bytes: self.request_body_bytes.get(),
-                response_body_bytes: self.response_body_bytes.get(),
-                url_bytes: self.url_bytes.get(),
-                header_bytes: self.header_bytes.get(),
-                header_count: self.header_count.get(),
-                max_in_flight: self.max_in_flight.get(),
-                max_idle_per_host: self.max_idle_per_host.get(),
-                idle_timeout: self.idle_timeout.0,
-                max_certificates: self.max_certificates.get(),
-                max_certificate_bytes: self.max_certificate_bytes.get(),
-            },
-        )
-        .map_err(|_| ServerError::Configuration)
-    }
-    pub(super) fn view(&self, base: &Path) -> Result<TransportView, ServerError> {
-        Ok(TransportView {
-            request_body_bytes: self.request_body_bytes,
-            response_body_bytes: self.response_body_bytes,
-            url_bytes: self.url_bytes,
-            header_bytes: self.header_bytes,
-            header_count: self.header_count,
-            max_in_flight: self.max_in_flight,
-            max_idle_per_host: self.max_idle_per_host,
-            idle_timeout: admin_config_view::Time(self.idle_timeout.0),
-            max_certificates: self.max_certificates,
-            max_certificate_bytes: self.max_certificate_bytes,
-            allow_loopback_http: self.allow_loopback_http,
-            ca_file: self
-                .ca_file
+        let defaults = HttpOptions::default();
+        let ca_pem = match &self.ca_file {
+            Some(path) => {
+                let limit = self
+                    .max_certificate_bytes
+                    .map_or(1024 * 1024, NonZeroUsize::get);
+                let bytes = read_bounded(
+                    &resolve(base, path.clone())?,
+                    limit,
+                    ServerError::Certificate,
+                )?;
+                let count = CertificateDer::pem_slice_iter(&bytes)
+                    .map(|cert| cert.map_err(|_| ServerError::Certificate))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .len();
+                if count == 0 || self.max_certificates.is_some_and(|max| count > max.get()) {
+                    return Err(ServerError::Certificate);
+                }
+                Some(bytes.to_vec())
+            }
+            None => None,
+        };
+        let client = HttpClient::new(HttpOptions {
+            request_body_bytes: self
+                .request_body_bytes
+                .map_or(defaults.request_body_bytes, NonZeroUsize::get),
+            response_body_bytes: self
+                .response_body_bytes
+                .map_or(defaults.response_body_bytes, NonZeroUsize::get),
+            max_in_flight: self
+                .max_in_flight
+                .map_or(defaults.max_in_flight, NonZeroUsize::get),
+            max_idle_per_host: self
+                .max_idle_per_host
+                .map_or(defaults.max_idle_per_host, NonZeroUsize::get),
+            idle_timeout: self
+                .idle_timeout
                 .as_ref()
-                .map(|p| resolve(base, p.clone()))
-                .transpose()?,
+                .map_or(defaults.idle_timeout, |t| t.0),
+            allow_loopback_http: self.allow_loopback_http,
+            ca_pem,
         })
+        .map_err(|_| ServerError::Configuration)?;
+        client
+            .check_endpoint(endpoint)
+            .map_err(|_| ServerError::Configuration)?;
+        Ok(client)
+    }
+    fn view(&self, base: &Path) -> Result<serde_json::Value, ServerError> {
+        let mut view = serde_json::json!({
+            "request_body_bytes": self.request_body_bytes,
+            "response_body_bytes": self.response_body_bytes,
+            "url_bytes": self.url_bytes, "header_bytes": self.header_bytes,
+            "header_count": self.header_count, "max_in_flight": self.max_in_flight,
+            "max_idle_per_host": self.max_idle_per_host,
+            "idle_timeout": self.idle_timeout.as_ref().map(|t| admin_config_view::Time(t.0)),
+            "max_certificates": self.max_certificates,
+            "max_certificate_bytes": self.max_certificate_bytes,
+            "allow_loopback_http": self.allow_loopback_http,
+        });
+        if let Some(path) = &self.ca_file {
+            view["ca_file"] = serde_json::json!(resolve(base, path.clone())?);
+        }
+        Ok(view)
     }
 }
 
@@ -908,18 +704,11 @@ mod tests {
                     "idle_timeout":"30s","max_certificates":8,"max_certificate_bytes":65536,"allow_loopback_http":true}}
         }})
     }
-    async fn parse(value: serde_json::Value) -> Result<Option<PreparedEmbeddings>, ServerError> {
+    fn parse(value: serde_json::Value) -> Result<Option<PreparedEmbeddings>, ServerError> {
         let config: Services =
             serde_json::from_value(value).map_err(|_| ServerError::Configuration)?;
         config
-            .prepare_all(
-                None,
-                Path::new("."),
-                "native-api",
-                Duration::from_secs(5),
-                Duration::from_secs(5),
-            )
-            .await
+            .prepare_all(Path::new("."), "native-api")
             .map(|(embeddings, _)| embeddings)
     }
     #[test]
@@ -936,9 +725,9 @@ mod tests {
             .is_err()
         );
     }
-    #[tokio::test]
-    async fn captured_embeddings_defaults_redaction_and_strict_boundaries() {
-        let prepared = parse(remote()).await.unwrap().unwrap();
+    #[test]
+    fn captured_embeddings_defaults_redaction_and_strict_boundaries() {
+        let prepared = parse(remote()).unwrap().unwrap();
         assert_eq!(prepared.http.max_batch.get(), 256);
         assert_eq!(prepared.http.max_input_bytes.get(), 1024 * 1024);
         assert_eq!(prepared.http.request_timeout, Duration::from_secs(45));
@@ -950,59 +739,46 @@ mod tests {
         assert!(view.contains("allow_loopback_http"));
         let example = include_str!("../tests/fixtures/embeddings.yaml");
         let example: serde_json::Value = serde_saphyr::from_str(example).unwrap();
-        let documented = parse(example["services"].clone()).await.unwrap().unwrap();
+        let documented = parse(example["services"].clone()).unwrap().unwrap();
         assert_eq!(documented.http.dimensions.get(), 1536);
         assert_eq!(documented.http.revision, "embedding-space-v1");
-        documented.backend.stop();
         let mut padded = remote();
         padded["embeddings"]["revision"] = serde_json::json!(" space-v1 ");
-        let padded = parse(padded).await.unwrap().unwrap();
+        let padded = parse(padded).unwrap().unwrap();
         assert_eq!(padded.http.revision, " space-v1 ");
-        padded.backend.stop();
-        let mut unknown = remote();
-        unknown["embeddings"]["route"] = serde_json::json!("not-supported");
-        assert!(matches!(
-            parse(unknown).await,
-            Err(ServerError::Configuration)
-        ));
-        let mut inert = remote();
-        inert["embeddings"]["upstream"]["timeout"] = serde_json::json!("45s");
-        assert!(matches!(
-            parse(inert).await,
-            Err(ServerError::Configuration)
-        ));
-        let mut local = remote();
-        local["embeddings"]["upstream"]["device"] = serde_json::json!("cpu");
-        assert!(matches!(
-            parse(local).await,
-            Err(ServerError::Configuration)
-        ));
-        let mut overflow = remote();
-        overflow["embeddings"]["max_batch"] = serde_json::json!(usize::MAX);
-        assert!(matches!(
-            parse(overflow).await,
-            Err(ServerError::Configuration)
-        ));
-        let mut injection = remote();
-        injection["embeddings"]["upstream"]["api_key_header"] = serde_json::json!("Content-Length");
-        assert!(matches!(
-            parse(injection).await,
-            Err(ServerError::Configuration)
-        ));
-        prepared.backend.stop();
+        for change in 0..6 {
+            let mut value = remote();
+            match change {
+                0 => value["embeddings"]["route"] = serde_json::json!("not-supported"),
+                1 => value["embeddings"]["upstream"]["timeout"] = serde_json::json!("45s"),
+                2 => value["embeddings"]["upstream"]["device"] = serde_json::json!("cpu"),
+                3 => value["embeddings"]["max_batch"] = serde_json::json!(usize::MAX),
+                4 => {
+                    value["embeddings"]["upstream"]["api_key_header"] =
+                        serde_json::json!("Content-Length")
+                }
+                _ => {
+                    value["embeddings"]["upstream"]["url"] =
+                        serde_json::json!("http://example.test/e")
+                }
+            }
+            assert!(
+                matches!(parse(value), Err(ServerError::Configuration)),
+                "{change}"
+            );
+        }
     }
-    #[tokio::test]
-    async fn disabled_embeddings_and_gguf_require_explicit_captured_artifacts() {
+    #[test]
+    fn disabled_embeddings_and_gguf_require_explicit_artifacts() {
         assert!(
             parse(serde_json::json!({"embeddings":{"enabled":false}}))
-                .await
                 .unwrap()
                 .is_none()
         );
         let mut gguf = remote();
         gguf["embeddings"]["upstream"] =
             serde_json::json!({"protocol":"gguf-embeddinggemma2","directory":"relative/model"});
-        assert!(matches!(parse(gguf).await, Err(ServerError::Configuration)));
+        assert!(parse(gguf).is_err());
         let (single, batch, model, family) =
             google_endpoints("https://example.test/v1beta", "gemini-embedding-2-preview").unwrap();
         assert_eq!(
@@ -1014,11 +790,11 @@ mod tests {
             "https://example.test/v1beta/models/gemini-embedding-2-preview:batchEmbedContents"
         );
         assert_eq!(model, "models/gemini-embedding-2-preview");
-        assert!(matches!(family, GoogleFamily::Gemini2));
+        assert_eq!(family, GoogleFamily::Gemini2);
         assert!(google_endpoints("https://example.test/v1beta", "../escape").is_err());
     }
-    #[tokio::test]
-    async fn remote_model_provenance_is_required_and_cannot_be_normalized_or_invented() {
+    #[test]
+    fn remote_model_provenance_is_required_and_cannot_be_normalized_or_invented() {
         for field in ["model_revision", "recipe"] {
             for value in [
                 serde_json::Value::Null,
@@ -1028,16 +804,12 @@ mod tests {
             ] {
                 let mut document = remote();
                 document["embeddings"]["upstream"][field] = value;
-                assert!(matches!(
-                    parse(document).await,
-                    Err(ServerError::Configuration)
-                ));
+                assert!(matches!(parse(document), Err(ServerError::Configuration)));
             }
         }
-        let prepared = parse(remote()).await.unwrap().unwrap();
+        let prepared = parse(remote()).unwrap().unwrap();
         assert_ne!(prepared.http.revision, prepared.http.model_revision);
         assert!(!prepared.http.model.is_empty());
         assert!(!prepared.http.recipe.is_empty());
-        prepared.backend.stop();
     }
 }

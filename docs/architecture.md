@@ -1,8 +1,8 @@
 # Architecture
 
-The Broker is one Rust executable, `graphit-broker`, built from a Cargo workspace. It shares
-its AI, HTTP and filesystem libraries with [Graphit Code](https://github.com/graphit-labs/graphit-code),
-pinned by Git revision in `Cargo.toml`.
+The Broker is one Rust executable, `graphit-broker`, built from a self-contained Cargo
+workspace. It depends only on crates.io crates; [Graphit Code](https://github.com/graphit-labs/graphit-code)
+talks to it over HTTP and keeps its own copy of the wire types.
 
 ## Crates
 
@@ -14,7 +14,7 @@ broker-server ── config, CLI, runtime composition
          │     ├─ broker-security ── password hashing, MFA, credential digests
          │     ├─ broker-store ── SQL schema definitions
          │     └─ broker-now-wire ── realtime snapshot format
-         └─ graphit-ai, graphit-http, graphit-auth, graphit-core, graphit-fs (Graphit Code)
+         └─ broker-models ── embedding and rerank providers, local GGUF models
 ```
 
 | Crate | Responsibility |
@@ -26,6 +26,7 @@ broker-server ── config, CLI, runtime composition
 | `broker-security` | Argon2id password hashing with the pepper, TOTP secret encryption, keyed digests for tokens and codes |
 | `broker-store` | The SQL schema as data, for all three dialects, and the schema version check |
 | `broker-now-wire` | Strict codec for realtime snapshots |
+| `broker-models` | Embedding and rerank providers: OpenAI-compatible, Cohere, Voyage, Google, Jina and Graphit HTTP APIs over `reqwest`, and in-process GGUF models on `llama-cpp-2` |
 | `broker-test-support` | Dev-only fixtures shared by the test suites: PostgreSQL, MinIO and STS stand-ins, the in-process server and native binary helpers |
 | `xtask` | Developer runner: `build`, `package`, `hook`, `qualify` (contracts via cargo-nextest) |
 

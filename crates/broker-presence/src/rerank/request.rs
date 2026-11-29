@@ -1,6 +1,5 @@
 use super::{RerankHttpConfig, WireError, check};
 use broker_control::ModelAdmission;
-use graphit_core::file_lock::Cancellation;
 use serde::{
     Deserialize,
     de::{self, DeserializeSeed, SeqAccess, Visitor},
@@ -26,9 +25,8 @@ pub(super) fn decode(
     bytes: &[u8],
     config: &RerankHttpConfig,
     proof: &mut ModelAdmission,
-    cancel: &Cancellation,
 ) -> Result<Decoded, WireError> {
-    check(proof, cancel)?;
+    check(proof)?;
     let envelope: Envelope<'_> =
         serde_json::from_slice(bytes).map_err(|_| WireError::InvalidJson)?;
     let query: Option<String> =
@@ -46,7 +44,6 @@ pub(super) fn decode(
     let documents = Documents {
         config,
         proof,
-        cancel,
         first: &mut first,
     }
     .deserialize(&mut parser)
@@ -66,7 +63,7 @@ pub(super) fn decode(
             .filter(|&n| n > 0 && n <= documents.len())
             .ok_or(WireError::InvalidRequest)?,
     };
-    check(proof, cancel)?;
+    check(proof)?;
     Ok(Decoded {
         query,
         documents,
@@ -76,7 +73,6 @@ pub(super) fn decode(
 struct Documents<'a> {
     config: &'a RerankHttpConfig,
     proof: &'a mut ModelAdmission,
-    cancel: &'a Cancellation,
     first: &'a mut Option<WireError>,
 }
 impl<'de> DeserializeSeed<'de> for Documents<'_> {
@@ -93,7 +89,7 @@ impl<'de> Visitor<'de> for Documents<'_> {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut documents = Vec::new();
         while let Some(value) = seq.next_element::<Option<String>>()? {
-            if let Err(error) = check(self.proof, self.cancel) {
+            if let Err(error) = check(self.proof) {
                 *self.first = Some(error);
                 return Err(de::Error::custom("rerank operation expired"));
             }

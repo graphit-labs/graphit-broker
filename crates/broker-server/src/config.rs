@@ -38,8 +38,6 @@ use zeroize::Zeroizing;
 mod admin_config_view;
 #[path = "embeddings_config.rs"]
 mod embeddings_config;
-#[path = "local_model_bootstrap.rs"]
-mod local_model_bootstrap;
 #[path = "rerank_config.rs"]
 mod rerank_config;
 
@@ -1312,41 +1310,39 @@ pub struct PreparedConfig {
     pub(crate) rerank: Option<rerank_config::PreparedRerank>,
     pub(crate) configuration_yaml: Option<String>,
     pub(crate) instruction_overrides_file: PathBuf,
-    pub(crate) native_sdk: Option<graphit_ai::native_embedding::NativeSdkRoot>,
 }
 impl PreparedConfig {
     /// Stop native admission and retain the SDK bootstrap until both workers have joined.
     pub async fn shutdown_models(&self) -> Result<(), ServerError> {
-        let cancel = graphit_core::file_lock::Cancellation::default();
-        let end = Instant::now()
+        let deadline = Instant::now()
             .checked_add(self.server.shutdown_timeout())
             .ok_or(ServerError::Configuration)?;
-        let context = graphit_ai::context::InferenceContext::new(&cancel, end);
-        let (embedding, rerank) = tokio::join!(
-            async {
-                match &self.embeddings {
-                    Some(owner) => owner
-                        .backend
-                        .shutdown(context)
-                        .await
-                        .map_err(|_| ServerError::Shutdown),
-                    None => Ok(()),
-                }
-            },
-            async {
-                match &self.rerank {
-                    Some(owner) => owner
-                        .backend
-                        .shutdown(context)
-                        .await
-                        .map_err(|_| ServerError::Shutdown),
-                    None => Ok(()),
-                }
-            },
-        );
-        embedding?;
-        rerank
+        let embeddings = self.embeddings.as_ref().map(|e| e.backend.clone());
+        let rerank = self.rerank.as_ref().map(|r| r.backend.clone());
+        shutdown_models(embeddings.as_deref(), rerank.as_deref(), deadline).await
     }
+}
+/// Stops both model backends and waits until local models have unloaded.
+pub(crate) async fn shutdown_models(
+    embeddings: Option<&broker_models::EmbeddingBackend>,
+    rerank: Option<&broker_models::RerankBackend>,
+    deadline: Instant,
+) -> Result<(), ServerError> {
+    let (embedding, rerank) = tokio::join!(
+        async {
+            match embeddings {
+                Some(backend) => backend.shutdown(deadline).await,
+                None => Ok(()),
+            }
+        },
+        async {
+            match rerank {
+                Some(backend) => backend.shutdown(deadline).await,
+                None => Ok(()),
+            }
+        },
+    );
+    embedding.and(rerank).map_err(|_| ServerError::Shutdown)
 }
 impl Server {
     pub(crate) fn public_url(&self) -> &str {
@@ -1521,13 +1517,6 @@ fn quoted_reference(raw: &str) -> Option<String> {
     None
 }
 async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerError> {
-    // Resolve infrastructure once, independently of the YAML and model bundle paths.
-    let model_paths = config
-        .services
-        .as_ref()
-        .filter(|services| services.needs_native_sdk())
-        .map(|_| local_model_bootstrap::resolve())
-        .transpose()?;
     let Config {
         server,
         database: db,
@@ -1815,30 +1804,8 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
     } else {
         None
     };
-    let snapshot_parent = model_paths
-        .as_ref()
-        .map(|paths| local_model_bootstrap::prepare(paths, startup_timeout))
-        .transpose()?;
-    let native_sdk = if model_paths.is_some() {
-        Some(
-            graphit_ai::native_embedding::NativeSdkRoot::new()
-                .map_err(|_| ServerError::Configuration)?,
-        )
-    } else {
-        None
-    };
     let (embeddings, rerank) = match services {
-        Some(services) => {
-            services
-                .prepare_all(
-                    snapshot_parent,
-                    base,
-                    &auth.audience,
-                    startup_timeout,
-                    server.shutdown_timeout(),
-                )
-                .await?
-        }
+        Some(services) => services.prepare_all(base, &auth.audience)?,
         None => (None, None),
     };
     if let Some(view) = configuration_view.as_mut() {
@@ -1877,7 +1844,6 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
         rerank,
         configuration_yaml: None,
         instruction_overrides_file,
-        native_sdk,
     };
     if let Some(view) = configuration_view {
         let yaml = prepared

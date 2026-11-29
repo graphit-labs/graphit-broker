@@ -43,8 +43,6 @@ jobs:
       run:
         working-directory: graphit-broker
     env:
-      CODE_REPOSITORY: ${{ needs.native-ci.outputs.code_repository }}
-      CODE_REF: ${{ needs.native-ci.outputs.code_commit }}
       CARGO_BUILD_JOBS: 4
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -69,9 +67,7 @@ jobs:
           path: graphit-broker
       - name: Prepare native executable
         run: |
-          grep -Fx -- "code_repository=$CODE_REPOSITORY" code-source.txt
-          grep -Fx -- "code_commit=$CODE_REF" code-source.txt
-          grep -Fx -- "broker_commit=$(git rev-parse --verify HEAD)" code-source.txt
+          grep -Fx -- "broker_commit=$(git rev-parse --verify HEAD)" source.txt
           chmod 0755 graphit-broker
           version="$(./graphit-broker --version)"
           if [ "$GITHUB_REF_NAME" != "v${version#graphit-broker }" ]; then
@@ -126,8 +122,6 @@ jobs:
     permissions:
       contents: write
     env:
-      CODE_REPOSITORY: ${{ needs.native-ci.outputs.code_repository }}
-      CODE_COMMIT: ${{ needs.native-ci.outputs.code_commit }}
       BROKER_COMMIT: ${{ needs.native-ci.outputs.broker_commit }}
     steps:
       - name: Checkout existing release tag
@@ -170,18 +164,16 @@ jobs:
 
           for platform in ("linux-amd64", "darwin-arm64", "windows-amd64"):
               root = pathlib.Path("release-assets") / platform
-              lines = (root / "code-source.txt").read_text().splitlines()
+              lines = (root / "source.txt").read_text().splitlines()
               record = dict(line.split("=", 1) for line in lines)
               expected = {
                   "broker_commit": os.environ["BROKER_COMMIT"],
-                  "code_repository": os.environ["CODE_REPOSITORY"],
-                  "code_commit": os.environ["CODE_COMMIT"],
                   "platform": platform,
                   "version": os.environ["GITHUB_REF_NAME"].removeprefix("v"),
               }
-              if len(lines) != len(record) or set(record) != set(expected) | {"code_ref"}:
+              if len(lines) != len(record) or set(record) != set(expected):
                   raise SystemExit(f"Invalid or duplicate source record: {platform}")
-              if not record["code_ref"] or any(not value or record[key] != value for key, value in expected.items()):
+              if any(not value or record[key] != value for key, value in expected.items()):
                   raise SystemExit(f"Source, version or platform mismatch: {platform}")
               package = root / "installer-package"
               archive_name = f"graphit-broker-{platform}.tar.gz"

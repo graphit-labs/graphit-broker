@@ -8,7 +8,6 @@ use std::{
 pub(super) struct NativeSource {
     pub(super) notices: Vec<PathBuf>,
     pub(super) engine_package_id: String,
-    pub(super) platform_producer: PathBuf,
 }
 
 pub(super) fn collect(root: &Path) -> io::Result<NativeSource> {
@@ -42,13 +41,12 @@ pub(super) fn collect(root: &Path) -> io::Result<NativeSource> {
         })
         .collect();
     if selected.len() != 1
-        || selected[0]["version"] != "0.1.161"
         || !selected[0]["source"]
             .as_str()
-            .is_some_and(|s| s.ends_with("#424d1ffe6c1c4212d5da8e6075f473e33e35fb7f"))
+            .is_some_and(|s| s.starts_with("registry+"))
     {
         return Err(io::Error::other(
-            "expected one locked upstream llama binding",
+            "expected one locked crates.io llama binding",
         ));
     }
     let manifest = Path::new(
@@ -59,13 +57,6 @@ pub(super) fn collect(root: &Path) -> io::Result<NativeSource> {
     let source = manifest
         .parent()
         .ok_or_else(|| io::Error::other("Cargo manifest parent missing"))?;
-    let ai = packages
-        .iter()
-        .find(|pkg| pkg["name"] == "graphit-ai")
-        .and_then(|pkg| pkg["manifest_path"].as_str())
-        .map(Path::new)
-        .and_then(Path::parent)
-        .ok_or_else(|| io::Error::other("graphit-ai package missing"))?;
     let mut entries = Vec::new();
     for (source, relative) in [
         (
@@ -88,10 +79,6 @@ pub(super) fn collect(root: &Path) -> io::Result<NativeSource> {
             source.join("../LICENSE-APACHE"),
             "graphit-runtime/licenses/broker/ggml/LICENSE-APACHE",
         ),
-        (
-            ai.join("licenses/NVIDIA-CUDA-LICENSE"),
-            "graphit-runtime/licenses/broker/nvidia/LICENSE",
-        ),
     ] {
         let bytes = fs::read(source)?;
         if bytes.is_empty() {
@@ -110,13 +97,14 @@ pub(super) fn collect(root: &Path) -> io::Result<NativeSource> {
     Ok(NativeSource {
         notices: entries,
         engine_package_id: id,
-        platform_producer: ai.join("../../scripts/package-platform-runtime.mjs"),
     })
 }
 
 /// Explicit native outputs from the successful Cargo build, never checkout discovery.
 #[derive(Default)]
 pub(super) struct RuntimeInputs {
+    /// The `llama-cpp-sys-2` version whose build produced the engine libraries.
+    pub(super) engine_version: Option<String>,
     pub(super) engine: Option<PathBuf>,
     pub(super) toolkit: Option<PathBuf>,
     pub(super) search: Vec<PathBuf>,
@@ -192,6 +180,7 @@ pub(super) fn runtime_inputs(
     }
     let search = candidates.into_iter().filter(|p| p.is_dir()).collect();
     Ok(RuntimeInputs {
+        engine_version: package_id.rsplit_once('@').map(|(_, v)| v.to_owned()),
         engine: Some(engine),
         toolkit,
         search,

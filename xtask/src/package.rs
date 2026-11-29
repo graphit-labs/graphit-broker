@@ -2,7 +2,6 @@
 use crate::build;
 mod linux;
 mod notices;
-mod platform_runtime;
 use flate2::{Compression, GzBuilder};
 use sha2::{Digest, Sha256};
 use std::{
@@ -206,17 +205,11 @@ pub fn package(
     // Transform a staged copy only; supplied qualified executables remain intact.
     let packaged = payload.join(binary_name(platform));
     fs::copy(binary, &packaged)?;
+    // Elsewhere llama.cpp is linked statically, so the notices are the only assets.
     if platform == "linux-amd64" {
         assets.extend(linux::prepare(
             &payload, binary, &packaged, &assets, &runtime,
         )?);
-    } else {
-        assets = platform_runtime::prepare(
-            &source.platform_producer,
-            &payload,
-            platform,
-            binary_name(platform),
-        )?;
     }
     version(&packaged, &[])?;
     assets.sort();

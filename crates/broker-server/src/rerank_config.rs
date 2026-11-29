@@ -1,22 +1,10 @@
-//! Native rerank settings; secrets and runtime owners never enter the administrative view.
+//! The `services.rerank` configuration; secrets never enter the administrative view.
 use super::embeddings_config::{
-    Upstream, declared_metadata, gguf_source, google, google_endpoints, local_identity,
-    local_idle_timeout, local_provider, local_recipe, local_threads, nz, required,
+    Local, Upstream, declared_metadata, local_model, nz, remote_embeddings, remote_view, required,
 };
 use super::*;
-use broker_presence::{
-    LocalRerankConfig, RemoteEmbeddingsConfig, RemoteRerankConfig, RerankBackend, RerankHttpConfig,
-};
-use graphit_ai::{
-    context::InferenceContext,
-    embedding::EmbeddingLimits,
-    gguf_rerank::GgufRerankOptions,
-    model_manifest::{ModelBackend, decode_manifest},
-    native_rerank::NativeRerankLimits,
-    ranking::RankingLimits,
-};
-use graphit_auth::broker::{BrokerModelIdentity, BrokerRerankService};
-use graphit_core::file_lock::Cancellation;
+use broker_models::{GraphitService, RemoteRerank, RerankBackend};
+use broker_presence::RerankHttpConfig;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Rerank {
@@ -50,6 +38,7 @@ pub(crate) struct PreparedRerank {
     pub backend: Arc<RerankBackend>,
     pub(super) view: serde_json::Value,
 }
+/// Rerank by cosine similarity over an embedding provider.
 fn embedding(protocol: &str) -> bool {
     matches!(
         protocol,
@@ -65,21 +54,10 @@ fn embedding(protocol: &str) -> bool {
     )
 }
 impl Rerank {
-    pub(super) fn needs_native_sdk(&self) -> bool {
-        self.enabled
-            && self.upstream.as_ref().is_some_and(|u| {
-                u.protocol
-                    .trim()
-                    .eq_ignore_ascii_case("gguf-bge-reranker-v2-m3")
-            })
-    }
-    pub(super) async fn prepare(
+    pub(super) fn prepare(
         self,
-        snapshot_parent: Option<Arc<PathBuf>>,
         base: &Path,
         audience: &str,
-        startup_timeout: Duration,
-        shutdown_timeout: Duration,
     ) -> Result<PreparedRerank, ServerError> {
         let scopes = required(self.required_scopes)?;
         presence_scopes(&scopes, true)?;
@@ -112,250 +90,87 @@ impl Rerank {
             .unwrap_or((Duration::from_secs(300), 1000));
         let mut u = required(self.upstream)?;
         u.protocol = u.protocol.trim().to_ascii_lowercase();
-        if u.protocol != "graphit-rerank-v1"
-            && (u.service_revision.is_some() || u.max_documents.is_some())
-        {
+        let graphit = u.protocol == "graphit-rerank-v1";
+        if !graphit && (u.service_revision.is_some() || u.max_documents.is_some()) {
             return Err(ServerError::Configuration);
         }
         let cosine = embedding(&u.protocol);
-        let dimensions = if cosine {
-            required(self.dimensions)?.get()
-        } else {
-            if self.dimensions.is_some() || u.send_dimensions {
-                return Err(ServerError::Configuration);
-            }
-            1
-        };
-        let ranking = RankingLimits::new(
-            docs.get(),
-            dimensions,
-            docs.get()
-                .checked_add(1)
-                .and_then(|n| n.checked_mul(dimensions))
-                .ok_or(ServerError::Configuration)?,
-        )
-        .map_err(|_| ServerError::Configuration)?;
-        let mut view = serde_json::json!({"protocol":u.protocol,"model":u.model,"url":u.url,
- "api_key":u.api_key.as_ref().map(admin_config_view::secret_marker).unwrap_or(""),
- "api_key_header":u.api_key_header,"api_key_scheme":u.api_key_scheme,"send_dimensions":u.send_dimensions,
- "transport":u.transport.as_ref().map(|t|t.view(base)).transpose()?,"manifest_limits":u.manifest_limits});
-        if u.protocol == "graphit-rerank-v1" {
-            view["service_revision"] = serde_json::json!(u.service_revision);
-            view["max_documents"] = serde_json::json!(u.max_documents);
+        if !cosine && (self.dimensions.is_some() || u.send_dimensions) {
+            return Err(ServerError::Configuration);
         }
-        let (backend, revision, model, model_revision, recipe) = if u.protocol
-            == "gguf-bge-reranker-v2-m3"
-        {
-            if u.model_revision.is_some() {
+        let local = u.protocol == "gguf-bge-reranker-v2-m3";
+        u.check_kind(local)?;
+        let (backend, revision, model, model_revision, recipe, mut view) = if local {
+            if u.model.trim().is_empty() {
                 return Err(ServerError::Configuration);
             }
-            if u.url.is_some()
-                || u.api_key.is_some()
-                || u.api_key_header.is_some()
-                || u.api_key_scheme.is_some()
-                || u.transport.is_some()
-                || u.send_dimensions
-                || u.model.trim().is_empty()
-            {
-                return Err(ServerError::Configuration);
-            }
-            let bundle = resolve(base, required(u.directory)?)?
-                .canonicalize()
-                .map_err(|_| ServerError::ConfigurationIo)?;
-            let manifest_path = resolve(base, required(u.manifest_file)?)?;
-            let bounds = required(u.manifest_limits)?;
-            let maximum_bytes = required(u.max_artifact_bytes)?.get();
-            let threads = local_threads(u.threads)?;
-            let capacity = u.queue_capacity.unwrap_or(NonZeroUsize::new(8).unwrap());
-            let cancel = Cancellation::default();
-            let end = Instant::now()
-                .checked_add(startup_timeout)
-                .ok_or(ServerError::Configuration)?;
-            let context = InferenceContext::new(&cancel, end);
-            let bytes = read_bounded(
-                &manifest_path,
-                bounds.max_manifest_bytes.get(),
-                ServerError::ConfigurationIo,
-            )?;
-            let manifest = decode_manifest(&bytes, &bounds.limits(), &mut || {
-                context.check().map_err(std::io::Error::other)
-            })
-            .map_err(|_| ServerError::Configuration)?;
-            if manifest.id != u.model {
-                return Err(ServerError::Configuration);
-            }
-            let ModelBackend::BgeRerankerV2M3 {
-                ref model_role,
-                ref recipe,
-            } = manifest.backend
-            else {
-                return Err(ServerError::Configuration);
+            let Local {
+                model,
+                manifest,
+                identity,
+                recipe,
+                view,
+            } = local_model(u, base, false)?;
+            let backend =
+                RerankBackend::local(model, &identity).map_err(|_| ServerError::Configuration)?;
+            let prefix = match self.revision.trim() {
+                "" => manifest.id.as_str(),
+                revision => revision,
             };
-            let source = gguf_source(&manifest, model_role, bundle.clone(), maximum_bytes)?;
-            let limits = NativeRerankLimits::new(
-                docs.get(),
-                batch.get(),
-                request.get(),
-                request.get(),
-                response.get(),
+            let digest = backend.local_identity().ok_or(ServerError::Configuration)?;
+            let revision = format!("{prefix}@sha256:{digest}");
+            (
+                backend,
+                revision,
+                manifest.id,
+                manifest.revision,
+                recipe,
+                view,
             )
-            .map_err(|_| ServerError::Configuration)?;
-            let options = GgufRerankOptions {
-                threads,
-                max_tokens: NonZeroU32::new(
-                    u32::try_from(recipe.max_tokens).map_err(|_| ServerError::Configuration)?,
-                )
-                .ok_or(ServerError::Configuration)?,
-                provider: local_provider(u.device.as_deref())?,
-                device_id: u.device_id,
-                precision: recipe.precision,
-                score: recipe.score,
-            };
-            let idle_timeout = local_idle_timeout(u.idle_timeout_seconds)?;
-            let identity = local_identity(&bytes)?;
-            view["directory"] = serde_json::json!(bundle);
-            view["manifest_file"] = serde_json::json!(manifest_path);
-            view["max_artifact_bytes"] = serde_json::json!(maximum_bytes);
-            view["threads"] = serde_json::json!(threads);
-            view["queue_capacity"] = serde_json::json!(capacity);
-            view["idle_timeout_seconds"] = serde_json::json!(idle_timeout.as_secs());
-            view["device"] = serde_json::json!(u.device.as_deref().unwrap_or("cpu"));
-            view["device_id"] = serde_json::json!(options.device_id);
-            let model = source.model.clone();
-            let model_revision = source.revision.clone();
-            let backend = RerankBackend::local(
-                LocalRerankConfig {
-                    snapshot_parent: snapshot_parent.ok_or(ServerError::Configuration)?,
-                    source,
-                    options,
-                    limits,
-                    capacity,
-                    idle_timeout,
-                    shutdown_timeout,
-                },
-                &identity,
-                ranking,
-            )
-            .map_err(|_| ServerError::Configuration)?;
-            let prefix = if self.revision.trim().is_empty() {
-                model.as_str()
-            } else {
-                self.revision.trim()
-            };
-            let revision = format!(
-                "{prefix}@sha256:{}",
-                backend.local_identity().ok_or(ServerError::Configuration)?
-            );
-            let recipe = local_recipe(&bytes, u.recipe)?;
-            (backend, revision, model, model_revision, recipe)
         } else {
-            if u.directory.is_some()
-                || u.manifest_file.is_some()
-                || u.max_artifact_bytes.is_some()
-                || u.threads.is_some()
-                || u.queue_capacity.is_some()
-                || u.idle_timeout_seconds.is_some()
-                || u.device.is_some()
-                || u.device_id != 0
-                || u.manifest_limits.is_some()
-                || self.revision.trim().is_empty()
-            {
+            if self.revision.trim().is_empty() {
                 return Err(ServerError::Configuration);
             }
+            let mut view = remote_view(&u, base)?;
             let model = declared_metadata(u.model.clone())?;
-            let model_revision = declared_metadata(required(u.model_revision.clone())?)?;
-            let recipe = declared_metadata(required(u.recipe.clone())?)?;
-            let headers = u.api_key_headers()?;
-            let endpoint = required(u.url)?;
-            let transport = required(u.transport)?;
-            let req = transport.request_body_bytes.get();
-            let res = transport.response_body_bytes.get();
-            let client = transport.client(base, &endpoint)?;
+            let model_revision = declared_metadata(required(u.model_revision.take())?)?;
+            let recipe = declared_metadata(required(u.recipe.take())?)?;
             let backend = if cosine {
-                let (endpoint, batch_endpoint, model, family) = if google(&u.protocol) {
-                    let (one, many, model, family) = google_endpoints(&endpoint, &u.model)?;
-                    (one, Some(many), model, Some(family))
-                } else {
-                    (endpoint, None, u.model, None)
-                };
-                let input = request
-                    .get()
-                    .checked_add(
-                        docs.get()
-                            .checked_mul(family.map(|f| f.max_input_prefix_bytes()).unwrap_or(0))
-                            .ok_or(ServerError::Configuration)?,
-                    )
-                    .ok_or(ServerError::Configuration)?;
-                let limits = EmbeddingLimits::new(
-                    docs.get()
-                        .checked_add(1)
-                        .ok_or(ServerError::Configuration)?,
-                    input,
-                    dimensions,
-                    docs.get()
-                        .checked_add(1)
-                        .and_then(|n| n.checked_mul(dimensions))
-                        .ok_or(ServerError::Configuration)?,
-                    batch.get(),
-                    req,
-                    res,
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                RerankBackend::embedding(
-                    RemoteEmbeddingsConfig {
-                        client,
-                        protocol: u.protocol,
-                        endpoint,
-                        batch_endpoint,
-                        model,
-                        dimensions,
-                        request_dimensions: u.send_dimensions.then_some(dimensions),
-                        google_family: family,
-                        headers,
-                        limits,
-                    },
-                    ranking,
-                )
-                .map_err(|_| ServerError::Configuration)?
-            } else if u.protocol == "graphit-rerank-v1" {
-                let limits =
-                    NativeRerankLimits::new(docs.get(), batch.get(), request.get(), req, res)
-                        .map_err(|_| ServerError::Configuration)?;
-                let service_revision = declared_metadata(required(u.service_revision)?)?;
-                let max_documents = required(u.max_documents)?;
-                presence_sql_cap(max_documents)?;
-                RerankBackend::graphit(
+                let dimensions = required(self.dimensions)?.get();
+                let remote =
+                    remote_embeddings(u, base, dimensions, batch.get(), docs.get(), request.get())?;
+                RerankBackend::embedding(remote).map_err(|_| ServerError::Configuration)?
+            } else {
+                let headers = u.api_key_headers()?;
+                let endpoint = required(u.url)?;
+                let client = required(u.transport)?.client(base, &endpoint, &headers)?;
+                let remote = RemoteRerank {
                     client,
-                    BrokerRerankService {
-                        endpoint,
-                        identity: BrokerModelIdentity {
-                            model: model.clone(),
+                    protocol: u.protocol,
+                    endpoint,
+                    model: model.clone(),
+                    headers,
+                    max_batch: batch.get(),
+                    max_input_bytes: request.get(),
+                };
+                if graphit {
+                    let service_revision = declared_metadata(required(u.service_revision)?)?;
+                    let max_documents = required(u.max_documents)?;
+                    presence_sql_cap(max_documents)?;
+                    view["service_revision"] = serde_json::json!(service_revision);
+                    view["max_documents"] = serde_json::json!(max_documents);
+                    RerankBackend::graphit(
+                        remote,
+                        GraphitService {
                             model_revision: model_revision.clone(),
                             recipe: recipe.clone(),
                             service_revision,
+                            max_documents: max_documents.get(),
                         },
-                        max_documents: max_documents.get(),
-                    },
-                    headers,
-                    limits,
-                    ranking,
-                )
-                .map_err(|_| ServerError::Configuration)?
-            } else {
-                let limits =
-                    NativeRerankLimits::new(docs.get(), batch.get(), request.get(), req, res)
-                        .map_err(|_| ServerError::Configuration)?;
-                RerankBackend::remote(
-                    RemoteRerankConfig {
-                        client,
-                        protocol: u.protocol.clone(),
-                        endpoint,
-                        model: u.model,
-                        headers,
-                        limits,
-                    },
-                    ranking,
-                )
+                    )
+                } else {
+                    RerankBackend::remote(remote)
+                }
                 .map_err(|_| ServerError::Configuration)?
             };
             let model = if cosine {
@@ -363,14 +178,13 @@ impl Rerank {
             } else {
                 model
             };
-            (backend, self.revision, model, model_revision, recipe)
+            (backend, self.revision, model, model_revision, recipe, view)
         };
+        view["protocol"] = serde_json::json!(backend.protocol());
         if timeout.is_zero()
-            || Instant::now().checked_add(timeout).is_none()
             || Instant::now().checked_add(cache_ttl).is_none()
             || axum::http::HeaderValue::from_str(&revision).is_err()
         {
-            backend.stop();
             return Err(ServerError::Configuration);
         }
         let http = RerankHttpConfig {
@@ -409,22 +223,14 @@ mod tests {
         "transport":{"request_body_bytes":8192,"response_body_bytes":8192,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"30s","max_certificates":8,"max_certificate_bytes":65536,"allow_loopback_http":true}}
         })
     }
-    async fn parse(value: Value) -> Result<PreparedRerank, ServerError> {
+    fn parse(value: Value) -> Result<PreparedRerank, ServerError> {
         let config: Rerank =
             serde_json::from_value(value).map_err(|_| ServerError::Configuration)?;
-        config
-            .prepare(
-                None,
-                Path::new("."),
-                "native-api",
-                Duration::from_secs(5),
-                Duration::from_secs(5),
-            )
-            .await
+        config.prepare(Path::new("."), "native-api")
     }
     #[tokio::test]
     async fn rerank_captured_defaults_redaction_protocols_and_explicit_bounds() {
-        let prepared = parse(remote()).await.unwrap();
+        let prepared = parse(remote()).unwrap();
         assert_eq!(prepared.http.max_documents.get(), 1000);
         assert_eq!(prepared.http.max_document_bytes.get(), 1024 * 1024);
         assert_eq!(prepared.http.request_timeout, Duration::from_secs(45));
@@ -438,7 +244,7 @@ mod tests {
         prepared.backend.stop();
         let example = include_str!("../tests/fixtures/rerank.yaml");
         let example: Value = serde_saphyr::from_str(example).unwrap();
-        let documented = parse(example["services"]["rerank"].clone()).await.unwrap();
+        let documented = parse(example["services"]["rerank"].clone()).unwrap();
         assert_eq!(documented.http.revision, "rerank-route-v1");
         assert_eq!(documented.http.max_documents.get(), 1000);
         documented.backend.stop();
@@ -459,9 +265,7 @@ mod tests {
                 upstream.remove("max_documents");
             }
             v["upstream"]["model"] = json!("fixture-model");
-            let prepared = parse(v)
-                .await
-                .unwrap_or_else(|_| panic!("protocol {protocol} rejected"));
+            let prepared = parse(v).unwrap_or_else(|_| panic!("protocol {protocol} rejected"));
             assert_eq!(prepared.backend.protocol(), protocol);
             prepared.backend.stop();
         }
@@ -485,9 +289,7 @@ mod tests {
             }
             v["upstream"]["model"] = json!("fixture-model");
             v["dimensions"] = json!(2);
-            let prepared = parse(v)
-                .await
-                .unwrap_or_else(|_| panic!("protocol {protocol} rejected"));
+            let prepared = parse(v).unwrap_or_else(|_| panic!("protocol {protocol} rejected"));
             assert_eq!(prepared.backend.protocol(), protocol);
             prepared.backend.stop();
         }
@@ -503,7 +305,7 @@ mod tests {
             let mut v = remote();
             v.as_object_mut().unwrap().remove(field);
             assert!(
-                matches!(parse(v).await, Err(ServerError::Configuration)),
+                matches!(parse(v), Err(ServerError::Configuration)),
                 "{field}"
             );
         }
@@ -520,31 +322,22 @@ mod tests {
                 _ => v["upstream"]["send_dimensions"] = json!(true),
             };
             assert!(
-                matches!(parse(v).await, Err(ServerError::Configuration)),
+                matches!(parse(v), Err(ServerError::Configuration)),
                 "variant {variant}"
             );
         }
         let mut v = remote();
         v["upstream"]["model"] = json!("");
-        assert!(matches!(parse(v).await, Err(ServerError::Configuration)));
+        assert!(matches!(parse(v), Err(ServerError::Configuration)));
         let mut v = remote();
         v["model"] = json!("caller-selection");
-        assert!(matches!(parse(v).await, Err(ServerError::Configuration)));
+        assert!(matches!(parse(v), Err(ServerError::Configuration)));
         let mut v = remote();
         v["upstream"] = json!({"protocol":"gguf-bge-reranker-v2-m3","model":"bge-reranker-v2-m3"});
-        assert!(matches!(parse(v).await, Err(ServerError::Configuration)));
+        assert!(matches!(parse(v), Err(ServerError::Configuration)));
         let services: embeddings_config::Services =
             serde_json::from_value(json!({"rerank":{"enabled":false}})).unwrap();
-        let (a, b) = services
-            .prepare_all(
-                None,
-                Path::new("."),
-                "native-api",
-                Duration::from_secs(5),
-                Duration::from_secs(5),
-            )
-            .await
-            .unwrap();
+        let (a, b) = services.prepare_all(Path::new("."), "native-api").unwrap();
         assert!(a.is_none() && b.is_none());
     }
 
@@ -554,31 +347,22 @@ mod tests {
             let mut document = remote();
             document["upstream"].as_object_mut().unwrap().remove(field);
             assert!(
-                matches!(parse(document).await, Err(ServerError::Configuration)),
+                matches!(parse(document), Err(ServerError::Configuration)),
                 "{field}"
             );
         }
         for value in [json!(""), json!(" padded "), json!("invalid\nvalue")] {
             let mut document = remote();
             document["upstream"]["service_revision"] = value;
-            assert!(matches!(
-                parse(document).await,
-                Err(ServerError::Configuration)
-            ));
+            assert!(matches!(parse(document), Err(ServerError::Configuration)));
         }
         let mut document = remote();
         document["upstream"]["max_documents"] = json!(0);
-        assert!(matches!(
-            parse(document).await,
-            Err(ServerError::Configuration)
-        ));
+        assert!(matches!(parse(document), Err(ServerError::Configuration)));
         let mut document = remote();
         document["upstream"]["protocol"] = json!("cohere");
-        assert!(matches!(
-            parse(document).await,
-            Err(ServerError::Configuration)
-        ));
-        let prepared = parse(remote()).await.unwrap();
+        assert!(matches!(parse(document), Err(ServerError::Configuration)));
+        let prepared = parse(remote()).unwrap();
         assert_eq!(prepared.http.revision, "rerank-route-v1");
         assert_eq!(prepared.http.max_documents.get(), 1000);
         assert_eq!(
@@ -632,7 +416,7 @@ mod tests {
         upstream.remove("max_documents");
         value["upstream"]["model"] = json!("gemini-embedding-2-preview");
         value["upstream"]["url"] = json!(endpoint);
-        let prepared = parse(value).await.unwrap();
+        let prepared = parse(value).unwrap();
         let documents = vec!["a".repeat(24); 8];
         assert!(
             serde_json::to_vec(&json!({"query":"q","documents":documents}))
@@ -640,15 +424,13 @@ mod tests {
                 .len()
                 <= 256
         );
-        let cancel = Cancellation::default();
         let results = prepared
             .backend
-            .infer_guarded(
+            .rerank(
                 "q".into(),
                 documents,
                 8,
-                InferenceContext::new(&cancel, Instant::now() + Duration::from_secs(5)),
-                &mut || Ok::<(), std::convert::Infallible>(()),
+                Instant::now() + Duration::from_secs(5),
             )
             .await
             .unwrap();
@@ -670,13 +452,10 @@ mod tests {
             ] {
                 let mut document = remote();
                 document["upstream"][field] = value;
-                assert!(matches!(
-                    parse(document).await,
-                    Err(ServerError::Configuration)
-                ));
+                assert!(matches!(parse(document), Err(ServerError::Configuration)));
             }
         }
-        let prepared = parse(remote()).await.unwrap();
+        let prepared = parse(remote()).unwrap();
         assert_ne!(prepared.http.revision, prepared.http.model_revision);
         assert!(!prepared.http.model.is_empty());
         assert!(!prepared.http.recipe.is_empty());

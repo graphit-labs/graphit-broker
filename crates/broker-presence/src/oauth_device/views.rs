@@ -237,6 +237,6 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK);
         let b = axum::body::to_bytes(r.into_body(), 32768).await.unwrap();
         let h = std::str::from_utf8(&b).unwrap();
-        assert!(h.contains("name=\"user_code\"") && h.contains("data-ui=\"graphit-auth\""));
+        assert!(h.contains("name=\"user_code\"") && h.contains("data-ui=\"broker-auth\""));
     }
 }

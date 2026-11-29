@@ -13,16 +13,12 @@ name = "graphit-broker"
 path = "src/main.rs"
 
 [features]
-cuda = ["graphit-ai/cuda"]
+cuda = ["broker-models/cuda"]
 
 [dependencies]
-graphit-auth = { workspace = true }
-graphit-ai = { workspace = true }
-graphit-http = { workspace = true }
-graphit-core = { workspace = true, features = ["async-cancel"] }
-graphit-fs = { workspace = true }
 totp-rs = { version = "=6.0.0", default-features = false, features = ["alloc", "otpauth"] }
 broker-control = { path = "../broker-control" }
+broker-models = { path = "../broker-models" }
 broker-security = { path = "../broker-security" }
 broker-storage = { path = "../broker-storage" }
 broker-presence = { path = "../broker-presence" }

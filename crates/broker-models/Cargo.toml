@@ -1,0 +1,28 @@
+[package]
+name = "broker-models"
+description = "Embedding and rerank providers: remote HTTP protocols and in-process GGUF models."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+cuda = ["llama-cpp-2/cuda"]
+
+[dependencies]
+llama-cpp-2 = { version = "=0.1.160", default-features = false }
+llama-cpp-sys-2 = { version = "=0.1.160", default-features = false }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
+http = "=1.5.0"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.151", features = ["raw_value"] }
+sha2 = "=0.11.0"
+url = "=2.5.8"
+tokio = { version = "=1.53.3", default-features = false, features = ["rt", "time", "sync", "macros"] }
+tokio-util = { version = "=0.7.19", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "=1.53.3", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util"] }

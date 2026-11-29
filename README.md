@@ -41,6 +41,10 @@ It also serves a web console at `/admin/` for users, roles, project access and a
 instructions, and a realtime channel that Graphit installations use to share live project
 state.
 
+The Broker is built and released on its own: it shares no code with Graphit Code, and the
+two meet only over the [HTTP API](docs/api.md). Local GGUF models run in-process on
+llama.cpp, so no separate model server is needed.
+
 ## Quick start
 
 1. Install a release binary (Linux, macOS, Windows) or build the Docker image. See

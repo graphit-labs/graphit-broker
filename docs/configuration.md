@@ -430,13 +430,45 @@ Rerank with an embeddings protocol scores documents by cosine similarity of thei
 
 Remote providers use `model`, `model_revision`, `recipe` and `url` (all required), `api_key`,
 `api_key_header` and `api_key_scheme` (default `Authorization: Bearer`, Google uses its own
-header), `send_dimensions` (default `false`) and `transport` (required; the caps shown in the
-example plus optional `allow_loopback_http` and `ca_file`). `graphit-rerank-v1` also takes
-`service_revision` and `max_documents`, which must match the upstream service.
+header), `send_dimensions` (default `false`) and `transport` (required). Every `transport` key
+is optional: `request_body_bytes` (4 MiB) and `response_body_bytes` (64 MiB) bound each
+provider call, `max_in_flight` (16) caps concurrent calls, `max_idle_per_host` (8) and
+`idle_timeout` (`90s`) size the connection pool, `url_bytes`, `header_bytes` and
+`header_count` bound the configured endpoint and headers, and `ca_file` adds trusted roots
+(at most `max_certificates`, file at most `max_certificate_bytes`). HTTPS is required unless
+`allow_loopback_http` is set and the endpoint is a loopback address. Redirects and proxies are
+not followed. `graphit-rerank-v1` also takes `service_revision` and `max_documents`, which
+must match the upstream service.
 
-Local GGUF models use `model`, `directory`, `manifest_file`, `max_artifact_bytes` and
-`manifest_limits` (required), plus `device` (`cpu` default, `auto`, `cuda`, `metal`),
-`device_id` (`0`), `threads` (half the logical CPUs), `queue_capacity` (`8`),
-`idle_timeout_seconds` (`300`) and `recipe` (derived from the manifest). See
-[getting started](getting-started.md#local-models-optional) and
+#### Local models
+
+Local GGUF models run inside the Broker process on llama.cpp (the `llama-cpp-2` crate). They
+use `model`, `directory`, `manifest_file` and `max_artifact_bytes` (required), plus `device`
+(`cpu` default, `auto`, `cuda`, `metal`), `device_id` (`0`), `threads` (half the logical CPUs),
+`queue_capacity` (`8`), `idle_timeout_seconds` (`300`), `recipe` (derived from the manifest)
+and `manifest_limits` (defaults: 64 KiB manifest, 16 artifacts, 8192 tokens).
+
+- `manifest_file` is a `graphit-model/v1` manifest naming the runtime, the GGUF file inside
+  `directory`, its SHA-256 digest and its recipe. `model` must equal the manifest `id`.
+- Nothing loads at startup. The first request that misses the cache checks the file size
+  against the manifest minimum and `max_artifact_bytes`, verifies the digest and loads the
+  model. It stays resident until it has been idle for `idle_timeout_seconds`.
+- One inference runs at a time per model with `threads` threads; up to `queue_capacity`
+  requests wait, and further requests fail with `502 upstream_failed`. A request that times
+  out stops its model work at the next text, document or window boundary.
+- `gguf-embeddinggemma2` prefixes queries with `task: search result | query: ` and documents
+  with `title: none | text: `, mean-pools, L2-normalizes and, for 128/256/512 dimensions,
+  truncates and normalizes again. A document longer than the model window is split into
+  windows that each repeat the prefix; their means are averaged by token count. A query
+  longer than the window fails.
+- `gguf-bge-reranker-v2-m3` scores each `<s> query </s></s> document </s>` pair through the
+  classification head, truncating the longer side first, and applies the manifest's `score`
+  transform (`raw_logit` or `sigmoid`).
+- The bundled llama.cpp (`llama-cpp-2` 0.1.160) does not yet know the `gemma-embedding2`
+  architecture, so EmbeddingGemma 2 bundles fail at load with `502 upstream_failed` until the
+  crate is upgraded. BGE reranker bundles load.
+- `device: cuda` needs a binary built with the `cuda` feature; `auto` uses the selected GPU
+  when there is one and the CPU otherwise.
+
+See [getting started](getting-started.md#local-models-optional) and
 [`examples/local-models.yaml`](../examples/local-models.yaml).

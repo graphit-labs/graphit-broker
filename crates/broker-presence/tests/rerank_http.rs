@@ -5,11 +5,9 @@ mod ingress;
 #[allow(dead_code, reason = "shared persisted identity fixture")]
 mod opaque;
 use axum::{Json, Router, extract::State, routing::post};
-use broker_presence::{RerankBackend, RerankHttpConfig, disabled_rerank_router, rerank_router};
+use broker_models::{GraphitService, HttpClient, HttpOptions, RemoteRerank, RerankBackend};
+use broker_presence::{RerankHttpConfig, disabled_rerank_router, rerank_router};
 use broker_test_support::oidc as transport;
-use graphit_ai::{native_rerank::NativeRerankLimits, ranking::RankingLimits};
-use graphit_auth::broker::{BrokerModelIdentity, BrokerRerankService};
-use graphit_http::client::{BoundedClient, ClientPolicy, Limits};
 use opaque::{Fixture, n};
 use serde_json::{Value, json};
 use std::{
@@ -111,46 +109,30 @@ impl Peer {
         }
     }
     fn backend(&self) -> Arc<RerankBackend> {
-        let client = BoundedClient::new(
-            ClientPolicy {
-                origin: &self.origin,
-                allow_loopback_http: true,
-                proxy: None,
-                additional_roots: &[],
-            },
-            Limits {
-                request_body_bytes: 4096,
-                response_body_bytes: 4096,
-                url_bytes: 2048,
-                header_bytes: 4096,
-                header_count: 32,
-                max_in_flight: 2,
-                max_idle_per_host: 2,
-                idle_timeout: Duration::from_secs(1),
-                max_certificates: 1,
-                max_certificate_bytes: 4096,
-            },
-        )
+        let client = HttpClient::new(HttpOptions {
+            request_body_bytes: 4096,
+            response_body_bytes: 4096,
+            max_in_flight: 2,
+            allow_loopback_http: true,
+            ..HttpOptions::default()
+        })
         .unwrap();
-        Arc::new(
-            RerankBackend::graphit(
-                client,
-                BrokerRerankService {
-                    endpoint: format!("{}/rerank", self.origin),
-                    identity: BrokerModelIdentity {
-                        model: "fixture-model".into(),
-                        model_revision: "fixture-model-r1".into(),
-                        recipe: "retrieval-v1".into(),
-                        service_revision: "upstream-service-v7".into(),
-                    },
-                    max_documents: 3,
-                },
-                axum::http::HeaderMap::new(),
-                NativeRerankLimits::new(3, 3, 512, 4096, 4096).unwrap(),
-                RankingLimits::new(3, 2, 8).unwrap(),
-            )
-            .unwrap(),
-        )
+        let remote = RemoteRerank {
+            client,
+            protocol: "graphit-rerank-v1".into(),
+            endpoint: format!("{}/rerank", self.origin),
+            model: "fixture-model".into(),
+            headers: axum::http::HeaderMap::new(),
+            max_batch: 3,
+            max_input_bytes: 512,
+        };
+        let service = GraphitService {
+            model_revision: "fixture-model-r1".into(),
+            recipe: "retrieval-v1".into(),
+            service_revision: "upstream-service-v7".into(),
+            max_documents: 3,
+        };
+        Arc::new(RerankBackend::graphit(remote, service).unwrap())
     }
     fn hits(&self) -> usize {
         self.state.hits.load(Ordering::SeqCst)

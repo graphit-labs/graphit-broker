@@ -1,15 +1,15 @@
 //! The one router the server mounts: every route group over one shared [`Control`].
 use crate::{
     AdminHttpConfig, AdminLocalLoginHttpConfig, BrokerProjectAuthorizationHttpConfig,
-    EmbeddingBackend, EmbeddingsHttpConfig, HubCatalogHttpConfig, InstructionHttpConfig,
-    InventoryListConfig, InventoryPublishConfig, InventoryReadConfig, OidcBrowserHttpConfig,
-    OidcDeviceHttpConfig, OidcEndSessionHttpConfig, OidcIntrospectionHttpConfig,
-    OidcRegistrationHttpConfig, OidcRevocationHttpConfig, OidcTokenHttpConfig,
-    OidcUserInfoHttpConfig, RealtimeHttpConfig, RealtimeHub, RerankBackend, RerankHttpConfig,
-    StorageCredentialsHttpConfig, UpstreamLoginHttpConfig,
+    EmbeddingsHttpConfig, HubCatalogHttpConfig, InstructionHttpConfig, InventoryListConfig,
+    InventoryPublishConfig, InventoryReadConfig, OidcBrowserHttpConfig, OidcDeviceHttpConfig,
+    OidcEndSessionHttpConfig, OidcIntrospectionHttpConfig, OidcRegistrationHttpConfig,
+    OidcRevocationHttpConfig, OidcTokenHttpConfig, OidcUserInfoHttpConfig, RealtimeHttpConfig,
+    RealtimeHub, RerankHttpConfig, StorageCredentialsHttpConfig, UpstreamLoginHttpConfig,
 };
 use axum::{Router, http::Uri};
 use broker_control::{Control, Error, LocalLogin, LocalPasswordEngine};
+use broker_models::{EmbeddingBackend, RerankBackend};
 use broker_storage::{HubCatalogReader, StorageCredentialsService};
 use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 use tower_http::cors::CorsLayer;

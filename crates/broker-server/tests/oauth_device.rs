@@ -8,12 +8,6 @@ mod oidc;
 use broker_control::LocalPasswordEngine;
 use broker_security::LocalPasswordHasher;
 use broker_test_support::postgres as support;
-use graphit_auth::broker::{
-    BrokerPolicy, BrokerRequestContext, BrokerVerifier, JsonLimits, VerifierLimits,
-    oauth::{NativeOAuth, OAuthLimits},
-};
-use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-use graphit_http::client::{ClientPolicy, Limits as NetworkLimits};
 use oidc::{AUDIENCE, PASSWORD, PEPPER, RESOURCE};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -913,110 +907,58 @@ async fn broker_device_configuration_contract() {
     http::stop(child).await;
 }
 
+/// A native client discovers the endpoints, shows the user code, waits its interval and
+/// polls until the browser approves; nothing is set through SQL.
 #[tokio::test]
-async fn broker_device_native_auth_login_contract() {
+async fn broker_device_native_client_journey() {
     let root = tempfile::tempdir().unwrap();
     let addr = http::address();
     let issuer = format!("http://{addr}");
     let signer = http::signing_key(root.path(), &issuer);
     let broker = start(root.path(), &config(addr, false), addr).await;
     let db = seed(root.path(), false).await;
-    let original = SnapshotContext::new(deadline(), Cancellation::default());
-    let context = BrokerRequestContext::new(&original);
-    let verifier = BrokerVerifier::new(
-        BrokerPolicy {
-            endpoint: &issuer,
-            mcp_resource: None,
-            provider_revision: 1,
-            network: ClientPolicy {
-                origin: &issuer,
-                allow_loopback_http: true,
-                proxy: None,
-                additional_roots: &[],
-            },
-        },
-        NetworkLimits {
-            request_body_bytes: 8192,
-            response_body_bytes: 8192,
-            url_bytes: 4096,
-            header_bytes: 16384,
-            header_count: 32,
-            max_in_flight: 2,
-            max_idle_per_host: 2,
-            idle_timeout: Duration::from_secs(30),
-            max_certificates: 2,
-            max_certificate_bytes: 8192,
-        },
-        VerifierLimits {
-            token_bytes: 8192,
-            json: JsonLimits {
-                bytes: 8192,
-                nodes: 512,
-                depth: 16,
-                scalar_bytes: 2048,
-                collection_entries: 64,
-            },
-            max_keys: 8,
-            metadata_ttl: Duration::from_secs(300),
-            key_ttl: Duration::from_secs(300),
-            unknown_key_cooldown: Duration::from_millis(100),
-        },
-    )
-    .unwrap();
-    let oauth = NativeOAuth::new(
-        &verifier,
-        OAuthLimits {
-            authorization_url_bytes: 4096,
-            callback_bytes: 4096,
-            callback_query_entries: 16,
-            form_body_bytes: 8192,
-            token_bytes: 8192,
-            response_nodes: 512,
-            response_scalar_bytes: 2048,
-        },
-    )
-    .unwrap();
-    let pending = oauth.begin_device(context).await.unwrap();
-    let instructions = pending.instructions(context).unwrap();
+    let discovery = client()
+        .get(format!("{issuer}/.well-known/openid-configuration"))
+        .send()
+        .await
+        .unwrap();
+    let doc = http::value(discovery).await;
     assert_eq!(
-        instructions.verification_uri(),
-        format!("{issuer}/oauth/device")
+        doc["device_authorization_endpoint"],
+        format!("{issuer}/oauth/device/authorize")
     );
+    assert_eq!(doc["token_endpoint"], format!("{issuer}/oauth/token"));
+    let pending = issue(addr, 1).await;
+    let user_code = pending["user_code"].as_str().unwrap();
     assert!(
         regex::Regex::new(r"^[A-Z2-9]{4}-[A-Z2-9]{4}$")
             .unwrap()
-            .is_match(instructions.user_code())
+            .is_match(user_code)
     );
-    // The browser receives only public instructions; the Auth consumer owns the private grant.
-    let prompt = json!({"user_code": instructions.user_code()});
-    let browser_url = format!("{issuer}{}", browser_path(&prompt));
-    assert_eq!(
-        instructions.verification_uri_complete(),
-        Some(browser_url.as_str())
-    );
+    let browser_url = format!("{issuer}{}", browser_path(&pending));
+    assert_eq!(pending["verification_uri_complete"], browser_url);
+    error(poll(addr, &pending).await, 400, "authorization_pending").await;
+    // The browser receives only the public user code; the client keeps the device code.
     let entry = client().get(&browser_url).send().await.unwrap();
     privacy(&entry);
     assert_eq!(entry.status(), 200);
     assert!(entry.text().await.unwrap().contains("name=\"password\""));
-    let consent = login(addr, &prompt, PASSWORD).await;
+    let consent = login(addr, &pending, PASSWORD).await;
     assert!(consent.contains("Review device sign-in"));
     assert!(consent.contains("name=\"client_id\" value=\"graphit-cli\""));
-    let decision = decide(addr, &prompt, &secret(&consent, "consent_secret"), "allow").await;
+    let decision = decide(addr, &pending, &secret(&consent, "consent_secret"), "allow").await;
     privacy(&decision);
     assert_eq!(decision.status(), 200);
-
-    // Neither the grant decision nor the polling schedule is injected through SQL.
-    let tokens = oauth.receive_device(pending, context).await.unwrap();
-    let access = tokens.access_token(context).unwrap();
-    let claims = http::claims(&signer, &issuer, access);
-    let identity = tokens.identity(context).unwrap();
-    assert_eq!(identity.issuer(), issuer);
-    assert_eq!(identity.subject(), claims["sub"].as_str().unwrap());
-    assert!(!identity.subject().is_empty());
+    tokio::time::sleep(Duration::from_secs(pending["interval"].as_u64().unwrap())).await;
+    let response = poll(addr, &pending).await;
+    assert_eq!(response.status(), 200);
+    let tokens = http::value(response).await;
+    let claims = http::claims(&signer, &issuer, tokens["access_token"].as_str().unwrap());
+    assert!(!claims["sub"].as_str().unwrap().is_empty());
     assert_eq!(claims["client_id"], "graphit-cli");
     assert_eq!(claims["token_use"], "access");
     assert_eq!(claims["scope"], "");
-    assert!(tokens.expires_at(context).unwrap() <= claims["exp"].as_i64().unwrap());
+    assert!(tokens["expires_in"].as_u64().unwrap() <= 60);
     assert_eq!(
         count(
             &db,

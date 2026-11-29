@@ -1,6 +1,5 @@
 use super::{EmbeddingsHttpConfig, InputType, WireError, check};
 use broker_control::ModelAdmission;
-use graphit_core::file_lock::Cancellation;
 use serde::{
     Deserialize,
     de::{self, DeserializeSeed, SeqAccess, Visitor},
@@ -24,9 +23,8 @@ pub(super) fn decode(
     bytes: &[u8],
     config: &EmbeddingsHttpConfig,
     proof: &mut ModelAdmission,
-    cancel: &Cancellation,
 ) -> Result<Decoded, WireError> {
-    check(proof, cancel)?;
+    check(proof)?;
     let envelope: Envelope<'_> =
         serde_json::from_slice(bytes).map_err(|_| WireError::InvalidJson)?;
     let input_type = match envelope.input_type {
@@ -48,13 +46,12 @@ pub(super) fn decode(
     let inputs = Inputs {
         config,
         proof,
-        cancel,
         first: &mut first,
     }
     .deserialize(&mut parser)
     .map_err(|_| first.unwrap_or(WireError::InvalidRequest))?;
     parser.end().map_err(|_| WireError::InvalidRequest)?;
-    check(proof, cancel)?;
+    check(proof)?;
     if inputs.is_empty() {
         return Err(WireError::InvalidRequest);
     }
@@ -63,7 +60,6 @@ pub(super) fn decode(
 struct Inputs<'a> {
     config: &'a EmbeddingsHttpConfig,
     proof: &'a mut ModelAdmission,
-    cancel: &'a Cancellation,
     first: &'a mut Option<WireError>,
 }
 impl<'de> DeserializeSeed<'de> for Inputs<'_> {
@@ -77,7 +73,7 @@ impl<'de> DeserializeSeed<'de> for Inputs<'_> {
 }
 impl Inputs<'_> {
     fn text<E: de::Error>(&mut self, value: String, total: &mut usize) -> Result<String, E> {
-        if let Err(error) = check(self.proof, self.cancel) {
+        if let Err(error) = check(self.proof) {
             *self.first = Some(error);
             return Err(E::custom("embedding operation expired"));
         }
