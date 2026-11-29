@@ -2088,7 +2088,6 @@
                       <input id="rule-id" type="hidden" />
                     </details>
                     <p id="grant-error" class="grant-error hidden" role="alert" tabindex="-1"></p>
-                    <button id="review-grants" class="hidden" type="button">Review current rules</button>
                     <div class="editor-footer">
                       <button id="clear-rule" type="button">Reset choices</button>
                       <button id="apply-rule" class="primary" type="button">Give access</button>
@@ -2414,10 +2413,8 @@
     <script>
       const $ = (id) => document.getElementById(id);
       let csrf = "",
-        accessETag = "",
         policy = { v: 1, rules: [] },
         editingRule = -1,
-        grantConflict = false,
         editingUsername = "",
         selectedService = "",
         credentialRequest = 0,
@@ -3223,7 +3220,7 @@
         try {
           const [, bundle] = await api(instructionsPath);
           if (!current()) return;
-          if (!Number.isInteger(bundle?.revision) || !bundle.templates ||
+          if (!bundle?.templates ||
               typeof bundle.templates !== "object" || Array.isArray(bundle.templates)) {
             throw new Error("Could not load the override collection.");
           }
@@ -3273,7 +3270,7 @@
           const [, bundle] = await api(instructionsPath, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ revision: instructionDocument.revision, templates }),
+            body: JSON.stringify({ templates }),
           });
           if (!current()) return;
           instructionDocument = bundle;
@@ -3289,13 +3286,11 @@
           }[action]);
         } catch (error) {
           if (!current()) return;
-          instructionFeedback(error.status === 409
-            ? "Someone changed the templates. Copy any unsaved edits, then refresh."
-            : ({
-                invalid_instruction_template: "Enter a relative Markdown template path.",
-                invalid_instruction_syntax: "Fix the template syntax before activating it.",
-                instruction_document_too_large: "The template collection is too large.",
-              }[error.code] || error.message));
+          instructionFeedback({
+            invalid_instruction_template: "Enter a relative Markdown template path.",
+            invalid_instruction_syntax: "Fix the template syntax before activating it.",
+            instruction_document_too_large: "The template collection is too large.",
+          }[error.code] || error.message);
         } finally {
           if (current()) {
             instructionSaving = false;
@@ -3349,7 +3344,6 @@
         const generation = sessionGeneration;
         const [response, body] = await api("/admin/api/v1/grants");
         if (generation !== sessionGeneration) return;
-        accessETag = response.headers.get("ETag");
         policy = body;
         $("grant-inspector").classList.add("hidden");
         $("grant-inspector").replaceChildren();
@@ -3474,8 +3468,6 @@
       }
       function clearRule() {
         editingRule = -1;
-        grantConflict = false;
-        $("review-grants").classList.add("hidden");
         $("apply-rule").disabled = false;
         $("clear-rule").disabled = false;
         $("rule-title").textContent = "Give project access";
@@ -3586,19 +3578,17 @@
         if (button) { button.disabled = true; button.textContent = "Removing…"; }
         try {
           await api("/admin/api/v1/grants/" + encodeURIComponent(r.id), {
-            method: "DELETE", headers: { "If-Match": accessETag },
+            method: "DELETE",
           });
           $("grant-inspector").classList.add("hidden");
           if (button) button.textContent = "Access removed";
           await refreshAfterWrite(loadAccess, "Access removed.");
         } catch (e) {
           if (button) { button.disabled = false; button.textContent = "Remove access"; }
-          message(e.status === 409 || e.status === 412
-            ? "Access changed elsewhere. Refresh the list and review before removing it." : e.message, "error");
+          message(e.message, "error");
         }
       };
       $("apply-rule").onclick = async () => {
-        if (grantConflict) return;
         $("grant-error").classList.add("hidden");
         const audience = currentGrantAudience();
         const preset = selectedGrantValue("grant-preset");
@@ -3618,47 +3608,24 @@
           const creating = editingRule < 0;
           await api(creating ? "/admin/api/v1/grants" : "/admin/api/v1/grants/" + encodeURIComponent(rule.id), {
             method: creating ? "POST" : "PUT",
-            headers: { "Content-Type": "application/json", "If-Match": accessETag },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(rule),
           });
           closeGrant();
           clearRule();
           await refreshAfterWrite(loadAccess, creating ? "Access granted." : "Access updated.");
         } catch (e) {
-          grantConflict = e.status === 409 || e.status === 412;
-          $("review-grants").classList.toggle("hidden", !grantConflict);
-          $("clear-rule").disabled = grantConflict;
-          showGrantError(grantConflict
-            ? "Access changed elsewhere. Copy any choices you want to keep, then review the current rules before editing again."
-            : e.status === 400 && /storage route .* is not configured/i.test(e.message)
+          showGrantError(e.status === 400 && /storage route .* is not configured/i.test(e.message)
               ? "Project storage is not set up for this access level. Choose Find projects to allow discovery without storage, or configure project storage first. Your choices are still here."
             : `Could not save access: ${e.message}. Your choices are still here.`);
         } finally {
-          button.disabled = grantConflict;
-          button.textContent = editingRule < 0 ? "Give access" : "Save access changes";
-        }
-      };
-      $("review-grants").onclick = async () => {
-        if (!confirm("Discard this draft and review the current access rules?")) return;
-        const button = $("review-grants");
-        const generation = sessionGeneration;
-        button.disabled = true;
-        try {
-          await loadAccess();
-          if (generation !== sessionGeneration) return;
-          clearRule();
-          closeGrant();
-        } catch (e) {
-          if (generation === sessionGeneration)
-            showGrantError(`Could not load current rules: ${e.message}. Your choices are still here.`);
-        } finally {
           button.disabled = false;
+          button.textContent = editingRule < 0 ? "Give access" : "Save access changes";
         }
       };
       $("new-rule").onclick = () => { clearRule(); openGrant(); };
       $("close-rule").onclick = () => {
-        if (!grantConflict || confirm("Discard this draft and return to the access list?"))
-          closeGrant();
+        closeGrant();
       };
       $("clear-rule").onclick = () => {
         if (editingRule >= 0) editRule(editingRule);
@@ -4300,7 +4267,6 @@
         roles = [];
         actions = [];
         policy = { rules: [] };
-        accessETag = "";
         providerCommand = "";
         assignmentState = { assignments: [] };
         for (const id of ["grant-editor", "identity-editor", "role-editor"])
@@ -4648,7 +4614,7 @@
           try {
             await handler(event);
           } finally {
-            button.disabled = id === "apply-rule" && grantConflict;
+            button.disabled = false;
           }
         };
       }

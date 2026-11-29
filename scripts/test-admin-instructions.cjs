@@ -56,17 +56,17 @@ const deferred = () => {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 };
-const response = (revision = 0, templates = {}) => [200, { revision, templates }];
+const response = (templates = {}) => [200, { templates }];
 
-test("draft, activate, edit, deactivate and delete preserve the server revision", async () => {
+test("draft, activate, edit, deactivate and delete send the whole collection", async () => {
   let document = response()[1];
   const calls = [];
   const f = fixture(async (url, request) => {
     calls.push({ url, request });
     if (request) {
       const input = JSON.parse(request.body);
-      assert.equal(input.revision, document.revision);
-      document = { ...input, revision: input.revision + 1 };
+      assert.deepEqual(Object.keys(input), ["templates"]);
+      document = input;
     }
     return [200, structuredClone(document)];
   });
@@ -85,7 +85,6 @@ test("draft, activate, edit, deactivate and delete preserve the server revision"
   assert.equal(document.templates["skills/ast/entry.md"].enabled, false);
   await f.subject.saveInstruction("delete");
   assert.deepEqual(document.templates, {});
-  assert.equal(document.revision, 5);
   assert.equal(calls.length, 6);
   assert.ok(calls.every((call) => call.url === "/admin/api/v1/agent-instructions"));
 });
@@ -94,7 +93,7 @@ test("a pending save retains the editor and prevents selection, new and refresh 
   const pending = deferred();
   let calls = 0;
   const templates = { "a.md": { enabled: false, markdown: "saved" }, "b.md": { enabled: false, markdown: "other" } };
-  const f = fixture(async (_, request) => { calls++; return request ? pending.promise : response(2, templates); });
+  const f = fixture(async (_, request) => { calls++; return request ? pending.promise : response(templates); });
   await f.subject.loadInstructions();
   f.$("instruction-list").children[0].onclick();
   f.$("instruction-markdown").value = "unsaved";
@@ -108,7 +107,7 @@ test("a pending save retains the editor and prevents selection, new and refresh 
   assert.equal(calls, 2);
   assert.equal(f.subject.state().selection, "a.md");
   assert.equal(f.$("instruction-markdown").value, "unsaved");
-  pending.resolve(response(3, { ...templates, "a.md": { enabled: true, markdown: "unsaved" } }));
+  pending.resolve(response({ ...templates, "a.md": { enabled: true, markdown: "unsaved" } }));
   await saving;
   assert.equal(f.$("reload-instructions").disabled, false);
   assert.equal(f.$("instruction-status").textContent, "Active");
@@ -118,9 +117,9 @@ test("switching overrides and resuming a new override preserves each local edit"
   const templates = { "a.md": { enabled: true, markdown: "saved A" }, "b.md": { enabled: false, markdown: "saved B" } };
   let saved;
   const f = fixture(async (_, request) => {
-    if (!request) return response(2, templates);
+    if (!request) return response(templates);
     saved = JSON.parse(request.body);
-    return response(3, saved.templates);
+    return response(saved.templates);
   });
   const select = (index) => f.$("instruction-list").children[index].onclick();
   const name = f.$("instruction-name");
@@ -146,7 +145,7 @@ test("switching overrides and resuming a new override preserves each local edit"
   assert.equal(newOverride.textContent, "Resume new override");
   assert.equal(markdown.value, "edited A");
   await f.subject.saveInstruction("activate");
-  assert.equal(saved.revision, 2);
+  assert.deepEqual(Object.keys(saved), ["templates"]);
   assert.equal(saved.templates["a.md"].markdown, "edited A");
   assert.equal(saved.templates["b.md"].markdown, "saved B");
   select(1);
@@ -164,8 +163,8 @@ test("refresh detects offscreen edits and only discards them after a successful 
     calls++;
     if (calls === 2) throw new Error("offline");
     if (calls === 3) return [200, {}];
-    if (calls === 4) return response(4, { ...templates, "a.md": { enabled: true, markdown: "latest A" } });
-    return response(2, templates);
+    if (calls === 4) return response({ ...templates, "a.md": { enabled: true, markdown: "latest A" } });
+    return response(templates);
   }, (message) => {
     assert.match(message, /discard all unsaved/i);
     return confirmations.shift();
@@ -186,7 +185,7 @@ test("refresh detects offscreen edits and only discards them after a successful 
   assert.equal(f.subject.state().selection, "b.md");
   await refresh.onclick();
   assert.equal(calls, 2);
-  assert.equal(f.subject.state().document.revision, 2);
+  assert.deepEqual(f.subject.state().document.templates, templates);
   assert.equal(f.$("instruction-feedback").textContent, "offline");
   select(0);
   assert.equal(markdown.value, "");
@@ -196,46 +195,44 @@ test("refresh detects offscreen edits and only discards them after a successful 
   await refresh.onclick();
   assert.equal(calls, 3);
   assert.equal(markdown.value, "");
-  assert.equal(f.subject.state().document.revision, 2);
+  assert.deepEqual(f.subject.state().document.templates, templates);
   await refresh.onclick();
   assert.equal(calls, 4);
   assert.equal(confirmations.length, 0);
-  assert.equal(f.subject.state().document.revision, 4);
+  assert.equal(f.subject.state().document.templates["a.md"].markdown, "latest A");
   assert.equal(markdown.value, "latest A");
   newOverride.onclick();
   assert.equal(name.value, "");
 });
 
 test("deactivating or deleting an edited override requires confirmation", async () => {
-  let revision = 2;
   const confirmations = [false, true, false, true];
   const writes = [];
   const f = fixture(async (_, request) => {
-    if (!request) return response(revision, { "a.md": { enabled: true, markdown: "saved" } });
+    if (!request) return response({ "a.md": { enabled: true, markdown: "saved" } });
     const input = JSON.parse(request.body);
     writes.push(input);
-    return response(++revision, input.templates);
+    return response(input.templates);
   }, () => confirmations.shift());
   await f.subject.loadInstructions();
   f.$("instruction-list").children[0].onclick();
   const markdown = f.$("instruction-markdown");
   markdown.value = "edited active override";
   await f.$("deactivate-instruction").onclick();
-  assert.equal(revision, 2);
+  assert.equal(writes.length, 0);
   assert.equal(markdown.value, "edited active override");
   await f.$("deactivate-instruction").onclick();
-  assert.equal(revision, 3);
+  assert.equal(writes.length, 1);
   assert.equal(markdown.value, "saved");
   markdown.value = "edited draft";
   await f.$("delete-instruction").onclick();
-  assert.equal(revision, 3);
+  assert.equal(writes.length, 1);
   assert.equal(markdown.value, "edited draft");
   await f.$("delete-instruction").onclick();
-  assert.equal(revision, 4);
   assert.equal(confirmations.length, 0);
   assert.deepEqual(writes, [
-    { revision: 2, templates: { "a.md": { enabled: false, markdown: "saved" } } },
-    { revision: 3, templates: {} },
+    { templates: { "a.md": { enabled: false, markdown: "saved" } } },
+    { templates: {} },
   ]);
 });
 
@@ -243,7 +240,7 @@ test("an old session save cannot replace or unlock a new session request", async
   const old = deferred(), current = deferred();
   let calls = 0;
   const templates = { "a.md": { enabled: true, markdown: "saved" } };
-  const f = fixture(async (_, request) => request ? old.promise : (++calls === 1 ? response(2, templates) : current.promise));
+  const f = fixture(async (_, request) => request ? old.promise : (++calls === 1 ? response(templates) : current.promise));
   await f.subject.loadInstructions();
   f.$("instruction-list").children[0].onclick();
   f.$("instruction-markdown").value = "only in the old session";
@@ -254,39 +251,40 @@ test("an old session save cannot replace or unlock a new session request", async
   f.subject.resetInstructions();
   f.subject.authorize();
   const loading = f.subject.loadInstructions();
-  old.resolve(response(1, { "old.md": { enabled: true, markdown: "old" } }));
+  old.resolve(response({ "old.md": { enabled: true, markdown: "old" } }));
   await saving;
   assert.equal(f.subject.state().document, null);
   assert.equal(f.subject.state().loading, true);
   assert.equal(f.$("reload-instructions").disabled, true);
-  current.resolve(response(7, templates));
+  current.resolve(response(templates));
   await loading;
-  assert.equal(f.subject.state().document.revision, 7);
+  assert.deepEqual(f.subject.state().document.templates, templates);
   assert.equal(f.$("instruction-name").value, "");
   f.$("instruction-list").children[0].onclick();
   assert.equal(f.$("instruction-markdown").value, "saved");
 });
 
-test("a stale load cannot overwrite a new session and conflict keeps unsaved edits", async () => {
+test("a stale load cannot overwrite a new session and a failed save keeps unsaved edits", async () => {
   const old = deferred();
   let calls = 0;
+  const published = { "a.md": { enabled: true, markdown: "published" } };
   const f = fixture(async (_, request) => {
-    if (request) throw Object.assign(new Error("conflict"), { status: 409 });
-    return ++calls === 1 ? old.promise : response(9, { "a.md": { enabled: true, markdown: "published" } });
+    if (request) throw Object.assign(new Error("Copy any unsaved edits"), { status: 503 });
+    return ++calls === 1 ? old.promise : response(published);
   });
   const loading = f.subject.loadInstructions();
   f.context.sessionGeneration++;
   f.subject.resetInstructions();
   f.subject.authorize();
   await f.subject.loadInstructions();
-  old.resolve(response(1));
+  old.resolve(response());
   await loading;
-  assert.equal(f.subject.state().document.revision, 9);
+  assert.deepEqual(f.subject.state().document.templates, published);
   f.$("instruction-list").children[0].onclick();
   f.$("instruction-markdown").value = "do not lose me";
   await f.subject.saveInstruction("activate");
   assert.equal(f.$("instruction-markdown").value, "do not lose me");
-  assert.equal(f.subject.state().document.revision, 9);
+  assert.deepEqual(f.subject.state().document.templates, published);
   assert.match(f.$("instruction-feedback").textContent, /Copy any unsaved edits/);
   f.$("instruction-list").children[0].onclick();
   assert.equal(f.$("instruction-markdown").value, "do not lose me");
@@ -306,12 +304,13 @@ test("read-only sessions cannot mutate and a failed load does not invent an empt
   await f.subject.saveInstruction("activate");
   assert.equal(calls, 1);
   f.subject.resetInstructions();
-  f.context.api = async () => { calls++; return response(4, { "a.md": { enabled: true, markdown: "Read only" } }); };
+  const readOnly = { "a.md": { enabled: true, markdown: "Read only" } };
+  f.context.api = async () => { calls++; return response(readOnly); };
   await f.subject.loadInstructions();
   f.$("instruction-list").children[0].onclick();
   assert.equal(f.$("instruction-markdown").readOnly, true);
   assert.equal(f.$("instruction-actions").classes.has("hidden"), true);
   await f.subject.saveInstruction("delete");
   assert.equal(calls, 2);
-  assert.equal(f.subject.state().document.revision, 4);
+  assert.deepEqual(f.subject.state().document.templates, readOnly);
 });
