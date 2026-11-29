@@ -230,7 +230,7 @@ fn assert_view(view: &Value, id: &str) {
     assert_mask(view, id, 7);
 }
 fn assert_mask(view: &Value, id: &str, bits: u8) {
-    assert_eq!(view["type"], "snapshot");
+    assert_eq!(view["type"], "snapshot", "{view}");
     assert_eq!(view["project_id"], A);
     assert_eq!(view["instances"].as_array().unwrap().len(), 1);
     assert_eq!(view["instances"][0]["instance_id"], id);
@@ -511,13 +511,13 @@ async fn broker_presence_server_http_ws_contract() {
         assert_view(&view, id);
         send(&mut publication,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
         assert_view(&receive(&mut subscription).await, id);
-        // A heartbeat re-authorizes without a replay; the next publication carries new masks.
-        send(&mut subscription, json!({"op":"heartbeat"})).await;
+        // The next publication carries new masks; a heartbeat re-authorizes without a replay.
         for bits in [5, 0, 7] {
             mask_policy(&mut f, bits).await;
             send(&mut publication,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
             assert_mask(&receive(&mut subscription).await, id, bits);
         }
+        send(&mut subscription, json!({"op":"heartbeat"})).await;
         publication.close(None).await.unwrap();
         closed(&mut publication).await;
         let removal = receive(&mut subscription).await;
