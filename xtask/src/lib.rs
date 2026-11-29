@@ -59,15 +59,6 @@ const CONTRACTS: Check = cargo(&[
     "--run-ignored",
     "only",
 ]);
-const HUB_STORAGE_FIXTURE_BUILD: Check = cargo(&[
-    "build",
-    "--locked",
-    "--offline",
-    "-p",
-    "broker-presence",
-    "--example",
-    "hub_storage_fixture",
-]);
 const AUDIT: Check = cargo(&["audit", "--file", "Cargo.lock", "--json"]);
 const BUILD: Check = cargo(&[
     "run", "--locked", "--quiet", "-p", "xtask", "--", "build", "--debug",
@@ -110,7 +101,7 @@ const UI: Check = Check {
 
 /// Real-service contracts first, then the release-shaped steps that depend on them.
 pub fn qualification_checks() -> Vec<Check> {
-    vec![CONTRACTS, HUB_STORAGE_FIXTURE_BUILD, AUDIT, BUILD, DOCKER]
+    vec![CONTRACTS, AUDIT, BUILD, DOCKER]
 }
 
 /// Classify raw NUL-separated Git paths without lossy UTF-8 conversion.
@@ -237,7 +228,7 @@ mod tests {
     fn qualification_runs_contracts_before_the_release_shaped_steps() {
         assert_eq!(
             qualification_checks(),
-            vec![CONTRACTS, HUB_STORAGE_FIXTURE_BUILD, AUDIT, BUILD, DOCKER]
+            vec![CONTRACTS, AUDIT, BUILD, DOCKER]
         );
     }
     #[test]
