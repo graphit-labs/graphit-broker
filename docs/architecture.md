@@ -46,8 +46,7 @@ Every authorized request follows the same path:
 4. **Act.** Issue STS credentials, call the embeddings or rerank provider, write the SQL change,
    or publish to the realtime hub.
 5. **Re-check where it matters.** Rerank re-reads authorization after the model answers and
-   before returning or caching. Admin writes check the CSRF token and, for grants, the
-   revision.
+   before returning or caching. Admin writes check the CSRF token.
 
 Every step runs under the request's timeout and size caps from configuration.
 

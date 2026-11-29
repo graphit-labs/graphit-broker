@@ -59,15 +59,16 @@ the public internet, add rate limiting at the load balancer or WAF too.
 
 ## Monitoring
 
-- **Probes.** `/healthz` for liveness; `/readyz` for readiness (200 after startup, 503 during
-  shutdown). `graphit-broker healthcheck --url ...` wraps either for container health checks.
-  Readiness does not keep checking the database after startup.
+- **Probe.** `/healthz` returns 200 while the Broker serves and 503 once shutdown begins.
+  `graphit-broker healthcheck --url ...` wraps it for container health checks. It does not
+  keep checking the database after startup.
 - **Logs** never contain tokens, credentials, request bodies or provider
-  responses. Admin and AI errors carry a `request_id` to correlate with logs.
-- **Response headers** to watch: `X-Graphit-Cache` (HIT/MISS) and the revision headers on
-  embeddings and rerank; `authorization_revision` in storage responses.
+  responses. Admin responses carry an `X-Request-Id` header to correlate with logs.
+- **Response headers** to watch: `X-Graphit-Cache` (HIT/MISS) on embeddings and rerank, and
+  `X-Graphit-Space-Id` on embeddings; `revision` in storage responses.
 - **Capacity.** The `embedding_cache` table has no expiry. Watch database size; changing the
-  embeddings `revision` stops reuse of old vectors but does not delete them.
+  embeddings model, model revision, recipe or dimensions stops reuse of old vectors but does
+  not delete them.
 
 Measure latency and errors separately for the database, IdP discovery and JWKS fetches, token
 issuance, STS, embeddings and rerank providers.
@@ -121,11 +122,10 @@ work around it with cached grants; restore the database.
 | Every request gets 403 | No matching grant | **Project access**: audience, project, capability |
 | A valid user gets 401 | Issuer, audience, expiry or scope mismatch | `auth.audience`, the IdP's `audiences`, clock skew |
 | Console shows a section as unavailable | Missing role action | **Admin roles**, or the IdP role claim |
-| Grant save returns 409 | Someone else changed the rules | Reload and apply again |
 | Storage credentials: 400 | Wrong scope/module pair or field | [API](api.md#storage-credentials) |
 | Storage credentials: 403 | No `s3` grant, or grants select different routes | Grants for that project and their `s3_route` |
-| Storage credentials: 502 | STS refused: trust policy, role, region, or policy over 2048 bytes | Route settings and STS logs |
-| Embeddings cache misses after a change | Provider, model, revision or dimensions changed | Expected: these start a new cache namespace |
+| Storage credentials: 503 | STS refused: trust policy, role, region, or policy over 2048 bytes | Route settings and STS logs |
+| Embeddings cache misses after a change | Provider, model, model revision, recipe or dimensions changed | Expected: these start a new cache namespace |
 | Local model fails on first request | Missing or corrupt weights, device unavailable | Bundle files, `device`, GPU runtime |
 | Local model uses CPU on a GPU host | `device` defaults to `cpu` | Set `device: auto` or `cuda` |
 | `device: cuda` fails | Driver or toolkit mismatch, GPU not passed to the container | `nvidia-smi`, `--gpus all`, `device_id` |

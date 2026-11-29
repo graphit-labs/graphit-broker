@@ -137,11 +137,6 @@ presence:
     grants_json_bytes: 262144
     body_bytes: 1048576
     request_timeout: 5s
-  read:
-    required_scopes: []
-    grants_json_bytes: 262144
-    inventory_json_bytes: 1048576
-    request_timeout: 5s
   realtime:
     required_scopes: []
     grants_json_bytes: 262144
@@ -153,7 +148,6 @@ presence:
 services:
   embeddings:
     enabled: true
-    revision: openai-small-v1             # change it when vectors stop being comparable
     dimensions: 1536
     required_scopes: []
     request_body_bytes: 2097152
@@ -372,10 +366,9 @@ required when enabled. Serves `POST /v1/project/access/authorize`.
 |---|---|---|
 | `enabled` | `true` | Serves instance inventory and `/v1/realtime` |
 | `authentication.type` | required | `broker_jwt` (Broker access tokens) or `local_opaque` (local access and service credentials) |
-| `authentication.audience`, `.identity_json_bytes`, `.list` | required for `local_opaque` | `list` configures `GET /v1/instances`: `required_scopes`, `grants_json_bytes`, `inventory_json_bytes`, `query_bytes`, `request_timeout` |
-| `heartbeat_timeout`, `broadcast_capacity` | required | Realtime liveness (a connection silent this long is closed; Pings go out every third of it) and the per-project signal buffer |
+| `authentication.audience`, `.identity_json_bytes` | required for `local_opaque` | The local bearer audience and its identity cap |
+| `heartbeat_timeout`, `broadcast_capacity` | required | Realtime liveness (a connection silent this long is closed; Pings go out every third of it, and subscribers are re-authorized once per period) and the per-project signal buffer |
 | `publish` | required | `required_scopes`, `grants_json_bytes`, `body_bytes`, `request_timeout` |
-| `read` | required | `required_scopes`, `grants_json_bytes`, `inventory_json_bytes`, `request_timeout` |
 | `realtime` | required | `required_scopes`, `grants_json_bytes`, `inventory_json_bytes`, `command_bytes`, `outbound_bytes`, `operation_timeout` |
 
 Grants, local bearers and inventories are read as plain rows, and the compiled grant policy is
@@ -388,7 +381,6 @@ and validated but no longer bound anything.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | |
-| `revision` | required for remote providers | Name of the vector space. Change it whenever vectors stop being comparable. Local models default to the model ID; the Broker appends the manifest digest |
 | `dimensions` | required | Vector length. For a local model it must match the manifest |
 | `max_batch` | `256` | Inputs per request |
 | `max_input_bytes` | 1 MiB | Bytes per input |
@@ -401,7 +393,6 @@ and validated but no longer bound anything.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | |
-| `revision` | required for remote providers | Name of the scoring configuration. Local models default to the model ID plus the manifest digest |
 | `max_documents` | `1000` | Documents per request |
 | `max_document_bytes` | 1 MiB | Bytes per document |
 | `max_batch` | required | Documents per upstream call |
@@ -437,8 +428,12 @@ provider call, `max_in_flight` (16) caps concurrent calls, `max_idle_per_host` (
 `header_count` bound the configured endpoint and headers, and `ca_file` adds trusted roots
 (at most `max_certificates`, file at most `max_certificate_bytes`). HTTPS is required unless
 `allow_loopback_http` is set and the endpoint is a loopback address. Redirects and proxies are
-not followed. `graphit-rerank-v1` also takes `service_revision` and `max_documents`, which
-must match the upstream service.
+not followed. `graphit-rerank-v1` also takes `max_documents`, which must match the upstream
+service, and checks that each answer names the configured `model`.
+
+The model, `model_revision`, `recipe` and dimensions of `services.embeddings` identify the
+vector space; discovery advertises it as `space_id`. Changing any of them starts a new space,
+and clients reindex.
 
 #### Local models
 
@@ -454,7 +449,7 @@ and `manifest_limits` (defaults: 64 KiB manifest, 16 artifacts, 8192 tokens).
   against the manifest minimum and `max_artifact_bytes`, verifies the digest and loads the
   model. It stays resident until it has been idle for `idle_timeout_seconds`.
 - One inference runs at a time per model with `threads` threads; up to `queue_capacity`
-  requests wait, and further requests fail with `502 upstream_failed`. A request that times
+  requests wait, and further requests fail with `503 upstream_failed`. A request that times
   out stops its model work at the next text, document or window boundary.
 - `gguf-embeddinggemma2` prefixes queries with `task: search result | query: ` and documents
   with `title: none | text: `, mean-pools, L2-normalizes and, for 128/256/512 dimensions,

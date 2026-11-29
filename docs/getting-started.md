@@ -60,7 +60,7 @@ docker run --rm --name graphit-broker -p 127.0.0.1:8080:8080 \
 ```
 
 Inside the container, set `server.address: 0.0.0.0:8080` (the default). The image sets
-`GRAPHIT_BROKER_CONFIG` to the config path and has a `HEALTHCHECK` that probes `/readyz`
+`GRAPHIT_BROKER_CONFIG` to the config path and has a `HEALTHCHECK` that probes `/healthz`
 (change `GRAPHIT_BROKER_HEALTHCHECK_URL` if you change the port). The entrypoint execs the
 Broker as PID 1, so `docker stop` triggers a normal shutdown.
 
@@ -157,12 +157,11 @@ The administrator can manage the Broker but has no project access yet. Give acce
 
 ```sh
 graphit-broker --config config.yaml             # same as `graphit-broker serve`
-graphit-broker healthcheck --url http://127.0.0.1:8080/readyz
+graphit-broker healthcheck --url http://127.0.0.1:8080/healthz
 graphit-broker --version
 ```
 
-`/healthz` answers as soon as the process runs. `/readyz` returns 200 after startup
-completes and 503 during shutdown. `healthcheck` exits non-zero unless it gets a 2xx; it
+`/healthz` returns 200 while the Broker serves and 503 once shutdown begins. `healthcheck` exits non-zero unless it gets a 2xx; it
 follows no redirects, times out after five seconds and does not read the configuration.
 
 CLI results go to stdout and errors go to stderr as one `Error:` line. Exit codes are 0 for

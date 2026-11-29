@@ -40,8 +40,7 @@ These are mounted when `oidc.enabled: true`:
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /.well-known/openid-configuration` | OpenID Provider metadata |
-| `GET /.well-known/graphit-broker` | Graphit client settings: client ID, scopes, redirect path, audience, MCP resources, services |
+| `GET /.well-known/openid-configuration` | OpenID Provider metadata; its `graphit` member holds the Graphit client settings: client ID, audience, redirect path, MCP resources, services |
 | `GET /v1/oidc/keys` | JWKS (always mounted) |
 | `GET, POST /oauth/authorize` | Start sign-in (`response_type=code`, PKCE `S256`) |
 | `GET, POST /oauth/login` | Sign-in page and its local password, password change and TOTP steps |

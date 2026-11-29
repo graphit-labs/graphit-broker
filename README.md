@@ -58,7 +58,7 @@ llama.cpp, so no separate model server is needed.
    ```sh
    graphit-broker check-config --config config.yaml
    graphit-broker --config config.yaml
-   graphit-broker healthcheck --url http://127.0.0.1:8080/readyz
+   graphit-broker healthcheck --url http://127.0.0.1:8080/healthz
    ```
 
 4. Create the first administrator from a protected password file, then sign in at `/admin/`:

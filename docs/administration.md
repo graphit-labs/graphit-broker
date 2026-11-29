@@ -93,9 +93,9 @@ The console uses this API; scripts can call it too. Authenticate with the consol
 | `GET login-options` | none | Sign-in methods offered |
 | `GET projects` | `projects.read` | Projects the caller's grants cover |
 | `GET config` | `configuration.read` | Redacted configuration |
-| `GET grants` | `grants.read` | All grants, with an `ETag` |
-| `POST grants` | `grants.write` | Create a grant (`If-Match` optional) |
-| `PUT grants/{id}`, `DELETE grants/{id}` | `grants.write` | Replace or delete a grant (`If-Match` optional) |
+| `GET grants` | `grants.read` | All grants and their `revision` |
+| `POST grants` | `grants.write` | Create a grant |
+| `PUT grants/{id}`, `DELETE grants/{id}` | `grants.write` | Replace or delete a grant |
 | `GET roles` | `roles.read` | Role definitions |
 | `PUT roles/{name}`, `DELETE roles/{name}` | `roles.write` | Define or delete a custom role: `{"permissions":["users.read"]}` |
 | `GET role-assignments` | `roles.read` | Assignments |
@@ -107,7 +107,6 @@ The console uses this API; scripts can call it too. Authenticate with the consol
 | `GET local-users/{username}/credentials` | `users.read` | List service credentials |
 | `POST local-users/{username}/credentials` | `users.write` | Issue one: `{"scopes":[...],"expires_in":SECONDS}` |
 | `DELETE local-users/{username}/credentials/{id}` | `users.write` | Revoke one |
-| `GET principals` | `grants.read` | Identity hints for the grant editor |
 | `GET agent-instructions`, `PUT agent-instructions` | `configuration.read`, `admin` | Read or replace the override collection |
 
 A user document:
@@ -131,24 +130,21 @@ A user document:
 `kind` is `human` or `service`; services take no password. Responses never contain password
 hashes or credentials, except the token in the response that issues a service credential.
 
-Without `If-Match` the last grant write wins. To guard against concurrent edits, read
-`GET grants`, send its `ETag` in `If-Match`, and expect `409 Conflict` if the rules changed in
-between.
+The last grant write wins; each write answers with the resulting grants document.
 
 ```sh
 curl -i https://broker.example.com/admin/api/v1/grants -H "Authorization: Bearer $TOKEN"
 
 curl -X POST https://broker.example.com/admin/api/v1/grants \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H 'If-Match: "7"' \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data '{"id":"platform-read","name":"Platform read","access":"team","principal":"platform",
            "capabilities":["hub","s3"],"projects":["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
            "s3_operations":["read"]}'
 ```
 
 Agent instruction documents look like
-`{"revision":3,"templates":{"skills/ast/entry.md":{"enabled":true,"markdown":"..."}}}`. A `PUT`
-must carry the `revision` it read and fails with 409 if the file changed. The collection is
-limited to 512 KiB.
+`{"templates":{"skills/ast/entry.md":{"enabled":true,"markdown":"..."}}}`. A `PUT` replaces the
+whole collection, and the last write wins. The collection is limited to 512 KiB.
 
 ## Recovery
 

@@ -132,8 +132,8 @@ How the Broker decides:
 
 Anonymous callers never get storage credentials. Credentials last `session_duration`
 (1 hour) and keep their policy until they expire, even if the grant is removed; the next
-request uses the new grants. The response includes `authorization_revision`, which increases
-with every grant change. STS limits an inline policy to 2048 bytes; a larger result is
+request uses the new grants. The response includes `revision`, which increases with every
+grant change. STS limits an inline policy to 2048 bytes; a larger result is
 refused rather than trimmed.
 
 A Graphit module root also covers every version (branch) of its datasets. Creating a version
