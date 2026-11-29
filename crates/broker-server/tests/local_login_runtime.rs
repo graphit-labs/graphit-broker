@@ -168,7 +168,7 @@ async fn login(
 ) -> broker_control::CompletedLocalLogin {
     match runtime
         .password(
-            &f.store.control(None),
+            &broker_control::Control::clone(&f.store),
             "alice",
             cookie::PASSWORD,
             None,
@@ -253,9 +253,7 @@ async fn broker_local_login_runtime_consumers_contract() {
             .is_none()
     );
     let completed = login(&runtime, &f, LocalAuthBinding::AdminLogin).await;
-    let cookie = f
-        .store
-        .control(None)
+    let cookie = broker_control::Control::clone(&f.store)
         .issue_local_admin_cookie(
             &completed,
             runtime.mfa_required(),
@@ -294,8 +292,10 @@ async fn broker_local_login_runtime_consumers_contract() {
         }
         let client = register(address).await;
         let policy = oidc::policy();
-        let authorization =
-            broker_test_support::oidc::authorizations(f.store.control(None), policy);
+        let authorization = broker_test_support::oidc::authorizations(
+            broker_control::Control::clone(&f.store),
+            policy,
+        );
         let pending = authorization
             .create_oidc_authorization(OidcAuthorizationInput {
                 client_id: &client,
@@ -347,7 +347,7 @@ async fn broker_local_login_runtime_consumers_contract() {
         http::stop(child).await;
     }
     // Failures lock a username for every purpose; closing stops new work.
-    let control = f.store.control(None);
+    let control = broker_control::Control::clone(&f.store);
     for _ in 0..2 {
         assert!(matches!(
             runtime

@@ -1,27 +1,21 @@
-//! The credential route as the server mounts it, over one store's [`Control`].
+//! The credential route as the server mounts it, over a [`Control`] trusting `verifier`.
 use axum::Router;
-use broker_control::{BrokerAccessVerifier, PostgresControlStore, SqliteControlStore};
+use broker_control::{BrokerAccessVerifier, Control};
 use broker_presence::{
     StorageCredentialsHttpConfig, StorageCredentialsHttpConfigError, storage_credentials_router,
 };
 use broker_storage::StorageCredentialsService;
 use std::sync::Arc;
 
-type Routed = Result<Router, StorageCredentialsHttpConfigError>;
-
-pub fn postgres(
-    store: Arc<PostgresControlStore>,
+pub fn router(
+    control: &Control,
     verifier: Arc<BrokerAccessVerifier>,
     issuer: Option<Arc<StorageCredentialsService>>,
     config: StorageCredentialsHttpConfig,
-) -> Routed {
-    storage_credentials_router(Arc::new(store.control(Some(verifier))), issuer, config)
-}
-pub fn sqlite(
-    store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    issuer: Option<Arc<StorageCredentialsService>>,
-    config: StorageCredentialsHttpConfig,
-) -> Routed {
-    storage_credentials_router(Arc::new(store.control(Some(verifier))), issuer, config)
+) -> Result<Router, StorageCredentialsHttpConfigError> {
+    storage_credentials_router(
+        Arc::new(control.clone().with_native(verifier)),
+        issuer,
+        config,
+    )
 }

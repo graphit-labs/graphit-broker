@@ -1,6 +1,6 @@
 use broker_control::{
-    ConnectionLimits, ControlError, FlowContinuation, FlowLimits, FlowPurpose, OidcFlow,
-    PoolConfig, PostgresConfig, PostgresCredentials, PostgresEndpoint,
+    ConnectionLimits, Credentials, DbConfig, Endpoint, Error, FlowContinuation, FlowLimits,
+    FlowPurpose, OidcFlow, PoolConfig,
 };
 use std::{
     num::{NonZeroU16, NonZeroU32, NonZeroUsize},
@@ -34,14 +34,14 @@ fn pool() -> PoolConfig {
         idle_transaction_timeout: Duration::from_secs(2),
     }
 }
-fn config(host: &str, budget: PoolConfig) -> Result<PostgresConfig, ControlError> {
-    PostgresConfig::new(
-        PostgresEndpoint {
+fn config(host: &str, budget: PoolConfig) -> Result<DbConfig, Error> {
+    DbConfig::postgres(
+        Endpoint {
             host: host.into(),
             port: NonZeroU16::new(5432).unwrap(),
             database: "test".into(),
         },
-        PostgresCredentials::new("user".into(), Zeroizing::new("private-value".into())),
+        Credentials::new("user".into(), Zeroizing::new("private-value".into())),
         b"explicit-pem".to_vec(),
         ConnectionLimits {
             text_bytes: n(64),
@@ -142,10 +142,6 @@ fn configuration_requires_explicit_finite_positive_budgets_and_tcp() {
     assert!(config("host", budget).is_err());
     assert_eq!(
         format!("{:?}", config("host", pool()).unwrap()),
-        "PostgresConfig([REDACTED])"
-    );
-    assert_eq!(
-        ControlError::OutcomeUncertain.to_string(),
-        "transaction outcome uncertain; do not replay automatically"
+        "DbConfig([REDACTED])"
     );
 }

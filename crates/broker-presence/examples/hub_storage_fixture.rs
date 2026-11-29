@@ -12,8 +12,8 @@ mod discovery;
 
 use axum::{Json, routing::get};
 use broker_control::{
-    BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, Module, PostgresConfig,
-    PostgresControlStore, StorageScope,
+    BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, Control, DbConfig, Module,
+    StorageScope,
 };
 use broker_presence::{
     BrokerProjectAuthorizationHttpConfig, InventoryPublishConfig, InventoryReadConfig,
@@ -259,14 +259,14 @@ fn emit(output: &mut impl Write, value: &impl Serialize) -> Result<(), Failure> 
     output.write_all(b"\n").map_err(|_| Failure::Output)?;
     output.flush().map_err(|_| Failure::Output)
 }
-fn config(pg: &Fixture) -> Result<PostgresConfig, Failure> {
-    PostgresConfig::new(
-        broker_control::PostgresEndpoint {
+fn config(pg: &Fixture) -> Result<DbConfig, Failure> {
+    DbConfig::postgres(
+        broker_control::Endpoint {
             host: "127.0.0.1".into(),
             port: std::num::NonZeroU16::new(pg.port).ok_or(Failure::Setup)?,
             database: "postgres".into(),
         },
-        broker_control::PostgresCredentials::new(
+        broker_control::Credentials::new(
             "hub_storage_owner".into(),
             Zeroizing::new("fixture-owner".into()),
         ),
@@ -616,7 +616,7 @@ async fn web_grants(
 }
 impl WebRuntime {
     async fn prepare(
-        store: Arc<PostgresControlStore>,
+        store: Arc<Control>,
         control: &mut PgConnection,
         key: &[u8],
         verifier: Arc<BrokerAccessVerifier>,
@@ -715,8 +715,8 @@ impl WebRuntime {
                 None
             };
             let provider = Arc::new(
-                store
-                    .control(Some(verifier))
+                broker_control::Control::clone(&store)
+                    .with_native(verifier)
                     .with_oidc(broker_control::Oidc {
                         authorization,
                         tokens: token_policy,
@@ -1061,7 +1061,7 @@ async fn retain_sts_response(
 struct LiveFixture {
     postgres: Fixture,
     control: PgConnection,
-    store: Arc<PostgresControlStore>,
+    store: Arc<Control>,
     minio: Minio,
     storage_bucket: String,
     storage_endpoint: String,
@@ -1103,7 +1103,7 @@ impl LiveFixture {
         control.execute("CREATE ROLE hub_storage_owner LOGIN NOSUPERUSER PASSWORD 'fixture-owner'; DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION hub_storage_owner; GRANT CONNECT,TEMP ON DATABASE postgres TO hub_storage_owner")
             .await.map_err(|_| Failure::Setup)?;
         let store = Arc::new(
-            PostgresControlStore::open(config(&postgres)?, support::digester(), deadline())
+            Control::open(config(&postgres)?, support::digester())
                 .await
                 .map_err(|_| Failure::Setup)?,
         );
@@ -1237,7 +1237,7 @@ impl LiveFixture {
         } else {
             "fixture"
         };
-        let access = Arc::new(store.control(Some(verifier.clone())));
+        let access = Arc::new(Control::clone(&store).with_native(verifier.clone()));
         let inventory = inventory_router(
             access.clone(),
             None,
@@ -1473,10 +1473,7 @@ impl LiveFixture {
             web.local.close().await;
         }
         phase("shutdown-http-end-sql-begin");
-        let sql = store
-            .shutdown(deadline())
-            .await
-            .map_err(|_| Failure::Shutdown);
+        let sql = store.close().await.map_err(|_| Failure::Shutdown);
         let connection = control.close().await.map_err(|_| Failure::Shutdown);
         drop(store);
         phase("shutdown-sql-end-postgres-begin");

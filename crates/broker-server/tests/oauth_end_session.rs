@@ -86,7 +86,7 @@ async fn local_code(
     let LocalAuthStep::Complete(proof) = f
         .login
         .password(
-            &f.store.control(None),
+            &broker_control::Control::clone(&f.store),
             user,
             oidc::PASSWORD,
             None,
@@ -593,7 +593,7 @@ async fn password_change_job(f: &OidcFixture) -> tokio::task::JoinHandle<()> {
     use broker_control::LocalAuthStep;
     use broker_security::LocalAuthBinding;
     use zeroize::Zeroizing;
-    let control = f.store.control(None);
+    let control = broker_control::Control::clone(&f.store);
     let step = f
         .login
         .password(
@@ -981,7 +981,7 @@ async fn broker_oidc_end_session_sql_outcomes() {
         .unwrap();
     http::stop(child).await;
     blocker.close().await.unwrap();
-    f.store.shutdown(deadline()).await.unwrap();
+    f.store.close().await.unwrap();
     assert_eq!(
         service
             .end_oidc_session(OidcEndSessionInput {

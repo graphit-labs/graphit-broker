@@ -1,11 +1,11 @@
 //! Genuinely admitted P2a → password → LOCAL completion → P2b code for P3 fixtures.
 use crate::support::{self, Fixture, deadline, n};
 use broker_control::{
-    BrokerAccessIssuer, BrokerAccessVerifier, ConnectionLimits, Control, DeviceAuthorizationPolicy,
-    LocalAuthStep, LocalLogin, LocalPasswordEngine, Oidc, OidcAuthorizationCode,
-    OidcAuthorizationConfiguration, OidcAuthorizationInput, OidcAuthorizationLimits,
-    OidcAuthorizationPolicy, OidcTokenExchangePolicy, PostgresConfig, PostgresControlStore,
-    PostgresCredentials, PostgresEndpoint, PreparedOidcLogin, UpstreamBearerVerifier,
+    BrokerAccessIssuer, BrokerAccessVerifier, ConnectionLimits, Control, Credentials, DbConfig,
+    DeviceAuthorizationPolicy, Endpoint, LocalAuthStep, LocalLogin, LocalPasswordEngine, Oidc,
+    OidcAuthorizationCode, OidcAuthorizationConfiguration, OidcAuthorizationInput,
+    OidcAuthorizationLimits, OidcAuthorizationPolicy, OidcTokenExchangePolicy, PreparedOidcLogin,
+    UpstreamBearerVerifier,
 };
 use broker_security::{CredentialDigester, DigestLimits, LocalAuthBinding, LocalPasswordHasher};
 use sqlx_core::{connection::Connection, executor::Executor};
@@ -52,17 +52,17 @@ pub fn policy() -> OidcAuthorizationPolicy {
     )
     .unwrap()
 }
-pub fn config(f: &Fixture) -> PostgresConfig {
+pub fn config(f: &Fixture) -> DbConfig {
     config_at(f, f.port)
 }
-pub fn config_at(f: &Fixture, port: u16) -> PostgresConfig {
-    PostgresConfig::new(
-        PostgresEndpoint {
+pub fn config_at(f: &Fixture, port: u16) -> DbConfig {
+    DbConfig::postgres(
+        Endpoint {
             host: "127.0.0.1".into(),
             port: NonZeroU16::new(port).unwrap(),
             database: "postgres".into(),
         },
-        PostgresCredentials::new(
+        Credentials::new(
             "exchange_owner".into(),
             Zeroizing::new("ephemeral-owner".into()),
         ),
@@ -78,13 +78,16 @@ pub fn config_at(f: &Fixture, port: u16) -> PostgresConfig {
 }
 /// An OpenID Provider over `store`, signing with `key`, trusting `native` and `upstream`.
 pub fn provider(
-    store: &PostgresControlStore,
+    store: &Control,
     key: &[u8],
     native: Option<Arc<BrokerAccessVerifier>>,
     upstream: Option<Arc<UpstreamBearerVerifier>>,
 ) -> Control {
-    store
-        .control(native)
+    let control = match native {
+        Some(native) => store.clone().with_native(native),
+        None => store.clone(),
+    };
+    control
         .with_upstream(upstream)
         .with_oidc(Oidc {
             authorization: policy(),
@@ -107,7 +110,7 @@ pub fn provider(
 }
 pub struct OidcFixture {
     pub fixture: Fixture,
-    pub store: Arc<PostgresControlStore>,
+    pub store: Arc<Control>,
     pub admin: PgConnection,
     /// The provider over `store`; it creates and completes authorization requests.
     pub control: Arc<Control>,
@@ -124,11 +127,7 @@ impl OidcFixture {
         let fixture = Fixture::new(true).await;
         let mut admin = fixture.connection().await;
         admin.execute("CREATE ROLE exchange_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner'; DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION exchange_owner; GRANT CONNECT,TEMP ON DATABASE postgres TO exchange_owner").await.unwrap();
-        let store = Arc::new(
-            PostgresControlStore::open(config(&fixture), digester(), deadline())
-                .await
-                .unwrap(),
-        );
+        let store = Arc::new(Control::open(config(&fixture), digester()).await.unwrap());
         let ordinary: bool = sqlx_core::query_scalar::query_scalar(
             "SELECT NOT rolsuper FROM pg_roles WHERE rolname='exchange_owner'",
         )
@@ -212,7 +211,7 @@ impl OidcFixture {
         let step = self
             .login
             .password(
-                &self.store.control(None),
+                &Control::clone(&self.store),
                 username,
                 PASSWORD,
                 None,
@@ -238,7 +237,7 @@ impl OidcFixture {
             .unwrap()
     }
     pub async fn close(self) {
-        self.store.shutdown(deadline()).await.unwrap();
+        self.store.close().await.unwrap();
         self.admin.close().await.unwrap();
         self.fixture.shutdown().unwrap();
     }

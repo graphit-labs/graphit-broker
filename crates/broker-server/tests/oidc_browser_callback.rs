@@ -106,8 +106,7 @@ async fn issued(
     verifier: &UpstreamBearerVerifier,
     request: &str,
 ) -> IssuedUpstreamAuthorization {
-    f.store
-        .control(None)
+    broker_control::Control::clone(&f.store)
         .begin_upstream_login(
             verifier,
             federated::continuation(verifier, request),
@@ -459,9 +458,7 @@ async fn broker_oidc_browser_callback_uncertainty_contract() {
     let client = register(addr, redirect).await;
     let oauth_pending = create_pending(&f, &client, redirect, "query", "budget literal").await;
     let oauth = issued(&f, &verifier, oauth_pending.request()).await;
-    let admin = f
-        .store
-        .control(None)
+    let admin = broker_control::Control::clone(&f.store)
         .begin_upstream_login(
             &verifier,
             FlowContinuation::Admin {
@@ -681,7 +678,7 @@ async fn stop_native(child: tokio::process::Child, root: &Path, phase: &str) {
 }
 
 struct BrowserRp {
-    store: std::sync::Arc<broker_control::PostgresControlStore>,
+    store: std::sync::Arc<broker_control::Control>,
     control: std::sync::Arc<broker_control::Control>,
     verifier: std::sync::Arc<UpstreamBearerVerifier>,
     issuer: std::sync::Arc<BrowserIssuer>,
@@ -713,9 +710,7 @@ async fn rp_issue(state: &BrowserRp, literal_state: &str) -> IssuedUpstreamAutho
         })
         .await
         .unwrap();
-    state
-        .store
-        .control(None)
+    broker_control::Control::clone(&state.store)
         .begin_upstream_login(
             &state.verifier,
             federated::continuation(&state.verifier, pending.request()),

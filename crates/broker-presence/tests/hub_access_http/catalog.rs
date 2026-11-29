@@ -70,7 +70,7 @@ async fn hub_catalog_s3_short_truncated_page_continues_after_prefix_skip() {
     let mut c = f.connection().await;
     c.execute("CREATE ROLE hub_http_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner'; DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION hub_http_owner; GRANT CONNECT,TEMP ON DATABASE postgres TO hub_http_owner").await.unwrap();
     let store = Arc::new(
-        PostgresControlStore::open(store_config(&f), support::digester(), deadline())
+        Control::open(store_config(&f), support::digester())
             .await
             .unwrap(),
     );
@@ -108,7 +108,9 @@ async fn hub_catalog_s3_short_truncated_page_continues_after_prefix_skip() {
     let jwt = format!("Bearer {}", signer.sign(&signer.claims()));
     let server = Server::start(
         broker_presence::hub_catalog_router(
-            Arc::new(store.control(Some(Arc::new(signer.verifier())))),
+            Arc::new(
+                broker_control::Control::clone(&store).with_native(Arc::new(signer.verifier())),
+            ),
             reader,
             broker_presence::HubCatalogHttpConfig {
                 audience: "explicit-audience".into(),
@@ -164,7 +166,7 @@ async fn hub_catalog_s3_short_truncated_page_continues_after_prefix_skip() {
     assert!(second.json["next_cursor"].is_null());
     server.stop().await;
     backend.stop().await;
-    store.shutdown(deadline()).await.unwrap();
+    store.close().await.unwrap();
     c.close().await.unwrap();
     f.shutdown().unwrap();
 }

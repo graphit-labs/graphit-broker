@@ -29,7 +29,7 @@ use broker_presence::{
 use broker_test_support::oidc as transport;
 use graphit_ai::{embedding::EmbeddingLimits, google_embedding::GoogleFamily};
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits};
-use opaque::{Fixture, end, n};
+use opaque::{Fixture, n};
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
@@ -311,7 +311,9 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
         let backend = Arc::new(EmbeddingBackend::remote(remote).unwrap());
         let server = Server::router(
             embeddings_router(
-                std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
+                std::sync::Arc::new(
+                    broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
+                ),
                 http,
                 backend.clone(),
             )
@@ -348,7 +350,9 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
     let backend = peer.backend("openai-compatible", HeaderMap::new());
     let server = Server::router(
         embeddings_router(
-            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
+            std::sync::Arc::new(
+                broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
+            ),
             config(),
             backend.clone(),
         )
@@ -375,7 +379,7 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
     server.close().await;
     backend.stop();
     peer.close().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     issuer.close().await;
 }
 
@@ -402,7 +406,9 @@ async fn google_configured_dimensions_family_and_batch_route_change_namespace() 
         let backend = Arc::new(EmbeddingBackend::remote(remote).unwrap());
         let server = Server::router(
             embeddings_router(
-                std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
+                std::sync::Arc::new(
+                    broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
+                ),
                 config(),
                 backend.clone(),
             )
@@ -428,7 +434,7 @@ async fn google_configured_dimensions_family_and_batch_route_change_namespace() 
     }
     assert_eq!(peer.hits(), 4);
     peer.close().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     issuer.close().await;
 }
 
@@ -443,7 +449,9 @@ async fn real_opaque_proof_expiry_during_later_batch_cannot_publish_earlier_vect
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
         embeddings_router(
-            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
+            std::sync::Arc::new(
+                broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
+            ),
             config(),
             backend.clone(),
         )
@@ -488,7 +496,7 @@ async fn real_opaque_proof_expiry_during_later_batch_cannot_publish_earlier_vect
     server.close().await;
     backend.stop();
     peer.close().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     issuer.close().await;
 }
 
@@ -510,7 +518,9 @@ async fn four_families_cache_only_valid_complete_items_and_retry_only_unique_mis
         headers.insert("x-fixture-auth", value);
         let backend = peer.backend(protocol, headers);
         let router = embeddings_router(
-            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
+            std::sync::Arc::new(
+                broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
+            ),
             config(),
             backend.clone(),
         )
@@ -572,7 +582,7 @@ async fn four_families_cache_only_valid_complete_items_and_retry_only_unique_mis
         server.close().await;
         backend.stop();
         peer.close().await;
-        f.store.shutdown(end()).await.unwrap();
+        f.store.close().await.unwrap();
         issuer.close().await;
     }
 }
@@ -595,9 +605,8 @@ async fn genuine_ingresses_reauthorize_hits_and_reject_invalid_credentials_befor
     let server = Server::router(
         embeddings_router(
             std::sync::Arc::new(
-                f.store
-                    .clone()
-                    .control(Some(issuer.verifier()))
+                broker_control::Control::clone(&f.store)
+                    .with_native(issuer.verifier())
                     .with_upstream(Some(trust)),
             ),
             config(),
@@ -693,7 +702,7 @@ async fn genuine_ingresses_reauthorize_hits_and_reject_invalid_credentials_befor
     server.close().await;
     backend.stop();
     peer.close().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     issuer.close().await;
     external.close().await;
 }
@@ -707,7 +716,9 @@ async fn bounded_input_and_closed_disabled_errors_do_not_infer() {
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
         embeddings_router(
-            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
+            std::sync::Arc::new(
+                broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
+            ),
             config(),
             backend.clone(),
         )
@@ -753,7 +764,7 @@ async fn bounded_input_and_closed_disabled_errors_do_not_infer() {
     assert_eq!(peer.hits(), 0);
     server.close().await;
     peer.close().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     issuer.close().await;
     let disabled = Server::router(disabled_embeddings_router()).await;
     error(
@@ -782,9 +793,8 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
     let server = Server::router(
         embeddings_router(
             std::sync::Arc::new(
-                f.store
-                    .clone()
-                    .control(Some(native.clone()))
+                broker_control::Control::clone(&f.store)
+                    .with_native(native.clone())
                     .with_upstream(None),
             ),
             http,
@@ -829,10 +839,8 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
     assert_eq!(peer.hits(), 1);
     {
         let prepared = config();
-        let retained = f
-            .store
-            .clone()
-            .control(Some(native.clone()))
+        let retained = broker_control::Control::clone(&f.store)
+            .with_native(native.clone())
             .admit_model(
                 broker_control::ModelKind::Embeddings,
                 Some(&jwt),
@@ -873,5 +881,5 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
     server.close().await;
     backend.stop();
     peer.close().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
 }

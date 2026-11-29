@@ -357,7 +357,7 @@ async fn broker_project_access_http_contract() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let consumer = listener.local_addr().unwrap();
     let router = broker_project_authorization_router(
-        Arc::new(f.store.control(Some(verifier.clone()))),
+        Arc::new(broker_control::Control::clone(&f.store).with_native(verifier.clone())),
         BrokerProjectAuthorizationHttpConfig {
             required_scopes: vec!["openid".into()],
             body_bytes: n(4096),

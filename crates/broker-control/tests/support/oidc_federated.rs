@@ -55,7 +55,7 @@ pub async fn proof(
     v: &UpstreamBearerVerifier,
     continuation: FlowContinuation,
 ) -> UpstreamLogin {
-    let login = f.store.control(None);
+    let login = &f.store;
     let issued = login
         .begin_upstream_login(v, continuation, deadline())
         .await

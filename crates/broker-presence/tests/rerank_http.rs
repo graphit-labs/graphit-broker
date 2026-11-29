@@ -10,7 +10,7 @@ use broker_test_support::oidc as transport;
 use graphit_ai::{native_rerank::NativeRerankLimits, ranking::RankingLimits};
 use graphit_auth::broker::{BrokerModelIdentity, BrokerRerankService};
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits};
-use opaque::{Fixture, end, n};
+use opaque::{Fixture, n};
 use serde_json::{Value, json};
 use std::{
     sync::{
@@ -182,7 +182,9 @@ async fn current_sql_private_cache_and_strict_http_boundaries() {
     let backend = p.backend();
     let s = Server::router(
         rerank_router(
-            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
+            std::sync::Arc::new(
+                broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
+            ),
             config(),
             backend.clone(),
         )
@@ -289,7 +291,7 @@ async fn current_sql_private_cache_and_strict_http_boundaries() {
         "capability_disabled",
     );
     disabled.close().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     issuer.close().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -302,7 +304,9 @@ async fn in_flight_remote_revocation_prevents_result_and_cache() {
     let server = Arc::new(
         Server::router(
             rerank_router(
-                std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
+                std::sync::Arc::new(
+                    broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
+                ),
                 config(),
                 backend.clone(),
             )
@@ -366,7 +370,7 @@ async fn in_flight_remote_revocation_prevents_result_and_cache() {
     Arc::try_unwrap(server).ok().unwrap().close().await;
     backend.stop();
     p.close().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     issuer.close().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -380,7 +384,9 @@ async fn malformed_upstream_is_not_cached_and_top_n_null_zero_are_preserved() {
     cfg.cache_ttl = Duration::from_millis(20);
     let s = Server::router(
         rerank_router(
-            std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
+            std::sync::Arc::new(
+                broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
+            ),
             cfg,
             backend.clone(),
         )
@@ -413,7 +419,7 @@ async fn malformed_upstream_is_not_cached_and_top_n_null_zero_are_preserved() {
     s.close().await;
     backend.stop();
     p.close().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     issuer.close().await;
 }
 
@@ -425,7 +431,9 @@ async fn initial_authentication_expiry_http_drop_and_backend_stop_do_not_publish
     let p = Peer::new().await;
     let backend = p.backend();
     let router = rerank_router(
-        std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
+        std::sync::Arc::new(
+            broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
+        ),
         config(),
         backend.clone(),
     )
@@ -500,6 +508,6 @@ async fn initial_authentication_expiry_http_drop_and_backend_stop_do_not_publish
     drop(service);
     Arc::try_unwrap(server).ok().unwrap().close().await;
     p.close().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     issuer.close().await;
 }

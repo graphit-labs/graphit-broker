@@ -1,8 +1,8 @@
-use broker_control::{ControlError, PostgresControlStore};
+use broker_control::Control;
 use broker_test_support::postgres as support;
 use sqlx_core::{connection::Connection, executor::Executor};
 use std::time::Instant;
-use support::{Fixture, deadline, digester};
+use support::{Fixture, digester};
 
 async fn snapshot(c: &mut sqlx_postgres::PgConnection) -> String {
     sqlx_core::query_scalar::query_scalar("SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(c) ORDER BY oid) FROM pg_class c WHERE relnamespace='public'::regnamespace),(SELECT jsonb_agg(to_jsonb(a) ORDER BY attrelid,attnum) FROM pg_attribute a WHERE attrelid IN (SELECT oid FROM pg_class WHERE relnamespace='public'::regnamespace)),(SELECT jsonb_agg(to_jsonb(c) ORDER BY oid) FROM pg_constraint c WHERE connamespace='public'::regnamespace),(SELECT jsonb_agg(to_jsonb(i) ORDER BY indexrelid) FROM pg_index i WHERE indrelid IN (SELECT oid FROM pg_class WHERE relnamespace='public'::regnamespace)),(SELECT jsonb_agg(to_jsonb(t) ORDER BY oid) FROM pg_trigger t WHERE tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace='public'::regnamespace)),(SELECT jsonb_agg(to_jsonb(r) ORDER BY oid) FROM pg_rewrite r WHERE ev_class IN (SELECT oid FROM pg_class WHERE relnamespace='public'::regnamespace)),(SELECT jsonb_agg(to_jsonb(r) ORDER BY name) FROM public.roles r),(SELECT jsonb_agg(to_jsonb(r) ORDER BY role,action) FROM public.role_permissions r),(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM public.resource_acl_state r))::text").fetch_one(c).await.unwrap()
@@ -36,8 +36,8 @@ async fn fresh_bootstrap_seeds_and_concurrent_open(f: &Fixture) {
             .await
             .unwrap();
     c.execute("INSERT INTO roles VALUES('custom',777); INSERT INTO role_permissions VALUES('custom','custom_action'); UPDATE resource_acl_state SET revision=42,updated_at=888; DELETE FROM role_permissions WHERE role='user'").await.unwrap();
-    a.shutdown(deadline()).await.unwrap();
-    b.shutdown(deadline()).await.unwrap();
+    a.close().await.unwrap();
+    b.close().await.unwrap();
     let reopened = f.open(1).await;
     assert_eq!(
         sqlx_core::query_scalar::query_scalar::<_, i64>(
@@ -79,12 +79,12 @@ async fn fresh_bootstrap_seeds_and_concurrent_open(f: &Fixture) {
     c.execute("CREATE SCHEMA fault; CREATE TABLE fault.reference(role text,action text,FOREIGN KEY(role,action) REFERENCES public.role_permissions(role,action)); INSERT INTO fault.reference VALUES('admin','session.read')").await.unwrap();
     let before = snapshot(&mut c).await;
     assert!(matches!(
-        PostgresControlStore::open(f.config(1), digester(), deadline()).await,
-        Err(ControlError::Storage)
+        Control::open(f.config(1), digester()).await,
+        Err(e) if e.code == "storage"
     ));
     assert_eq!(snapshot(&mut c).await, before);
     c.execute("DROP SCHEMA fault CASCADE").await.unwrap();
-    reopened.shutdown(deadline()).await.unwrap();
+    reopened.close().await.unwrap();
     c.close().await.unwrap();
 }
 async fn structural_rejection_is_atomic(f: &Fixture) {
@@ -98,7 +98,7 @@ async fn structural_rejection_is_atomic(f: &Fixture) {
     ] {
         f.reset().await;
         let store = f.open(1).await;
-        store.shutdown(deadline()).await.unwrap();
+        store.close().await.unwrap();
         let mut c = f.connection().await;
         sqlx_core::raw_sql::raw_sql(mutation)
             .execute(&mut c)
@@ -107,8 +107,8 @@ async fn structural_rejection_is_atomic(f: &Fixture) {
         let before = snapshot(&mut c).await;
         assert!(
             matches!(
-                PostgresControlStore::open(f.config(1), digester(), deadline()).await,
-                Err(ControlError::SchemaRejected)
+                Control::open(f.config(1), digester()).await,
+                Err(e) if e.code.starts_with("schema_")
             ),
             "structural rejection: {mutation}"
         );
@@ -120,8 +120,8 @@ async fn structural_rejection_is_atomic(f: &Fixture) {
     let mut c = f.connection().await;
     c.execute("CREATE SCHEMA fault; CREATE FUNCTION fault.fail_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS(SELECT 1 FROM pg_class WHERE relnamespace='public'::regnamespace AND relname='roles') THEN RAISE EXCEPTION 'fixture ddl failure'; END IF; END $$; CREATE EVENT TRIGGER bootstrap_fault ON ddl_command_end WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION fault.fail_ddl()").await.unwrap();
     assert!(matches!(
-        PostgresControlStore::open(f.config(1), digester(), deadline()).await,
-        Err(ControlError::Storage)
+        Control::open(f.config(1), digester()).await,
+        Err(e) if e.code == "storage"
     ));
     assert_eq!(
         sqlx_core::query_scalar::query_scalar::<_, i64>(
@@ -137,7 +137,7 @@ async fn structural_rejection_is_atomic(f: &Fixture) {
         .unwrap();
     c.close().await.unwrap();
     let good = f.open(1).await;
-    good.shutdown(deadline()).await.unwrap();
+    good.close().await.unwrap();
 }
 async fn tls_rejects_downgrade_wrong_ca_host_and_auth(f: &Fixture) {
     for config in [
@@ -156,14 +156,14 @@ async fn tls_rejects_downgrade_wrong_ca_host_and_auth(f: &Fixture) {
         ),
     ] {
         assert!(matches!(
-            PostgresControlStore::open(config, digester(), deadline()).await,
-            Err(ControlError::Connection)
+            Control::open(config, digester()).await,
+            Err(e) if e.code == "connection"
         ));
     }
     let plain = Fixture::new(false).await;
     assert!(matches!(
-        PostgresControlStore::open(plain.config(1), digester(), deadline()).await,
-        Err(ControlError::Connection)
+        Control::open(plain.config(1), digester()).await,
+        Err(e) if e.code == "connection"
     ));
 }
 #[tokio::test]

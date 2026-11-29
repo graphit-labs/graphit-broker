@@ -75,16 +75,13 @@ mod instance_registry;
 mod instances;
 mod local_bearer;
 mod local_users;
-mod mysql;
 mod oidc;
 mod oidc_principal;
 mod resource_grants;
 mod resource_policy;
 mod storage_admission;
 mod storage_policy;
-pub use config::{
-    ConnectionLimits, PoolConfig, PostgresConfig, PostgresCredentials, PostgresEndpoint,
-};
+pub use config::{ConnectionLimits, Credentials, DbConfig, Endpoint, PoolConfig};
 pub use error::{ControlError, Error, ErrorKind};
 pub use flow::{FlowContinuation, FlowLimits, FlowPurpose, OidcFlow};
 pub use hub_access::HubAccess;
@@ -99,15 +96,6 @@ pub use oidc::{Oidc, oauth as oauth_error};
 pub use resource_grants::{ResourceGrantRule, ResourceGrantSnapshot};
 pub use resource_policy::{HubProjectSelector, Policy};
 pub use storage_admission::{StorageGrant, StorageOperation, StorageScope};
-mod store;
-pub use store::{PostgresControlStore, SqliteControlStore};
-
-pub use mysql::{
-    CleanupReason, MySqlControlConfig, MySqlControlError, MysqlAdmissionLimits, MysqlBudgets,
-    MysqlCatalogLimits, MysqlConnectionLimits, MysqlCredentials, MysqlEndpoint, RequiredCapability,
-    SchemaReason, UnprovenReason,
-};
-
 mod broker_access;
 pub use broker_access::{BrokerAccessError, BrokerAccessVerifier};
 
@@ -171,6 +159,3 @@ pub use device::{
     DEVICE_GRANT_TYPE, DeviceAccessToken, DeviceAuthorizationCodes, DeviceAuthorizationPolicy,
     DeviceConsent, normalize_device_user_code,
 };
-
-mod sqlite;
-pub use sqlite::{SqliteControlConfig, SqliteControlError};

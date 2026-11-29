@@ -1,30 +1,24 @@
-use crate::support::{Fixture, deadline, digester, limits, n, pool};
-use broker_control::{
-    ConnectionLimits, PostgresConfig, PostgresControlStore, PostgresCredentials, PostgresEndpoint,
-};
+use crate::support::{Fixture, digester, limits, n, pool};
+use broker_control::{ConnectionLimits, Control, Credentials, DbConfig, Endpoint};
 use sqlx_core::connection::Connection;
 use sqlx_postgres::PgConnection;
-use std::{
-    num::NonZeroU16,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{num::NonZeroU16, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 pub struct BrowserSql {
     pub fixture: Fixture,
     pub admin: PgConnection,
-    pub store: Arc<PostgresControlStore>,
+    pub store: Arc<Control>,
 }
-pub fn config(f: &Fixture, port: u16, operation: Duration) -> PostgresConfig {
+pub fn config(f: &Fixture, port: u16, operation: Duration) -> DbConfig {
     let mut budgets = pool(2);
     budgets.operation_timeout = operation;
-    PostgresConfig::new(
-        PostgresEndpoint {
+    DbConfig::postgres(
+        Endpoint {
             host: "127.0.0.1".into(),
             port: NonZeroU16::new(port).unwrap(),
             database: "postgres".into(),
         },
-        PostgresCredentials::new(
+        Credentials::new(
             "browser_login_owner".into(),
             Zeroizing::new("ephemeral-browser".into()),
         ),
@@ -51,10 +45,9 @@ impl BrowserSql {
         .unwrap();
         assert!(ordinary);
         let store = Arc::new(
-            PostgresControlStore::open(
+            Control::open(
                 config(&fixture, fixture.port, Duration::from_secs(8)),
                 digester(),
-                deadline(),
             )
             .await
             .unwrap(),
@@ -66,10 +59,7 @@ impl BrowserSql {
         }
     }
     pub async fn close(self) {
-        self.store
-            .shutdown(Instant::now() + Duration::from_secs(3))
-            .await
-            .unwrap();
+        self.store.close().await.unwrap();
         self.admin.close().await.unwrap();
         self.fixture.shutdown().unwrap();
     }

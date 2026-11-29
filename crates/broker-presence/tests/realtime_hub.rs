@@ -1,8 +1,8 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
-    Accept, BrokerAccessVerifier, ConnectionLimits, Control, Error, InstanceInventory,
-    InstanceProjectVersions, NowChannelAccess, NowProjectAccess, PostgresConfig,
-    PostgresControlStore, PostgresCredentials, PostgresEndpoint, PresenceChannel, PresenceOp,
+    Accept, BrokerAccessVerifier, ConnectionLimits, Control, Credentials, DbConfig, Endpoint,
+    Error, InstanceInventory, InstanceProjectVersions, NowChannelAccess, NowProjectAccess,
+    PresenceChannel, PresenceOp,
 };
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{RealtimeHub, RealtimeHubError as HubError, RealtimeHubSignalError};
@@ -63,14 +63,14 @@ fn seconds() -> u64 {
         .unwrap()
         .as_secs()
 }
-fn config(f: &Fixture) -> PostgresConfig {
-    PostgresConfig::new(
-        PostgresEndpoint {
+fn config(f: &Fixture) -> DbConfig {
+    DbConfig::postgres(
+        Endpoint {
             host: "127.0.0.1".into(),
             port: NonZeroU16::new(f.port).unwrap(),
             database: "postgres".into(),
         },
-        PostgresCredentials::new(
+        Credentials::new(
             "now_channel_owner".into(),
             Zeroizing::new("ephemeral-owner".into()),
         ),
@@ -242,13 +242,9 @@ impl Auth {
             .unwrap();
     }
 }
-fn authorizer(
-    store: &PostgresControlStore,
-    verifier: &Arc<BrokerAccessVerifier>,
-    local: bool,
-) -> Auth {
+fn authorizer(store: &Control, verifier: &Arc<BrokerAccessVerifier>, local: bool) -> Auth {
     Auth {
-        control: store.control(Some(verifier.clone())),
+        control: store.clone().with_native(verifier.clone()),
         accept: Accept {
             native: !local,
             local: local.then(|| "explicit-audience".to_owned()),
@@ -295,7 +291,7 @@ async fn realtime_hub_postgres_contract() {
     let mut c = f.connection().await;
     c.execute("CREATE ROLE now_channel_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner'; DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION now_channel_owner; GRANT CONNECT,TEMP ON DATABASE postgres TO now_channel_owner").await.unwrap();
     let store = Arc::new(
-        PostgresControlStore::open(config(&f), support::digester(), deadline())
+        Control::open(config(&f), support::digester())
             .await
             .unwrap(),
     );
@@ -1032,6 +1028,6 @@ async fn realtime_hub_postgres_contract() {
     }
     assert_eq!(oracle(&mut c).await, preserved);
     drop((replacement, second_handle, local_handle, other_handle));
-    store.shutdown(deadline()).await.unwrap();
+    store.close().await.unwrap();
     c.close().await.unwrap();
 }

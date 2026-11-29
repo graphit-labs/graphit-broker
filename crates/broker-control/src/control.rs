@@ -7,6 +7,7 @@
 use crate::{
     BrokerAccessError, BrokerAccessVerifier, FlowLimits, ModelKind, Oidc, StorageScope,
     UpstreamBearerVerifier,
+    config::DbConfig,
     db::Db,
     error::Error,
     identity::{safe_identity_segment, valid_identity_subject},
@@ -209,7 +210,9 @@ pub enum Capability {
     Inference(ModelKind),
 }
 
-/// The database, the trusted JWT keys and the compiled policy of one server.
+/// The database, the trusted JWT keys and the compiled policy of one server. A clone is a
+/// cheap handle over the same database and policy cache.
+#[derive(Clone)]
 pub struct Control {
     db: Db,
     digester: Arc<CredentialDigester>,
@@ -218,12 +221,28 @@ pub struct Control {
     oidc: Option<Arc<Oidc>>,
     flows: FlowLimits,
     timeout: Duration,
+    shutdown: Duration,
     policy: Arc<Mutex<Option<Arc<Policy>>>>,
 }
 broker_security::redacted!(Control);
 
 impl Control {
-    /// `timeout` bounds each database transaction.
+    /// Opens and migrates the configured database within its startup budget. Add the
+    /// trusted keys and providers with the `with_*` methods, then share it in an `Arc`.
+    pub async fn open(config: DbConfig, digester: CredentialDigester) -> Result<Self, Error> {
+        let db = Db::open(&config).await?;
+        Ok(Self {
+            shutdown: config.shutdown,
+            flows: config.flows,
+            ..Self::new(db, Arc::new(digester), None, config.operation)
+        })
+    }
+    /// Stops new work and closes the database within its shutdown budget, waiting for
+    /// current transactions.
+    pub async fn close(&self) -> Result<(), Error> {
+        self.db.close(Instant::now() + self.shutdown).await
+    }
+    /// A control over an already open database; `timeout` bounds each transaction.
     pub fn new(
         db: Db,
         digester: Arc<CredentialDigester>,
@@ -238,8 +257,14 @@ impl Control {
             oidc: None,
             flows: FlowLimits::default(),
             timeout,
+            shutdown: timeout,
             policy: Arc::default(),
         }
+    }
+    /// Trusts Broker-issued access JWTs signed by `native`.
+    pub fn with_native(mut self, native: Arc<BrokerAccessVerifier>) -> Self {
+        self.native = Some(native);
+        self
     }
     /// Trusts the configured upstream OIDC providers for routes that accept them.
     pub fn with_upstream(mut self, upstream: Option<Arc<UpstreamBearerVerifier>>) -> Self {
@@ -249,14 +274,8 @@ impl Control {
     /// The same control with each transaction bounded by `timeout`; the policy cache is shared.
     pub fn with_timeout(&self, timeout: Duration) -> Self {
         Self {
-            db: self.db.clone(),
-            digester: Arc::clone(&self.digester),
-            native: self.native.clone(),
-            upstream: self.upstream.clone(),
-            oidc: self.oidc.clone(),
-            flows: self.flows,
             timeout,
-            policy: Arc::clone(&self.policy),
+            ..self.clone()
         }
     }
     /// Serves the OpenID Provider. Its issuer and the trusted Broker JWT keys must name the

@@ -2,54 +2,74 @@
 //! READ COMMITTED sessions. Statements avoid `RETURNING`; upserts use
 //! `ON DUPLICATE KEY UPDATE c=VALUES(c)`, which both servers accept.
 use super::{Row, Value, corrupt as decode, error};
-use crate::{
-    error::Error,
-    mysql::{MySqlControlConfig, SQL_MODES, options},
-};
+use crate::{config::Server, error::Error};
 use sqlx_core::{
+    connection::ConnectOptions,
     pool::{PoolConnection, PoolOptions},
     row::Row as _,
     type_info::TypeInfo,
     value::ValueRef,
 };
-use sqlx_mysql::{MySql, MySqlPool, MySqlRow};
+use sqlx_mysql::{MySql, MySqlConnectOptions, MySqlPool, MySqlRow, MySqlSslMode};
 use std::time::Instant;
 
 pub(super) type Conn = PoolConnection<MySql>;
 
-pub(super) async fn connect(
-    config: &MySqlControlConfig,
-    deadline: Instant,
-) -> Result<MySqlPool, Error> {
-    config
-        .validate()
-        .map_err(|_| Error::internal("configuration", "invalid database configuration"))?;
-    let budgets = config.admission.budgets;
+const SQL_MODES: &str = "ONLY_FULL_GROUP_BY,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION";
+
+fn options(server: &Server) -> MySqlConnectOptions {
+    MySqlConnectOptions::new()
+        .host(&server.endpoint.host)
+        .port(server.endpoint.port.get())
+        .database(&server.endpoint.database)
+        .username(&server.credentials.username)
+        .password(&server.credentials.password)
+        .ssl_mode(MySqlSslMode::VerifyIdentity)
+        .ssl_ca_from_pem(server.ca_pem.clone())
+        .pipes_as_concat(false)
+        .no_engine_substitution(false)
+        .charset("utf8mb4")
+        .collation("utf8mb4_bin")
+        .timezone(Some("+00:00".to_owned()))
+        .statement_cache_capacity(server.pool.statement_cache_capacity)
+        .enable_cleartext_plugin(false)
+        .disable_statement_logging()
+}
+
+pub(super) async fn connect(server: &Server, deadline: Instant) -> Result<MySqlPool, Error> {
+    let pool = &server.pool;
+    // InnoDB waits whole seconds for row locks.
+    let lock_wait = pool.lock_timeout.as_secs().max(1);
+    let session = format!(
+        "SET SESSION sql_mode='{SQL_MODES}',time_zone='+00:00',foreign_key_checks=1,unique_checks=1,sql_quote_show_create=1,innodb_lock_wait_timeout={lock_wait}"
+    );
     let pool = PoolOptions::<MySql>::new()
-        .max_connections(u32::try_from(config.admission.max_inflight.get()).unwrap_or(u32::MAX))
-        .min_connections(0)
-        .acquire_timeout(budgets.acquire)
-        .after_connect(|conn, _| {
+        .max_connections(pool.max_connections.get())
+        .min_connections(pool.min_connections)
+        .acquire_timeout(pool.acquire_timeout)
+        .max_lifetime(pool.max_lifetime)
+        .idle_timeout(pool.idle_timeout)
+        .after_connect(move |conn, _| {
+            let session = session.clone();
             Box::pin(async move {
-                let session = format!(
-                    "SET SESSION sql_mode='{SQL_MODES}',time_zone='+00:00',foreign_key_checks=1,unique_checks=1,sql_quote_show_create=1"
-                );
                 for sql in [
-                    session.as_str(),
-                    "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
-                    "SET NAMES utf8mb4 COLLATE utf8mb4_bin",
+                    session,
+                    "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED".to_owned(),
+                    "SET NAMES utf8mb4 COLLATE utf8mb4_bin".to_owned(),
                 ] {
-                    sqlx_core::raw_sql::raw_sql(sqlx_core::sql_str::AssertSqlSafe(sql.to_owned()))
+                    sqlx_core::raw_sql::raw_sql(sqlx_core::sql_str::AssertSqlSafe(sql))
                         .execute(&mut *conn)
                         .await?;
                 }
                 Ok(())
             })
-        });
-    let pool = pool.connect_lazy_with(options(config));
+        })
+        .connect_lazy_with(options(server));
     // Prove the endpoint, TLS identity and session settings before reporting success.
     let probe = tokio::time::timeout_at(
-        deadline.min(Instant::now() + budgets.connect).into(),
+        deadline
+            .min(Instant::now() + server.pool.connect_timeout)
+            .into(),
         pool.acquire(),
     )
     .await;

@@ -11,13 +11,16 @@ pub mod schema;
 mod sql;
 pub(crate) mod sqlite;
 
-use crate::{PostgresConfig, error::Error, mysql::MySqlControlConfig};
+use crate::{
+    config::{Backend, DbConfig},
+    error::Error,
+};
 pub use broker_store::schema::Dialect;
 pub use sql::{Row, Sql, Value};
 pub use sqlite::Lite;
 use sqlx_mysql::MySqlPool;
 use sqlx_postgres::PgPool;
-use std::{path::Path, time::Instant};
+use std::time::Instant;
 
 #[derive(Clone)]
 pub enum Db {
@@ -50,24 +53,19 @@ fn error(error: sqlx_core::error::Error) -> Error {
 }
 
 impl Db {
-    /// Connects and brings the schema up to date before returning.
-    pub async fn postgres(config: &PostgresConfig, deadline: Instant) -> Result<Self, Error> {
-        let db = Self::Postgres(pg::connect(config, deadline).await?);
-        db.migrated(deadline).await
-    }
-    pub async fn mysql(config: &MySqlControlConfig, deadline: Instant) -> Result<Self, Error> {
-        let db = Self::MySql(mysql::connect(config, deadline).await?);
-        db.migrated(deadline).await
-    }
-    pub async fn sqlite(path: &Path, deadline: Instant) -> Result<Self, Error> {
-        let db = Self::Sqlite(Lite::open(path, deadline).await?);
-        db.migrated(deadline).await
-    }
-    async fn migrated(self, deadline: Instant) -> Result<Self, Error> {
-        match schema::migrate(&self, deadline).await {
-            Ok(()) => Ok(self),
+    /// Connects and brings the schema up to date before returning, within the configured
+    /// startup budget.
+    pub async fn open(config: &DbConfig) -> Result<Self, Error> {
+        let deadline = Instant::now() + config.startup;
+        let db = match &config.backend {
+            Backend::Postgres(server) => Self::Postgres(pg::connect(server, deadline).await?),
+            Backend::Mysql(server) => Self::MySql(mysql::connect(server, deadline).await?),
+            Backend::Sqlite(path) => Self::Sqlite(Lite::open(path, deadline).await?),
+        };
+        match schema::migrate(&db, deadline).await {
+            Ok(()) => Ok(db),
             Err(error) => {
-                let _ = self.close(Instant::now()).await;
+                let _ = db.close(Instant::now()).await;
                 Err(error)
             }
         }

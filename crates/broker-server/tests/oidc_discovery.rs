@@ -451,7 +451,7 @@ async fn discovery_native_journey_and_static_reads_without_database() {
     }
     // Remove the real SQL service. Static documents remain available with identical bodies.
     f.engine.close().await;
-    f.store.shutdown(deadline()).await.unwrap();
+    f.store.close().await.unwrap();
     f.admin.close().await.unwrap();
     f.fixture.shutdown().unwrap();
     assert_eq!(document(&client, &origin, GRAPHIT).await, graphit);

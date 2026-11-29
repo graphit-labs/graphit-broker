@@ -4,8 +4,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
-    BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
-    PostgresCredentials, PostgresEndpoint,
+    BrokerAccessVerifier, ConnectionLimits, Control, Credentials, DbConfig, Endpoint,
 };
 use broker_presence::StorageCredentialsHttpConfig;
 use broker_security::TokenKind;
@@ -35,7 +34,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use support::{Fixture, deadline, n};
+use support::{Fixture, n};
 use support_aws::Minio;
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
@@ -82,14 +81,14 @@ fn micros() -> i64 {
     )
     .unwrap()
 }
-fn config(f: &Fixture) -> PostgresConfig {
-    PostgresConfig::new(
-        PostgresEndpoint {
+fn config(f: &Fixture) -> DbConfig {
+    DbConfig::postgres(
+        Endpoint {
             host: "127.0.0.1".into(),
             port: NonZeroU16::new(f.port).unwrap(),
             database: "postgres".into(),
         },
-        PostgresCredentials::new("hub_owner".into(), Zeroizing::new("ephemeral-owner".into())),
+        Credentials::new("hub_owner".into(), Zeroizing::new("ephemeral-owner".into())),
         f.ca.clone(),
         ConnectionLimits {
             text_bytes: n(256),
@@ -528,7 +527,7 @@ async fn global_hub_storage_credentials_http_contract() {
     let mut c = f.connection().await;
     c.execute("CREATE ROLE hub_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner';DROP SCHEMA public CASCADE;CREATE SCHEMA public AUTHORIZATION hub_owner;GRANT CONNECT,TEMP ON DATABASE postgres TO hub_owner").await.unwrap();
     let store = Arc::new(
-        PostgresControlStore::open(config(&f), support::digester(), deadline())
+        Control::open(config(&f), support::digester())
             .await
             .unwrap(),
     );
@@ -546,10 +545,8 @@ async fn global_hub_storage_credentials_http_contract() {
     let auth = Zeroizing::new(format!("Bearer {}", signer.sign(&claims)));
     let verifier = Arc::new(signer.verifier(ISSUER));
     for app in [
-        storage_routers::postgres(store.clone(), verifier.clone(), None, native_config(false))
-            .unwrap(),
-        storage_routers::postgres(store.clone(), verifier.clone(), None, local_config(false))
-            .unwrap(),
+        storage_routers::router(&store, verifier.clone(), None, native_config(false)).unwrap(),
+        storage_routers::router(&store, verifier.clone(), None, local_config(false)).unwrap(),
     ] {
         let disabled = Server::start(app).await;
         error(
@@ -559,17 +556,11 @@ async fn global_hub_storage_credentials_http_contract() {
         );
         disabled.stop().await;
     }
-    assert!(
-        storage_routers::postgres(store.clone(), verifier.clone(), None, native_config(true))
-            .is_err()
-    );
-    assert!(
-        storage_routers::postgres(store.clone(), verifier.clone(), None, local_config(true))
-            .is_err()
-    );
+    assert!(storage_routers::router(&store, verifier.clone(), None, native_config(true)).is_err());
+    assert!(storage_routers::router(&store, verifier.clone(), None, local_config(true)).is_err());
     let mut zero = native_config(true);
     zero.request_timeout = Duration::ZERO;
-    assert!(storage_routers::postgres(store.clone(), verifier.clone(), None, zero).is_err());
+    assert!(storage_routers::router(&store, verifier.clone(), None, zero).is_err());
     let mut service = Minio::start().await;
     let issuer = Arc::new(
         StorageCredentialsService::new(vec![
@@ -582,8 +573,8 @@ async fn global_hub_storage_credentials_http_contract() {
         .unwrap(),
     );
     let native_server = Server::start(
-        storage_routers::postgres(
-            store.clone(),
+        storage_routers::router(
+            &store,
             verifier.clone(),
             Some(issuer.clone()),
             native_config(true),
@@ -593,8 +584,8 @@ async fn global_hub_storage_credentials_http_contract() {
     .await;
     let native = native_server.address;
     let local = Server::start(
-        storage_routers::postgres(
-            store.clone(),
+        storage_routers::router(
+            &store,
             verifier.clone(),
             Some(issuer.clone()),
             local_config(true),
@@ -1226,13 +1217,7 @@ async fn global_hub_storage_credentials_http_contract() {
     let mut scoped = native_config(true);
     scoped.required_scopes = vec!["storage:read".into()];
     let scope_server = Server::start(
-        storage_routers::postgres(
-            store.clone(),
-            verifier.clone(),
-            Some(issuer.clone()),
-            scoped,
-        )
-        .unwrap(),
+        storage_routers::router(&store, verifier.clone(), Some(issuer.clone()), scoped).unwrap(),
     )
     .await;
     error(
@@ -1244,8 +1229,7 @@ async fn global_hub_storage_credentials_http_contract() {
     let mut short = native_config(true);
     short.request_timeout = Duration::from_millis(400);
     let deadline_server = Server::start(
-        storage_routers::postgres(store.clone(), verifier.clone(), Some(issuer.clone()), short)
-            .unwrap(),
+        storage_routers::router(&store, verifier.clone(), Some(issuer.clone()), short).unwrap(),
     )
     .await;
     error(
@@ -1273,8 +1257,8 @@ async fn global_hub_storage_credentials_http_contract() {
         .unwrap(),
     );
     let bad = Server::start(
-        storage_routers::postgres(
-            store.clone(),
+        storage_routers::router(
+            &store,
             verifier.clone(),
             Some(bad_issuer),
             native_config(true),
@@ -1302,7 +1286,7 @@ async fn global_hub_storage_credentials_http_contract() {
         .unwrap(),
         0
     );
-    store.shutdown(deadline()).await.unwrap();
+    store.close().await.unwrap();
     error(
         post(native, &[primary], body()).await,
         StatusCode::SERVICE_UNAVAILABLE,

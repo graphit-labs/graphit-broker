@@ -1,19 +1,14 @@
-use broker_control::{
-    FlowLimits, SqliteControlConfig, SqliteControlError as Error, SqliteControlStore,
-};
+use broker_control::{Control, DbConfig, FlowLimits};
 use broker_security::{CredentialDigester, DigestLimits};
 use rusqlite::Connection;
 use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use zeroize::Zeroizing;
 fn n(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).unwrap()
-}
-fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
 }
 fn limits() -> FlowLimits {
     FlowLimits {
@@ -22,8 +17,8 @@ fn limits() -> FlowLimits {
         continuation_bytes: n(1024),
     }
 }
-fn config(path: &Path) -> SqliteControlConfig {
-    SqliteControlConfig::new(
+fn config(path: &Path) -> DbConfig {
+    DbConfig::sqlite(
         path.into(),
         Duration::from_secs(5),
         Duration::from_secs(5),
@@ -43,10 +38,8 @@ fn digester() -> CredentialDigester {
     )
     .unwrap()
 }
-async fn open(path: &Path) -> SqliteControlStore {
-    SqliteControlStore::open(config(path), digester(), deadline())
-        .await
-        .unwrap()
+async fn open(path: &Path) -> Control {
+    Control::open(config(path), digester()).await.unwrap()
 }
 fn location() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
@@ -58,27 +51,29 @@ fn location() -> (tempfile::TempDir, PathBuf) {
 fn explicit_configuration_has_no_memory_uri_or_budget_default() {
     for path in ["", ":memory:", "file:db?mode=memory"] {
         assert_eq!(
-            SqliteControlConfig::new(
+            DbConfig::sqlite(
                 path.into(),
                 Duration::from_secs(1),
                 Duration::from_secs(1),
                 Duration::from_secs(1),
                 limits()
             )
-            .unwrap_err(),
-            Error::Configuration
+            .unwrap_err()
+            .code,
+            "configuration"
         );
     }
     assert_eq!(
-        SqliteControlConfig::new(
+        DbConfig::sqlite(
             "db".into(),
             Duration::ZERO,
             Duration::from_secs(1),
             Duration::from_secs(1),
             limits()
         )
-        .unwrap_err(),
-        Error::Configuration
+        .unwrap_err()
+        .code,
+        "configuration"
     );
 }
 
@@ -149,9 +144,9 @@ async fn sqlite_private_bootstrap_and_reopen() {
         }
     }
     drop(db);
-    store.shutdown(deadline()).await.unwrap();
+    store.close().await.unwrap();
     let store = open(&path).await;
-    store.shutdown(deadline()).await.unwrap();
+    store.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -166,7 +161,7 @@ async fn sqlite_newer_or_unrecognised_schema_is_refused_without_reset() {
     ] {
         let (_temp, path) = location();
         let store = open(&path).await;
-        store.shutdown(deadline()).await.unwrap();
+        store.close().await.unwrap();
         let db = Connection::open(&path).unwrap();
         db.pragma_update(None, "foreign_keys", "OFF").unwrap();
         db.execute_batch(mutation).unwrap();
@@ -174,12 +169,13 @@ async fn sqlite_newer_or_unrecognised_schema_is_refused_without_reset() {
             .query_row("SELECT COUNT(*) FROM sqlite_schema", [], |r| r.get(0))
             .unwrap();
         drop(db);
-        assert_eq!(
-            SqliteControlStore::open(config(&path), digester(), deadline())
-                .await
-                .unwrap_err(),
-            Error::SchemaRejected,
-            "mutation {mutation}"
+        let code = Control::open(config(&path), digester())
+            .await
+            .unwrap_err()
+            .code;
+        assert!(
+            ["schema_too_new", "schema_unsupported"].contains(&code),
+            "mutation {mutation}: {code}"
         );
         let db = Connection::open(&path).unwrap();
         assert_eq!(

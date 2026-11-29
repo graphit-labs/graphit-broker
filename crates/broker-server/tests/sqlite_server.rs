@@ -1,4 +1,4 @@
-use broker_control::{FlowLimits, LocalPasswordEngine, SqliteControlConfig, SqliteControlStore};
+use broker_control::{Control, DbConfig, FlowLimits, LocalPasswordEngine};
 use broker_security::{CredentialDigester, DigestLimits, LocalPasswordHasher};
 use broker_server::{ServerError, load_config};
 use broker_test_support::sts;
@@ -169,7 +169,7 @@ fn digester() -> CredentialDigester {
     .unwrap()
 }
 async fn reopened(path: &Path) {
-    let config = SqliteControlConfig::new(
+    let config = DbConfig::sqlite(
         path.into(),
         Duration::from_secs(5),
         Duration::from_secs(4),
@@ -181,10 +181,8 @@ async fn reopened(path: &Path) {
         },
     )
     .unwrap();
-    let store = SqliteControlStore::open(config, digester(), end())
-        .await
-        .unwrap();
-    store.shutdown(end()).await.unwrap();
+    let store = Control::open(config, digester()).await.unwrap();
+    store.close().await.unwrap();
 }
 
 #[tokio::test]

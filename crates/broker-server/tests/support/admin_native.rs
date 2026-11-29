@@ -186,7 +186,8 @@ pub(super) async fn access(
         OidcAuthorizationLimits::new(n(8192), n(8192)).unwrap(),
     )
     .unwrap();
-    let service = broker_test_support::oidc::authorizations(f.store.control(None), policy);
+    let service =
+        broker_test_support::oidc::authorizations(broker_control::Control::clone(&f.store), policy);
     let pending = service
         .create_oidc_authorization(OidcAuthorizationInput {
             client_id: "graphit-cli",

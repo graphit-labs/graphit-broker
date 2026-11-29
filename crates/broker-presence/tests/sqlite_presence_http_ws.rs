@@ -3,7 +3,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use broker_control::{BrokerAccessVerifier, FlowLimits, SqliteControlConfig, SqliteControlStore};
+use broker_control::{BrokerAccessVerifier, Control, DbConfig, FlowLimits};
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{
     InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig, RealtimeServerRuntime,
@@ -21,7 +21,7 @@ use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
@@ -37,9 +37,6 @@ const SUBJECT: &str = "broker-subject";
 const JTI: &str = "jwt-native-token";
 fn n(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).unwrap()
-}
-fn end() -> Instant {
-    Instant::now() + Duration::from_secs(10)
 }
 fn seconds() -> u64 {
     SystemTime::now()
@@ -85,7 +82,7 @@ impl Signer {
     }
 }
 struct Fixture {
-    store: Arc<SqliteControlStore>,
+    store: Arc<Control>,
     path: PathBuf,
     _temp: tempfile::TempDir,
 }
@@ -107,8 +104,8 @@ impl Fixture {
         db
     }
 }
-async fn open(path: &Path) -> SqliteControlStore {
-    let config = SqliteControlConfig::new(
+async fn open(path: &Path) -> Control {
+    let config = DbConfig::sqlite(
         path.into(),
         Duration::from_secs(5),
         Duration::from_secs(5),
@@ -120,9 +117,7 @@ async fn open(path: &Path) -> SqliteControlStore {
         },
     )
     .unwrap();
-    SqliteControlStore::open(config, digester(), end())
-        .await
-        .unwrap()
+    Control::open(config, digester()).await.unwrap()
 }
 fn clear(db: &Connection) {
     db.execute_batch("DELETE FROM resource_grants; UPDATE resource_acl_state SET revision=revision+1,updated_at=0 WHERE id=1").unwrap();
@@ -189,7 +184,7 @@ async fn serve(
     heartbeat: Duration,
     timeout: Duration,
 ) -> (Server, RealtimeServerRuntime) {
-    let control = Arc::new(f.store.control(Some(Arc::new(signer.verifier()))));
+    let control = Arc::new(Control::clone(&f.store).with_native(Arc::new(signer.verifier())));
     let runtime = RealtimeServerRuntime::new(heartbeat, n(32)).unwrap();
     let app = inventory_router(
         control.clone(),
@@ -556,11 +551,11 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
     );
     runtime.shutdown().await.unwrap();
     server.stop().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     let reopened = open(&f.path).await;
     assert_eq!(rows(&f.db(), "broker_instances"), 1);
     assert_eq!(rows(&f.db(), "broker_instance_project_versions"), 0);
-    reopened.shutdown(end()).await.unwrap();
+    reopened.close().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ws_uses_registered_channels_genuine_proofs_and_fresh_domain_masks() {
@@ -634,7 +629,7 @@ async fn ws_uses_registered_channels_genuine_proofs_and_fresh_domain_masks() {
     reader.close(None).await.unwrap();
     runtime.shutdown().await.unwrap();
     server.stop().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn heartbeat_and_new_publications_revalidate_committed_acl_and_registration() {
@@ -691,7 +686,7 @@ async fn heartbeat_and_new_publications_revalidate_committed_acl_and_registratio
     assert_eq!(rows(&f.db(), "broker_instance_project_versions"), 0);
     runtime.shutdown().await.unwrap();
     server.stop().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ping_pong_does_not_keep_data_alive_and_shutdown_joins_active_connections() {
@@ -757,7 +752,7 @@ async fn ping_pong_does_not_keep_data_alive_and_shutdown_joins_active_connection
         _ => panic!("closed runtime admitted a socket"),
     }
     server.stop().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes() {
@@ -837,7 +832,7 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
     );
     db.execute_batch("DELETE FROM resource_grants WHERE id='invalid'; UPDATE resource_acl_state SET revision=revision+1")
         .unwrap();
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     assert_eq!(
         http(&server, "GET", "station", &token, None).await,
         (

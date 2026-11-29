@@ -15,7 +15,7 @@ use broker_presence::{
     InventoryListConfig, InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig,
     RealtimeServerRuntime, inventory_router, realtime_router,
 };
-use fixture::{Fixture, end, n, now};
+use fixture::{Fixture, n, now};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
@@ -168,7 +168,7 @@ fn scopes() -> Vec<String> {
 }
 async fn serve(f: &Fixture, heartbeat: Duration) -> (Server, RealtimeServerRuntime) {
     let runtime = RealtimeServerRuntime::new(heartbeat, n(32)).unwrap();
-    let control = std::sync::Arc::new(f.store.control(None));
+    let control = std::sync::Arc::new(broker_control::Control::clone(&f.store));
     let local = Some("presence-api".to_owned());
     let timeout = Duration::from_secs(2);
     let app = inventory_router(
@@ -221,7 +221,7 @@ async fn register(f: &Fixture, id: &str, projects: &[&str]) {
             .collect(),
     )
     .unwrap();
-    let control = f.store.control(None);
+    let control = broker_control::Control::clone(&f.store);
     let accept = broker_control::Accept {
         native: false,
         local: Some("presence-api".into()),
@@ -427,7 +427,7 @@ async fn sqlite_local_presence_http_inventory_and_current_authority() {
     );
     runtime.shutdown().await.unwrap();
     server.stop().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
 }
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -599,7 +599,7 @@ async fn sqlite_local_now_masks_supersession_and_invalidation() {
     empty_reader.close(None).await.unwrap();
     runtime.shutdown().await.unwrap();
     server.stop().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "real LOCAL full publication renewal, transport ping expiry and owned shutdown"]
@@ -684,7 +684,7 @@ async fn sqlite_local_now_full_publish_renews_data_ping_does_not() {
         _ => panic!("closed runtime admitted socket"),
     }
     server.stop().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "real opaque authentication cutoff and closed SQL preserve finite WS outcomes"]
@@ -714,7 +714,7 @@ async fn sqlite_local_now_expiry_and_closed_store_end_live_state() {
     closed(&mut reader, "unauthenticated", 1008).await;
     let (mut live_reader, view) = subscriber(&server, &f.access).await;
     assert_eq!(view["instances"].as_array().unwrap().len(), 1);
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     send(&mut live_reader, json!({"op":"heartbeat"})).await;
     closed(&mut live_reader, "closed", 1000).await;
     publish(&mut writer, A, "main", "1000001").await;

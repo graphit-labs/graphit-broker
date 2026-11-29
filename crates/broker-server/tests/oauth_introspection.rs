@@ -615,7 +615,7 @@ async fn password_change_job(f: &OidcFixture) -> tokio::task::JoinHandle<()> {
     use broker_control::LocalAuthStep;
     use broker_security::LocalAuthBinding;
     use zeroize::Zeroizing;
-    let control = f.store.control(None);
+    let control = broker_control::Control::clone(&f.store);
     let step = f
         .login
         .password(

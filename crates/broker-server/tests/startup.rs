@@ -566,7 +566,7 @@ async fn broker_storage_server_startup_contract() {
             .lines()
             .find(|line| line.starts_with("Error:"))
             .unwrap(),
-        format!("Error: {}.", ServerError::Database)
+        format!("Error: {}.", ServerError::Database("connection"))
     );
     assert!(TcpStream::connect(address).await.is_err());
     std::fs::write(root.path().join("ca.pem"), &f.ca).unwrap();
@@ -598,7 +598,7 @@ async fn broker_storage_server_startup_contract() {
             .lines()
             .find(|line| line.starts_with("Error:"))
             .unwrap(),
-        format!("Error: {}.", ServerError::Database)
+        format!("Error: {}.", ServerError::Database("connection"))
     );
     assert!(TcpStream::connect(address).await.is_err());
     plaintext.shutdown().unwrap();

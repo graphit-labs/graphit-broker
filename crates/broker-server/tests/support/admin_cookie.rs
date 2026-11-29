@@ -1,9 +1,8 @@
 //! Genuine Argon2/LOCAL/SQL cookie fixture shared by SQL and actual server contracts.
 use crate::support::{self, Fixture, deadline, n};
 use broker_control::{
-    AdminCookie, CompletedLocalLogin, ConnectionLimits, LocalAuthStep, LocalLogin,
-    LocalPasswordEngine, PostgresConfig, PostgresControlStore, PostgresCredentials,
-    PostgresEndpoint,
+    AdminCookie, CompletedLocalLogin, ConnectionLimits, Control, Credentials, DbConfig, Endpoint,
+    LocalAuthStep, LocalLogin, LocalPasswordEngine,
 };
 use broker_security::{CredentialDigester, DigestLimits, LocalAuthBinding, LocalPasswordHasher};
 use sqlx_core::{connection::Connection, executor::Executor};
@@ -38,14 +37,14 @@ impl IssuedCookie {
         &self.0.secret
     }
 }
-pub fn config(f: &Fixture, port: u16) -> PostgresConfig {
-    PostgresConfig::new(
-        PostgresEndpoint {
+pub fn config(f: &Fixture, port: u16) -> DbConfig {
+    DbConfig::postgres(
+        Endpoint {
             host: "127.0.0.1".into(),
             port: NonZeroU16::new(port).unwrap(),
             database: "postgres".into(),
         },
-        PostgresCredentials::new(
+        Credentials::new(
             "admin_cookie_owner".into(),
             Zeroizing::new("ephemeral-owner".into()),
         ),
@@ -61,7 +60,7 @@ pub fn config(f: &Fixture, port: u16) -> PostgresConfig {
 }
 pub struct CookieFixture {
     pub fixture: Fixture,
-    pub store: Arc<PostgresControlStore>,
+    pub store: Arc<Control>,
     pub engine: Arc<LocalPasswordEngine>,
     pub admin: PgConnection,
     pub digester: CredentialDigester,
@@ -74,7 +73,7 @@ impl CookieFixture {
         let mut admin = fixture.connection().await;
         admin.execute("CREATE ROLE admin_cookie_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner'; DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION admin_cookie_owner; GRANT CONNECT,TEMP ON DATABASE postgres TO admin_cookie_owner").await.unwrap();
         let store = Arc::new(
-            PostgresControlStore::open(config(&fixture, fixture.port), digester(), deadline())
+            Control::open(config(&fixture, fixture.port), digester())
                 .await
                 .unwrap(),
         );
@@ -112,7 +111,13 @@ impl CookieFixture {
     pub async fn login(&self, context: LocalAuthBinding<'_>) -> CompletedLocalLogin {
         match self
             .local
-            .password(&self.store.control(None), "alice", PASSWORD, None, context)
+            .password(
+                &Control::clone(&self.store),
+                "alice",
+                PASSWORD,
+                None,
+                context,
+            )
             .await
             .unwrap()
         {
@@ -123,8 +128,7 @@ impl CookieFixture {
     pub async fn cookie(&self) -> IssuedCookie {
         let login = self.login(LocalAuthBinding::AdminLogin).await;
         IssuedCookie(
-            self.store
-                .control(None)
+            broker_control::Control::clone(&self.store)
                 .issue_local_admin_cookie(&login, false, Duration::from_secs(8 * 3600))
                 .await
                 .unwrap(),
@@ -138,7 +142,7 @@ impl CookieFixture {
     }
     pub async fn close(self) {
         self.admin.close().await.unwrap();
-        self.store.shutdown(deadline()).await.unwrap();
+        self.store.close().await.unwrap();
         self.fixture.shutdown().unwrap();
     }
 }

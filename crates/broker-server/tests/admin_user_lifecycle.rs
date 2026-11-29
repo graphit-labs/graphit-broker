@@ -176,7 +176,7 @@ async fn broker_admin_user_lifecycle_http_contract() {
     assert!(
         h.f.local
             .password(
-                &h.f.store.control(None),
+                &broker_control::Control::clone(&h.f.store),
                 "bob",
                 PASSWORD,
                 None,
@@ -519,7 +519,7 @@ async fn broker_admin_user_lifecycle_http_contract() {
     assert!(
         h.f.local
             .password(
-                &h.f.store.control(None),
+                &broker_control::Control::clone(&h.f.store),
                 "robert",
                 PASSWORD,
                 None,

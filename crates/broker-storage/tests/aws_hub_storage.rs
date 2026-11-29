@@ -1,7 +1,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
-    Accept, BrokerAccessVerifier, ConnectionLimits, Control, Error, Module, PostgresConfig,
-    PostgresControlStore, PostgresCredentials, PostgresEndpoint, StorageGrant, StorageScope,
+    Accept, BrokerAccessVerifier, ConnectionLimits, Control, Credentials, DbConfig, Endpoint,
+    Error, Module, StorageGrant, StorageScope,
 };
 use broker_security::TokenKind;
 use broker_storage::{
@@ -75,9 +75,12 @@ impl Factory {
             .await
     }
 }
-fn admission(store: &PostgresControlStore, native: Option<&Arc<BrokerAccessVerifier>>) -> Factory {
+fn admission(store: &Control, native: Option<&Arc<BrokerAccessVerifier>>) -> Factory {
     Factory {
-        control: store.control(native.cloned()),
+        control: match native {
+            Some(native) => store.clone().with_native(native.clone()),
+            None => store.clone(),
+        },
         accept: Accept {
             native: native.is_some(),
             local: native.is_none().then(|| "explicit-audience".to_owned()),
@@ -101,14 +104,14 @@ fn micros() -> i64 {
     )
     .unwrap()
 }
-fn config(f: &Fixture) -> PostgresConfig {
-    PostgresConfig::new(
-        PostgresEndpoint {
+fn config(f: &Fixture) -> DbConfig {
+    DbConfig::postgres(
+        Endpoint {
             host: "127.0.0.1".into(),
             port: NonZeroU16::new(f.port).unwrap(),
             database: "postgres".into(),
         },
-        PostgresCredentials::new("hub_owner".into(), Zeroizing::new("ephemeral-owner".into())),
+        Credentials::new("hub_owner".into(), Zeroizing::new("ephemeral-owner".into())),
         f.ca.clone(),
         ConnectionLimits {
             text_bytes: n(256),
@@ -290,7 +293,7 @@ async fn aws_hub_storage_sts_s3_contract() {
     let mut c = f.connection().await;
     c.execute("CREATE ROLE hub_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner';DROP SCHEMA public CASCADE;CREATE SCHEMA public AUTHORIZATION hub_owner;GRANT CONNECT,TEMP ON DATABASE postgres TO hub_owner").await.unwrap();
     let store = Arc::new(
-        PostgresControlStore::open(config(&f), support::digester(), deadline())
+        Control::open(config(&f), support::digester())
             .await
             .unwrap(),
     );
@@ -577,7 +580,7 @@ async fn aws_hub_storage_sts_s3_contract() {
     drop(issuer);
     drop(wrong);
     drop(service);
-    store.shutdown(deadline()).await.unwrap();
+    store.close().await.unwrap();
     c.close().await.unwrap();
     drop(store);
     drop(f);
@@ -590,7 +593,7 @@ async fn aws_conditional_delete_capability_is_explicit_and_does_not_grant_delete
     let mut c = f.connection().await;
     c.execute("CREATE ROLE hub_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner';DROP SCHEMA public CASCADE;CREATE SCHEMA public AUTHORIZATION hub_owner;GRANT CONNECT,TEMP ON DATABASE postgres TO hub_owner").await.unwrap();
     let store = Arc::new(
-        PostgresControlStore::open(config(&f), support::digester(), deadline())
+        Control::open(config(&f), support::digester())
             .await
             .unwrap(),
     );
@@ -653,7 +656,7 @@ async fn aws_conditional_delete_capability_is_explicit_and_does_not_grant_delete
     }
     drop(factory);
     drop(service);
-    store.shutdown(deadline()).await.unwrap();
+    store.close().await.unwrap();
     c.close().await.unwrap();
 }
 
@@ -764,13 +767,13 @@ async fn aws_default_chain_child() {
     let mut input = Zeroizing::new(String::new());
     std::io::stdin().read_to_string(&mut input).unwrap();
     let data: ChildInput = serde_json::from_str(&input).unwrap();
-    let config = PostgresConfig::new(
-        PostgresEndpoint {
+    let config = DbConfig::postgres(
+        Endpoint {
             host: "127.0.0.1".into(),
             port: NonZeroU16::new(data.port).unwrap(),
             database: "postgres".into(),
         },
-        PostgresCredentials::new("hub_owner".into(), Zeroizing::new("ephemeral-owner".into())),
+        Credentials::new("hub_owner".into(), Zeroizing::new("ephemeral-owner".into())),
         data.ca,
         ConnectionLimits {
             text_bytes: n(256),
@@ -780,9 +783,7 @@ async fn aws_default_chain_child() {
         support::limits(),
     )
     .unwrap();
-    let store = PostgresControlStore::open(config, support::digester(), deadline())
-        .await
-        .unwrap();
+    let store = Control::open(config, support::digester()).await.unwrap();
     let signer = Signer::new();
     let verifier = Arc::new(signer.verifier(Some(RESOURCE)));
     let raw = signer.sign(&signer.claims());
@@ -823,7 +824,7 @@ async fn aws_default_chain_child() {
             issuer.issue(&grant).await,
             Err(StorageIssueError::Provider)
         ));
-        store.shutdown(deadline()).await.unwrap();
+        store.close().await.unwrap();
         return;
     }
     if mode == "static-isolation" {
@@ -831,7 +832,7 @@ async fn aws_default_chain_child() {
             issuer.issue(&grant).await,
             Err(StorageIssueError::Forbidden | StorageIssueError::Sdk)
         ));
-        store.shutdown(deadline()).await.unwrap();
+        store.close().await.unwrap();
         return;
     }
     let keys = ok(
@@ -846,5 +847,5 @@ async fn aws_default_chain_child() {
             .await,
         "isolated DefaultChain actual S3",
     );
-    store.shutdown(deadline()).await.unwrap();
+    store.close().await.unwrap();
 }

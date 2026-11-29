@@ -309,8 +309,8 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
         &minio.bucket,
     ));
     let verifier = Arc::new(f.signer.verifier());
-    let router = storage_routers::sqlite(
-        f.store.clone(),
+    let router = storage_routers::router(
+        &f.store,
         verifier.clone(),
         Some(issuer.clone()),
         local_config(true),
@@ -335,7 +335,7 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
                 upstream: false,
                 scopes: vec!["storage".into()],
             };
-            let control = f.store.control(Some(verifier.clone()));
+            let control = broker_control::Control::clone(&f.store).with_native(verifier.clone());
             let principal = control
                 .authenticate(opaque_raw.unwrap_or(raw_token(&bearer)), &accept)
                 .await
@@ -490,18 +490,14 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
     let bearer = Zeroizing::new(format!("Bearer {}", raw.as_str()));
     let access = Zeroizing::new(format!("Bearer {}", f.access.as_str()));
     assert!(
-        storage_routers::sqlite(f.store.clone(), verifier.clone(), None, native_config(true))
-            .is_err()
+        storage_routers::router(&f.store, verifier.clone(), None, native_config(true)).is_err()
     );
-    assert!(
-        storage_routers::sqlite(f.store.clone(), verifier.clone(), None, local_config(true))
-            .is_err()
-    );
+    assert!(storage_routers::router(&f.store, verifier.clone(), None, local_config(true)).is_err());
     let mut zero = native_config(false);
     zero.request_timeout = Duration::ZERO;
-    assert!(storage_routers::sqlite(f.store.clone(), verifier.clone(), None, zero).is_err());
-    let router = storage_routers::sqlite(
-        f.store.clone(),
+    assert!(storage_routers::router(&f.store, verifier.clone(), None, zero).is_err());
+    let router = storage_routers::router(
+        &f.store,
         verifier.clone(),
         Some(issuer.clone()),
         local_config(true),
@@ -617,8 +613,8 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
     let mut short_config = native_config(true);
     short_config.request_timeout = Duration::from_millis(120);
     let deadline = Server::start(
-        storage_routers::sqlite(
-            f.store.clone(),
+        storage_routers::router(
+            &f.store,
             verifier.clone(),
             Some(issuer.clone()),
             short_config,
@@ -630,9 +626,9 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
         .await
         .error(504, "deadline");
     deadline.stop().await;
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     let disabled = Server::start(
-        storage_routers::sqlite(f.store.clone(), verifier, None, local_config(false)).unwrap(),
+        storage_routers::router(&f.store, verifier, None, local_config(false)).unwrap(),
     )
     .await;
     post(disabled.address, &[], pending())

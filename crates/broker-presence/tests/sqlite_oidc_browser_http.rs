@@ -1,9 +1,9 @@
 use broker_control::{
-    BrokerAccessIssuer, Control, FlowLimits, LocalAuthPolicy, LocalAuthStep, LocalCaptcha,
-    LocalCaptchaConfiguration, LocalCaptchaProvider, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy,
-    LocalPasswordAdmission, LocalPasswordAdmissionPolicy, LocalPasswordEngine, Oidc,
-    OidcAuthorizationConfiguration, OidcAuthorizationLimits, OidcAuthorizationPolicy,
-    OidcTokenExchangePolicy, SqliteControlConfig, SqliteControlStore,
+    BrokerAccessIssuer, Control, DbConfig, FlowLimits, LocalAuthPolicy, LocalAuthStep,
+    LocalCaptcha, LocalCaptchaConfiguration, LocalCaptchaProvider, LocalMfaAttemptLimiter,
+    LocalMfaAttemptPolicy, LocalPasswordAdmission, LocalPasswordAdmissionPolicy,
+    LocalPasswordEngine, Oidc, OidcAuthorizationConfiguration, OidcAuthorizationLimits,
+    OidcAuthorizationPolicy, OidcTokenExchangePolicy,
 };
 use broker_presence::{
     OidcBrowserHttpConfig, OidcTokenHttpConfig, oidc_browser_router, oidc_token_router,
@@ -128,7 +128,7 @@ fn claims(issuer: &BrokerAccessIssuer, raw: &str, audience: &str) -> Value {
 }
 struct Fixture {
     _temp: tempfile::TempDir,
-    store: Arc<SqliteControlStore>,
+    store: Arc<Control>,
     db: Connection,
     runtime: Arc<broker_control::LocalLogin>,
     key: Vec<u8>,
@@ -139,8 +139,8 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("private/broker.db");
         let store = Arc::new(
-            SqliteControlStore::open(
-                SqliteControlConfig::new(
+            Control::open(
+                DbConfig::sqlite(
                     path.clone(),
                     Duration::from_secs(10),
                     Duration::from_secs(30),
@@ -153,7 +153,6 @@ impl Fixture {
                 )
                 .unwrap(),
                 digester(),
-                end(),
             )
             .await
             .unwrap(),
@@ -253,14 +252,14 @@ impl Fixture {
                 .unwrap(),
             device: None,
         };
-        Arc::new(self.store.control(None).with_oidc(oidc).unwrap())
+        Arc::new(Control::clone(&self.store).with_oidc(oidc).unwrap())
     }
     fn count(&self, sql: &str) -> i64 {
         self.db.query_row(sql, [], |r| r.get(0)).unwrap()
     }
     async fn close(self) {
         self.runtime.close().await;
-        self.store.shutdown(end()).await.unwrap();
+        self.store.close().await.unwrap();
     }
 }
 struct Server {
@@ -715,7 +714,7 @@ async fn sqlite_public_oidc_browser_change_mfa_manual_recovery() {
     let LocalAuthStep::Pending(admin) = f
         .runtime
         .password(
-            &f.store.control(None),
+            &Control::clone(&f.store),
             "alice",
             NEXT,
             None,
@@ -1059,7 +1058,7 @@ async fn sqlite_public_oidc_browser_current_identity_and_time() {
         f.count("SELECT count(*) FROM oidc_auth_requests WHERE code_hash IS NOT NULL"),
         0
     );
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     server
         .get(&format!(
             "/oauth/authorize?{}",

@@ -1,10 +1,10 @@
 use broker_control::{
-    BrokerAccessIssuer, BrokerAccessVerifier, ConnectionLimits, DeviceAuthorizationPolicy,
-    FlowLimits, LocalAuthPolicy, LocalCaptcha, LocalCaptchaConfiguration, LocalCaptchaProvider,
-    LocalMfaAttemptLimiter, LocalMfaAttemptPolicy, LocalPasswordAdmission,
-    LocalPasswordAdmissionPolicy, LocalPasswordEngine, OidcAuthorizationConfiguration,
-    OidcAuthorizationLimits, OidcAuthorizationPolicy, OidcTokenExchangePolicy, PoolConfig,
-    PostgresConfig, PostgresCredentials, PostgresEndpoint, SqliteControlConfig,
+    BrokerAccessIssuer, BrokerAccessVerifier, ConnectionLimits, Credentials, DbConfig,
+    DeviceAuthorizationPolicy, Endpoint, FlowLimits, LocalAuthPolicy, LocalCaptcha,
+    LocalCaptchaConfiguration, LocalCaptchaProvider, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy,
+    LocalPasswordAdmission, LocalPasswordAdmissionPolicy, LocalPasswordEngine,
+    OidcAuthorizationConfiguration, OidcAuthorizationLimits, OidcAuthorizationPolicy,
+    OidcTokenExchangePolicy, PoolConfig,
 };
 use broker_presence::{
     AdminCookieHttpConfig, BrokerProjectAuthorizationHttpConfig, InventoryListConfig,
@@ -50,8 +50,8 @@ pub enum ServerError {
     ConfigurationIo,
     Key,
     Certificate,
-    Database,
-    SqliteDatabase(broker_control::SqliteControlError),
+    /// The database could not be opened; the code names the cause.
+    Database(&'static str),
     Bind,
     Startup,
     Listener,
@@ -71,8 +71,7 @@ impl fmt::Display for ServerError {
             Self::ConfigurationIo => "configuration file unavailable",
             Self::Key => "invalid configured signing key",
             Self::Certificate => "invalid configured PostgreSQL CA",
-            Self::Database => "PostgreSQL startup failed",
-            Self::SqliteDatabase(error) => return write!(f, "SQLite startup failed: {error}"),
+            Self::Database(code) => return write!(f, "database startup failed: {code}"),
             Self::Bind => "listener bind failed",
             Self::Startup => "server startup deadline",
             Self::Listener => "listener failed",
@@ -1181,12 +1180,8 @@ struct Route {
     allow_loopback_http: Option<bool>,
     conditional_delete: Option<bool>,
 }
-pub(crate) enum PreparedDatabase {
-    Postgres(Box<PostgresConfig>),
-    Sqlite(SqliteControlConfig),
-}
 impl Database {
-    fn prepare(self, base: &Path) -> Result<(PreparedDatabase, Duration), ServerError> {
+    fn prepare(self, base: &Path) -> Result<(DbConfig, Duration), ServerError> {
         match self {
             Self::Postgres {
                 host,
@@ -1216,13 +1211,13 @@ impl Database {
                 }
                 let p = pool;
                 let startup_timeout = p.startup_timeout.0;
-                let database = PostgresConfig::new(
-                    PostgresEndpoint {
+                let database = DbConfig::postgres(
+                    Endpoint {
                         host,
                         port,
                         database,
                     },
-                    PostgresCredentials::new(username, password.0),
+                    Credentials::new(username, password.0),
                     ca.to_vec(),
                     ConnectionLimits {
                         text_bytes,
@@ -1250,10 +1245,7 @@ impl Database {
                     },
                 )
                 .map_err(|_| ServerError::Configuration)?;
-                Ok((
-                    PreparedDatabase::Postgres(Box::new(database)),
-                    startup_timeout,
-                ))
+                Ok((database, startup_timeout))
             }
             Self::Sqlite {
                 path,
@@ -1269,7 +1261,7 @@ impl Database {
                     request_bytes: flows.request_bytes,
                     continuation_bytes: flows.continuation_bytes,
                 };
-                SqliteControlConfig::new(
+                DbConfig::sqlite(
                     path.clone(),
                     startup_timeout.0,
                     operation_timeout.0,
@@ -1277,7 +1269,7 @@ impl Database {
                     limits,
                 )
                 .map_err(|_| ServerError::Configuration)?;
-                let database = SqliteControlConfig::new(
+                let database = DbConfig::sqlite(
                     resolve(base, path)?,
                     startup_timeout.0,
                     operation_timeout.0,
@@ -1285,7 +1277,7 @@ impl Database {
                     limits,
                 )
                 .map_err(|_| ServerError::Configuration)?;
-                Ok((PreparedDatabase::Sqlite(database), startup_timeout.0))
+                Ok((database, startup_timeout.0))
             }
         }
     }
@@ -1295,7 +1287,7 @@ impl Database {
 /// closed public-data projection can be returned by administrative reads.
 pub struct PreparedConfig {
     pub(crate) server: Server,
-    pub(crate) database: PreparedDatabase,
+    pub(crate) database: DbConfig,
     pub(crate) digester: CredentialDigester,
     pub(crate) verifier: Arc<BrokerAccessVerifier>,
     pub(crate) upstream: Option<Arc<broker_control::UpstreamBearerVerifier>>,
@@ -2118,7 +2110,7 @@ mod database_config_tests {
         let db: Database = serde_json::from_value(good.clone()).unwrap();
         assert!(matches!(
             db.prepare(Path::new(".")),
-            Ok((PreparedDatabase::Sqlite(_), _))
+            Ok((config, _)) if config.sqlite_path().is_some()
         ));
         for field in [
             "path",

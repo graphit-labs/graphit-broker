@@ -4,8 +4,8 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
-    BrokerAccessVerifier, ConnectionLimits, InstanceInventory, InstanceProjectVersions,
-    PostgresConfig, PostgresControlStore, PostgresCredentials, PostgresEndpoint,
+    BrokerAccessVerifier, ConnectionLimits, Control, Credentials, DbConfig, Endpoint,
+    InstanceInventory, InstanceProjectVersions,
 };
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{
@@ -78,14 +78,14 @@ fn seconds() -> u64 {
         .unwrap()
         .as_secs()
 }
-fn config(f: &Fixture) -> PostgresConfig {
-    PostgresConfig::new(
-        PostgresEndpoint {
+fn config(f: &Fixture) -> DbConfig {
+    DbConfig::postgres(
+        Endpoint {
             host: "127.0.0.1".into(),
             port: NonZeroU16::new(f.port).unwrap(),
             database: "postgres".into(),
         },
-        PostgresCredentials::new(
+        Credentials::new(
             "now_channel_owner".into(),
             Zeroizing::new("ephemeral-owner".into()),
         ),
@@ -235,12 +235,15 @@ fn assert_mask(wire: &Value, bits: u8) {
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// Registers as the routes do: authenticate the bearer, then register its inventory.
 async fn register(
-    store: &PostgresControlStore,
+    store: &Control,
     native: Option<&Arc<BrokerAccessVerifier>>,
     raw: &str,
     inventory: &InstanceInventory,
 ) {
-    let control = store.control(native.cloned());
+    let control = match native {
+        Some(native) => store.clone().with_native(native.clone()),
+        None => store.clone(),
+    };
     let accept = broker_control::Accept {
         native: native.is_some(),
         local: native.is_none().then(|| "explicit-audience".to_owned()),
@@ -431,7 +434,7 @@ async fn realtime_ws_postgres_contract() {
     let mut c = f.connection().await;
     c.execute("CREATE ROLE now_channel_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner'; DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION now_channel_owner; GRANT CONNECT,TEMP ON DATABASE postgres TO now_channel_owner").await.unwrap();
     let store = Arc::new(
-        PostgresControlStore::open(config(&f), support::digester(), deadline())
+        Control::open(config(&f), support::digester())
             .await
             .unwrap(),
     );
@@ -450,14 +453,14 @@ async fn realtime_ws_postgres_contract() {
     policy(&mut c, 7).await;
     let runtime = RealtimeServerRuntime::new(Duration::from_secs(60), n(1)).unwrap();
     let native_app = realtime_router(
-        Arc::new(store.control(Some(verifier.clone()))),
+        Arc::new(Control::clone(&store).with_native(verifier.clone())),
         None,
         cfg(Duration::from_secs(8), 65536, 65536),
         &runtime,
     )
     .unwrap();
     let inventory = inventory_router(
-        Arc::new(store.control(Some(verifier.clone()))),
+        Arc::new(Control::clone(&store).with_native(verifier.clone())),
         None,
         InventoryPublishConfig {
             required_scopes: scopes(),
@@ -474,7 +477,7 @@ async fn realtime_ws_postgres_contract() {
     let native_server = Server::start(native_app.merge(inventory)).await;
     let local_server = Server::start(
         realtime_router(
-            Arc::new(store.control(None)),
+            Arc::new(Control::clone(&store)),
             Some("explicit-audience".into()),
             cfg(Duration::from_secs(8), 65536, 65536),
             &runtime,
@@ -689,7 +692,7 @@ async fn realtime_ws_postgres_contract() {
     // Original is owned by the SQL producer; lock cancellation recovers the actual pool.
     let short_native = Server::start(
         realtime_router(
-            Arc::new(store.control(Some(verifier.clone()))),
+            Arc::new(Control::clone(&store).with_native(verifier.clone())),
             None,
             cfg(Duration::from_millis(500), 65536, 65536),
             &runtime,
@@ -757,7 +760,7 @@ async fn realtime_ws_postgres_contract() {
     // Whole output cap fails without truncated protected DATA; SDK oversized input yields1009.
     let small = Server::start(
         realtime_router(
-            Arc::new(store.control(Some(verifier.clone()))),
+            Arc::new(Control::clone(&store).with_native(verifier.clone())),
             None,
             cfg(Duration::from_secs(8), 128, 128),
             &runtime,
@@ -825,7 +828,7 @@ async fn realtime_ws_postgres_contract() {
     let drop_runtime = RealtimeServerRuntime::new(Duration::from_secs(60), n(4)).unwrap();
     let drop_server = Server::start(
         realtime_router(
-            Arc::new(store.control(Some(verifier.clone()))),
+            Arc::new(Control::clone(&store).with_native(verifier.clone())),
             None,
             cfg(Duration::from_secs(8), 65536, 65536),
             &drop_runtime,
@@ -847,7 +850,7 @@ async fn realtime_ws_postgres_contract() {
     let short_runtime = RealtimeServerRuntime::new(Duration::from_millis(600), n(4)).unwrap();
     let short_server = Server::start(
         realtime_router(
-            Arc::new(store.control(Some(verifier.clone()))),
+            Arc::new(Control::clone(&store).with_native(verifier.clone())),
             None,
             cfg(Duration::from_secs(8), 65536, 65536),
             &short_runtime,
@@ -917,7 +920,7 @@ async fn realtime_ws_postgres_contract() {
     let pressure_runtime = RealtimeServerRuntime::new(Duration::from_secs(60), n(4)).unwrap();
     let pressure_server = Server::start(
         realtime_router(
-            Arc::new(store.control(Some(verifier.clone()))),
+            Arc::new(Control::clone(&store).with_native(verifier.clone())),
             None,
             cfg(Duration::from_secs(1), 16 * 1024 * 1024, 16 * 1024 * 1024),
             &pressure_runtime,
@@ -928,7 +931,7 @@ async fn realtime_ws_postgres_contract() {
     // Give the upload its own deadline so only the slow subscriber is under pressure.
     let upload_server = Server::start(
         realtime_router(
-            Arc::new(store.control(Some(verifier.clone()))),
+            Arc::new(Control::clone(&store).with_native(verifier.clone())),
             None,
             cfg(Duration::from_secs(10), 16 * 1024 * 1024, 16 * 1024 * 1024),
             &pressure_runtime,
@@ -981,7 +984,7 @@ async fn realtime_ws_postgres_contract() {
     );
     blocker.close().await.unwrap();
     c.close().await.unwrap();
-    store.shutdown(deadline()).await.unwrap();
+    store.close().await.unwrap();
     drop(store);
     drop(f);
 }

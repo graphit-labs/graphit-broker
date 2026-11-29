@@ -128,7 +128,8 @@ async fn access(f: &CookieFixture, client: &Client, addr: SocketAddr) -> Zeroizi
         OidcAuthorizationLimits::new(n(8192), n(8192)).unwrap(),
     )
     .unwrap();
-    let service = broker_test_support::oidc::authorizations(f.store.control(None), policy);
+    let service =
+        broker_test_support::oidc::authorizations(broker_control::Control::clone(&f.store), policy);
     let pending = service
         .create_oidc_authorization(OidcAuthorizationInput {
             client_id: "graphit-cli",
@@ -490,9 +491,7 @@ async fn broker_admin_cookie_http_contract() {
         );
     }
     let active = f.cookie().await;
-    let current = f
-        .store
-        .control(None)
+    let current = broker_control::Control::clone(&f.store)
         .admin_session(
             broker_control::AdminCredential::Cookie(active.secret()),
             &broker_control::AdminAccess {

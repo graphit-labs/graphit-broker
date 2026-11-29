@@ -1,7 +1,11 @@
 //! PostgreSQL: one sqlx pool, VerifyFull TLS, READ COMMITTED writes and READ ONLY reads.
 use super::{Row, Value, corrupt as decode, error};
-use crate::{PostgresConfig, error::Error};
+use crate::{
+    config::{Server, sql_milliseconds},
+    error::Error,
+};
 use sqlx_core::{
+    connection::ConnectOptions,
     encode::{Encode, IsNull},
     error::BoxDynError,
     pool::PoolConnection,
@@ -11,15 +15,48 @@ use sqlx_core::{
     value::ValueRef,
 };
 use sqlx_postgres::{
-    PgArgumentBuffer, PgPool, PgPoolOptions, PgRow, PgTypeInfo, Postgres, types::Oid,
+    PgArgumentBuffer, PgConnectOptions, PgPool, PgPoolOptions, PgRow, PgSslMode, PgTypeInfo,
+    Postgres, types::Oid,
 };
 use std::time::Instant;
 
 pub(super) type Conn = PoolConnection<Postgres>;
 
-pub(super) async fn connect(config: &PostgresConfig, deadline: Instant) -> Result<PgPool, Error> {
-    let options = config.options().map_err(|_| configuration())?;
-    let pool = &config.pool;
+/// The explicit fields replace the environment-fed ones SQLx would read; `new_without_pgpass`
+/// bypasses PGPASSFILE.
+fn options(server: &Server) -> Result<PgConnectOptions, Error> {
+    let pool = &server.pool;
+    Ok(PgConnectOptions::new_without_pgpass()
+        .host(&server.endpoint.host)
+        .port(server.endpoint.port.get())
+        .database(&server.endpoint.database)
+        .username(&server.credentials.username)
+        .password(&server.credentials.password)
+        .ssl_mode(PgSslMode::VerifyFull)
+        .ssl_root_cert_from_pem(server.ca_pem.clone())
+        .application_name("graphit-broker-rust-control")
+        .statement_cache_capacity(pool.statement_cache_capacity)
+        .options([
+            ("search_path", "pg_catalog,public".to_owned()),
+            (
+                "statement_timeout",
+                sql_milliseconds(pool.statement_timeout)?.to_string(),
+            ),
+            (
+                "lock_timeout",
+                sql_milliseconds(pool.lock_timeout)?.to_string(),
+            ),
+            (
+                "idle_in_transaction_session_timeout",
+                sql_milliseconds(pool.idle_transaction_timeout)?.to_string(),
+            ),
+        ])
+        .disable_statement_logging())
+}
+
+pub(super) async fn connect(server: &Server, deadline: Instant) -> Result<PgPool, Error> {
+    let options = options(server)?;
+    let pool = &server.pool;
     tokio::time::timeout_at(
         deadline.min(Instant::now() + pool.connect_timeout).into(),
         PgPoolOptions::new()
@@ -33,9 +70,6 @@ pub(super) async fn connect(config: &PostgresConfig, deadline: Instant) -> Resul
     .await
     .map_err(|_| Error::deadline())?
     .map_err(|_| Error::unavailable("connection", "database connection failed"))
-}
-fn configuration() -> Error {
-    Error::internal("configuration", "invalid database configuration")
 }
 
 pub(super) async fn begin(pool: &PgPool, read: bool) -> Result<Conn, Error> {

@@ -341,9 +341,16 @@ mod tests {
     async fn flows_are_consumed_once_by_their_browser_and_expire() {
         let dir = tempfile::tempdir().unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
-        let db = Db::sqlite(&dir.path().join("private").join("broker.db"), deadline)
-            .await
-            .unwrap();
+        let budget = Duration::from_secs(30);
+        let config = crate::DbConfig::sqlite(
+            dir.path().join("private").join("broker.db"),
+            budget,
+            budget,
+            budget,
+            crate::FlowLimits::default(),
+        )
+        .unwrap();
+        let db = Db::open(&config).await.unwrap();
         let n = |v| NonZeroUsize::new(v).unwrap();
         let digester = CredentialDigester::new(
             Zeroizing::new(vec![7; 32].into_boxed_slice()),

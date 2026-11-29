@@ -1,10 +1,9 @@
 use broker_control::{
-    BrokerAccessIssuer, BrokerAccessVerifier, Control, DeviceAuthorizationPolicy, FlowLimits,
-    LocalAuthPolicy, LocalAuthStep, LocalCaptcha, LocalCaptchaConfiguration, LocalCaptchaProvider,
-    LocalMfaAttemptLimiter, LocalMfaAttemptPolicy, LocalPasswordAdmission,
+    BrokerAccessIssuer, BrokerAccessVerifier, Control, DbConfig, DeviceAuthorizationPolicy,
+    FlowLimits, LocalAuthPolicy, LocalAuthStep, LocalCaptcha, LocalCaptchaConfiguration,
+    LocalCaptchaProvider, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy, LocalPasswordAdmission,
     LocalPasswordAdmissionPolicy, LocalPasswordEngine, Oidc, OidcAuthorizationConfiguration,
-    OidcAuthorizationLimits, OidcAuthorizationPolicy, OidcTokenExchangePolicy, SqliteControlConfig,
-    SqliteControlStore,
+    OidcAuthorizationLimits, OidcAuthorizationPolicy, OidcTokenExchangePolicy,
 };
 use broker_presence::{
     BrokerProjectAuthorizationHttpConfig, OidcDeviceHttpConfig, OidcTokenHttpConfig,
@@ -105,7 +104,7 @@ fn claims(issuer: &BrokerAccessIssuer, raw: &str, audience: &str) -> Value {
 }
 struct Fixture {
     _temp: tempfile::TempDir,
-    store: Arc<SqliteControlStore>,
+    store: Arc<Control>,
     db: Connection,
     runtime: Arc<broker_control::LocalLogin>,
     key: Vec<u8>,
@@ -116,8 +115,8 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("private/broker.db");
         let store = Arc::new(
-            SqliteControlStore::open(
-                SqliteControlConfig::new(
+            Control::open(
+                DbConfig::sqlite(
                     path.clone(),
                     Duration::from_secs(10),
                     Duration::from_secs(30),
@@ -130,7 +129,6 @@ impl Fixture {
                 )
                 .unwrap(),
                 digester(),
-                end(),
             )
             .await
             .unwrap(),
@@ -241,8 +239,8 @@ impl Fixture {
             }),
         };
         Arc::new(
-            self.store
-                .control(Some(self.verifier()))
+            broker_control::Control::clone(&self.store)
+                .with_native(self.verifier())
                 .with_oidc(oidc)
                 .unwrap(),
         )
@@ -252,7 +250,7 @@ impl Fixture {
     }
     async fn close(self) {
         self.runtime.close().await;
-        self.store.shutdown(end()).await.unwrap();
+        self.store.close().await.unwrap();
     }
 }
 struct Server {
@@ -707,7 +705,7 @@ async fn sqlite_device_http_factors_recovery_and_current_identity() {
     let LocalAuthStep::Pending(admin) = f
         .runtime
         .password(
-            &f.store.control(None),
+            &Control::clone(&f.store),
             "alice",
             NEXT,
             None,
@@ -900,7 +898,7 @@ async fn sqlite_device_http_forms_disabled_and_deadline() {
     short.password(&c, PASSWORD).await.finite(504);
     lock.execute_batch("ROLLBACK").unwrap();
     assert_eq!(f.count("SELECT count(*) FROM local_tokens"), 0);
-    f.store.shutdown(end()).await.unwrap();
+    f.store.close().await.unwrap();
     s.post("/oauth/device/authorize", &[("client_id", CLIENT)])
         .await
         .error(503, "temporarily_unavailable");

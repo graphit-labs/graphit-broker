@@ -1,7 +1,7 @@
-use crate::config::{PreparedDatabase, PreparedPresenceAuthentication};
+use crate::config::PreparedPresenceAuthentication;
 use crate::{PreparedConfig, ServerError};
 use axum::{Json, Router, http::StatusCode, routing::get};
-use broker_control::{LocalLogin, LocalPasswordEngine, PostgresControlStore, SqliteControlStore};
+use broker_control::{Control, LocalLogin, LocalPasswordEngine};
 use broker_presence::{
     AdminHttpConfig, AdminLocalLoginHttpConfig, AdminUpstreamLoginHttpConfig,
     OidcBrowserHttpConfig, OidcRevocationHttpConfig, OidcUpstreamLoginHttpConfig,
@@ -28,25 +28,11 @@ use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 use tokio_io_timeout::TimeoutStream;
 use tower_http::timeout::{RequestBodyTimeoutLayer, ResponseBodyTimeoutLayer};
 
-enum OwnedDatabase {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
-impl OwnedDatabase {
-    fn control(
-        &self,
-        native: Option<Arc<broker_control::BrokerAccessVerifier>>,
-    ) -> broker_control::Control {
-        match self {
-            Self::Postgres(store) => store.control(native),
-            Self::Sqlite(store) => store.control(native),
-        }
-    }
-    async fn shutdown(&self, end: Instant) -> Result<(), ServerError> {
-        match self {
-            Self::Postgres(store) => store.shutdown(end).await.map_err(|_| ServerError::Shutdown),
-            Self::Sqlite(store) => store.shutdown(end).await.map_err(|_| ServerError::Shutdown),
-        }
+/// A database that failed to open is a startup deadline or a named database failure.
+fn open_error(error: broker_control::Error) -> ServerError {
+    match error.code {
+        "deadline" => ServerError::Startup,
+        code => ServerError::Database(code),
     }
 }
 
@@ -61,16 +47,12 @@ async fn close_local(
     }
 }
 async fn close_partial(
-    store: &OwnedDatabase,
-    timeout: Duration,
+    control: &Control,
     local: Option<&Arc<LocalLogin>>,
     passwords: Option<&Arc<LocalPasswordEngine>>,
 ) {
-    let end = Instant::now().checked_add(timeout);
     close_local(local, passwords).await;
-    if let Some(end) = end {
-        let _ = store.shutdown(end).await;
-    }
+    let _ = control.close().await;
 }
 
 async fn shutdown_realtime(
@@ -93,20 +75,16 @@ async fn shutdown_realtime(
     }
 }
 async fn close_partial_presence(
-    store: &OwnedDatabase,
+    control: &Control,
     runtime: Option<RealtimeServerRuntime>,
     timeout: Duration,
     local: Option<&Arc<LocalLogin>>,
     passwords: Option<&Arc<LocalPasswordEngine>>,
 ) {
-    let end = Instant::now().checked_add(timeout);
-    if let Some(end) = end {
+    if let Some(end) = Instant::now().checked_add(timeout) {
         let _ = shutdown_realtime(runtime, end).await;
     }
-    close_local(local, passwords).await;
-    if let Some(end) = end {
-        let _ = store.shutdown(end).await;
-    }
+    close_partial(control, local, passwords).await;
 }
 
 /// Initialize the first LOCAL administrator through the deployment's SQL owner.
@@ -130,7 +108,6 @@ pub async fn bootstrap_local_administrator(
     let startup = Instant::now()
         .checked_add(config.startup_timeout)
         .ok_or(ServerError::Configuration)?;
-    let shutdown_timeout = config.server.shutdown_timeout();
     let passwords = config
         .local_password
         .ok_or(ServerError::AdministratorConfiguration)?
@@ -151,41 +128,14 @@ pub async fn bootstrap_local_administrator(
             });
         }
     };
-    let opened = match config.database {
-        PreparedDatabase::Postgres(database) => {
-            PostgresControlStore::open(*database, config.digester, startup)
-                .await
-                .map(|store| OwnedDatabase::Postgres(Arc::new(store)))
-                .map_err(|error| {
-                    if error == broker_control::ControlError::Deadline {
-                        ServerError::Startup
-                    } else {
-                        ServerError::Database
-                    }
-                })
-        }
-        PreparedDatabase::Sqlite(database) => {
-            SqliteControlStore::open(database, config.digester, startup)
-                .await
-                .map(|store| OwnedDatabase::Sqlite(Arc::new(store)))
-                .map_err(|error| {
-                    if error == broker_control::SqliteControlError::Deadline {
-                        ServerError::Startup
-                    } else {
-                        ServerError::SqliteDatabase(error)
-                    }
-                })
-        }
-    };
-    let store = match opened {
-        Ok(store) => store,
+    let control = match Control::open(config.database, config.digester).await {
+        Ok(control) => control,
         Err(error) => {
             passwords.close().await;
-            return Err(error);
+            return Err(open_error(error));
         }
     };
-    let result = store
-        .control(None)
+    let result = control
         .bootstrap_local_administrator(&hash)
         .await
         .map_err(|error| match error.code {
@@ -194,18 +144,8 @@ pub async fn bootstrap_local_administrator(
             "outcome_uncertain" => ServerError::AdministratorOutcomeUncertain,
             _ => ServerError::Administrator,
         });
-    // Use one shutdown Original for the physical engine and SQL drain.
-    let shutdown = Instant::now().checked_add(shutdown_timeout);
     passwords.close().await;
-    let closed = match shutdown {
-        Some(end) => store.shutdown(end).await,
-        None => {
-            // An invalid cleanup budget must not abandon an existing owner.
-            // Retain the existing startup Original and preserve the failure.
-            let _ = store.shutdown(startup).await;
-            Err(ServerError::Configuration)
-        }
-    };
+    let closed = control.close().await;
     match (result, closed) {
         (Err(error), _) => Err(error),
         (Ok(()), Err(_)) => Err(ServerError::AdministratorShutdown),
@@ -341,20 +281,10 @@ async fn serve_inner(
         }
         None => None,
     };
-    let opened = match database {
-        PreparedDatabase::Postgres(database) => {
-            PostgresControlStore::open(*database, digester, startup)
-                .await
-                .map(|store| OwnedDatabase::Postgres(Arc::new(store)))
-                .map_err(|_| ServerError::Database)
-        }
-        PreparedDatabase::Sqlite(database) => SqliteControlStore::open(database, digester, startup)
-            .await
-            .map(|store| OwnedDatabase::Sqlite(Arc::new(store)))
-            .map_err(ServerError::SqliteDatabase),
-    };
-    let store = match opened {
-        Ok(store) => store,
+    let control = match Control::open(database, digester).await {
+        Ok(control) => control
+            .with_native(verifier.clone())
+            .with_upstream(upstream.clone()),
         Err(error) => {
             close_local(local_login.as_ref(), local_password.as_ref()).await;
             if let Some(backend) = embeddings_backend.as_ref() {
@@ -363,7 +293,7 @@ async fn serve_inner(
             if let Some(backend) = rerank_backend.as_ref() {
                 backend.stop();
             }
-            return Err(error);
+            return Err(open_error(error));
         }
     };
     let realtime_runtime = match presence.as_ref() {
@@ -371,13 +301,7 @@ async fn serve_inner(
             match RealtimeServerRuntime::new(config.heartbeat_timeout, config.broadcast_capacity) {
                 Ok(runtime) => Some(runtime),
                 Err(_) => {
-                    close_partial(
-                        &store,
-                        server.shutdown_timeout(),
-                        local_login.as_ref(),
-                        local_password.as_ref(),
-                    )
-                    .await;
+                    close_partial(&control, local_login.as_ref(), local_password.as_ref()).await;
                     if let Some(backend) = embeddings_backend.as_ref() {
                         backend.stop();
                     }
@@ -391,10 +315,9 @@ async fn serve_inner(
         None => None,
     };
     let mut oidc = oidc;
-    let control = store
-        .control(Some(verifier.clone()))
-        .with_upstream(upstream.clone());
-    let control = match oidc.as_mut().and_then(|config| config.provider.take()) {
+    let provider = oidc.as_mut().and_then(|config| config.provider.take());
+    let db = control.db().clone();
+    let opened = match provider {
         Some(mut provider) => {
             // Device approval needs local sign-in.
             if local_login.is_none() {
@@ -404,16 +327,13 @@ async fn serve_inner(
         }
         None => Ok(control),
     };
-    let control = match control {
+    let control = match opened {
         Ok(control) => Arc::new(control),
         Err(_) => {
-            close_partial(
-                &store,
-                server.shutdown_timeout(),
-                local_login.as_ref(),
-                local_password.as_ref(),
-            )
-            .await;
+            close_local(local_login.as_ref(), local_password.as_ref()).await;
+            if let Some(end) = Instant::now().checked_add(server.shutdown_timeout()) {
+                let _ = db.close(end).await;
+            }
             if let Some(backend) = embeddings_backend.as_ref() {
                 backend.stop();
             }
@@ -681,7 +601,7 @@ async fn serve_inner(
                 backend.stop();
             }
             close_partial_presence(
-                &store,
+                &control,
                 realtime_runtime,
                 server.shutdown_timeout(),
                 local_login.as_ref(),
@@ -761,8 +681,7 @@ async fn serve_inner(
                     .checked_add(server.shutdown_timeout())
                     .ok_or(ServerError::Configuration)?;
                 let _ = shutdown_realtime(realtime_runtime, end).await;
-                close_local(local_login.as_ref(), local_password.as_ref()).await;
-                let _ = store.shutdown(end).await;
+                close_partial(&control, local_login.as_ref(), local_password.as_ref()).await;
                 return Err(error);
             }
         };
@@ -827,8 +746,8 @@ async fn serve_inner(
     }
     while connections.join_next().await.is_some() {}
     close_local(local_login.as_ref(), local_password.as_ref()).await;
-    let db_result = store.shutdown(end).await;
-    drop(store);
+    let db_result = control.close().await;
+    drop(control);
     if http_result.is_err() || realtime_result.is_err() || db_result.is_err() {
         return Err(ServerError::Shutdown);
     }

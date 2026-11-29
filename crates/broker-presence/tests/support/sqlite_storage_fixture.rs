@@ -1,8 +1,7 @@
 //! Private test inputs. Persisted opaque possession is not a bearer emitter.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
-    BrokerAccessVerifier, FlowLimits, LocalBearerKind, Module, SqliteControlConfig,
-    SqliteControlStore, StorageScope,
+    BrokerAccessVerifier, Control, DbConfig, FlowLimits, LocalBearerKind, Module, StorageScope,
 };
 use broker_security::{CredentialDigester, DigestLimits};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -41,8 +40,8 @@ pub fn micros() -> i64 {
     )
     .unwrap()
 }
-pub fn config(path: &Path) -> SqliteControlConfig {
-    SqliteControlConfig::new(
+pub fn config(path: &Path) -> DbConfig {
+    DbConfig::sqlite(
         path.into(),
         Duration::from_secs(5),
         Duration::from_secs(5),
@@ -85,7 +84,7 @@ impl Signer {
 }
 pub struct Fixture {
     pub db: Connection,
-    pub store: Arc<SqliteControlStore>,
+    pub store: Arc<Control>,
     pub path: PathBuf,
     pub key: Zeroizing<[u8; 32]>,
     pub access: Zeroizing<String>,
@@ -108,7 +107,7 @@ impl Fixture {
         let mut key = Zeroizing::new([0; 32]);
         getrandom::fill(key.as_mut()).unwrap();
         let store = Arc::new(
-            SqliteControlStore::open(config(&path), digester(key.as_ref()), end())
+            Control::open(config(&path), digester(key.as_ref()))
                 .await
                 .unwrap(),
         );
@@ -156,13 +155,13 @@ impl Fixture {
             .unwrap()
             .to_sql_hex()
     }
-    pub async fn reopen(&self) -> SqliteControlStore {
-        SqliteControlStore::open(config(&self.path), digester(self.key.as_ref()), end())
+    pub async fn reopen(&self) -> Control {
+        Control::open(config(&self.path), digester(self.key.as_ref()))
             .await
             .unwrap()
     }
     pub async fn close(&self) {
-        self.store.shutdown(end()).await.unwrap();
+        self.store.close().await.unwrap();
     }
     pub fn revision(&self) -> i64 {
         self.db

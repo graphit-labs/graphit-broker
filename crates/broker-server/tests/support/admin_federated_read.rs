@@ -5,7 +5,7 @@ use crate::{
     support::{deadline, n},
 };
 use broker_control::{
-    FlowContinuation, PostgresControlStore, UpstreamAccessPolicy, UpstreamBearerVerifier,
+    Control, FlowContinuation, UpstreamAccessPolicy, UpstreamBearerVerifier,
     UpstreamBrowserClaimsSource, UpstreamBrowserClient, UpstreamClaimSelectors,
     UpstreamLoginCallback, UpstreamProviderConfig, UpstreamReadLimits,
 };
@@ -59,7 +59,7 @@ pub fn provider(issuer: &BrowserIssuer) -> UpstreamProviderConfig {
     }
 }
 pub async fn issue(
-    store: &PostgresControlStore,
+    store: &Control,
     verifier: &Arc<UpstreamBearerVerifier>,
     issuer: &BrowserIssuer,
 ) -> IssuedCookie {
@@ -71,7 +71,7 @@ pub async fn issue(
     });
     let original = deadline();
     let provider_id = verifier.browser_options(original).unwrap()[0].id.clone();
-    let login = store.control(None).with_upstream(Some(verifier.clone()));
+    let login = store.clone().with_upstream(Some(verifier.clone()));
     let authorization = login
         .begin_upstream_login(verifier, FlowContinuation::Admin { provider_id }, original)
         .await

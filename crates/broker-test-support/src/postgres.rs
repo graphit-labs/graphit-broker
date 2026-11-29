@@ -1,7 +1,6 @@
 use crate::command;
 use broker_control::{
-    ConnectionLimits, FlowLimits, PoolConfig, PostgresConfig, PostgresControlStore,
-    PostgresCredentials, PostgresEndpoint,
+    ConnectionLimits, Control, Credentials, DbConfig, Endpoint, FlowLimits, PoolConfig,
 };
 use broker_security::{CredentialDigester, DigestLimits};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
@@ -371,23 +370,17 @@ impl Fixture {
         }
         result.unwrap().unwrap()
     }
-    pub fn config(&self, max: u32) -> PostgresConfig {
+    pub fn config(&self, max: u32) -> DbConfig {
         self.config_fields("127.0.0.1", "ephemeral-fixture", self.ca.clone(), max)
     }
-    pub fn config_fields(
-        &self,
-        host: &str,
-        password: &str,
-        ca: Vec<u8>,
-        max: u32,
-    ) -> PostgresConfig {
-        PostgresConfig::new(
-            PostgresEndpoint {
+    pub fn config_fields(&self, host: &str, password: &str, ca: Vec<u8>, max: u32) -> DbConfig {
+        DbConfig::postgres(
+            Endpoint {
                 host: host.into(),
                 port: NonZeroU16::new(self.port).unwrap(),
                 database: "postgres".into(),
             },
-            PostgresCredentials::new("postgres".into(), Zeroizing::new(password.into())),
+            Credentials::new("postgres".into(), Zeroizing::new(password.into())),
             ca,
             ConnectionLimits {
                 text_bytes: n(256),
@@ -398,10 +391,8 @@ impl Fixture {
         )
         .unwrap()
     }
-    pub async fn open(&self, max: u32) -> PostgresControlStore {
-        PostgresControlStore::open(self.config(max), digester(), deadline())
-            .await
-            .unwrap()
+    pub async fn open(&self, max: u32) -> Control {
+        Control::open(self.config(max), digester()).await.unwrap()
     }
     pub async fn reset(&self) {
         let mut c = self.connection().await;

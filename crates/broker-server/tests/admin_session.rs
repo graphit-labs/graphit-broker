@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use support::{deadline, n};
+use support::n;
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 fn yaml(address: SocketAddr, pg: u16, issuer: &str) -> String {
@@ -1007,5 +1007,5 @@ async fn broker_admin_upstream_bearer_http_contract() {
         "expired cache has no offline fallback"
     );
     native::stop(child, true).await;
-    f.store.shutdown(deadline()).await.unwrap();
+    f.store.close().await.unwrap();
 }

@@ -5,8 +5,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{
-    BrokerAccessVerifier, ConnectionLimits, PostgresConfig, PostgresControlStore,
-    PostgresCredentials, PostgresEndpoint,
+    BrokerAccessVerifier, ConnectionLimits, Control, Credentials, DbConfig, Endpoint,
 };
 use broker_test_support::postgres as support;
 use broker_test_support::server::Server;
@@ -21,7 +20,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use support::{Fixture, deadline, n};
+use support::{Fixture, n};
 use tokio::net::TcpStream;
 const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
@@ -55,14 +54,14 @@ fn seconds() -> u64 {
         .unwrap()
         .as_secs()
 }
-fn store_config(f: &Fixture) -> PostgresConfig {
-    PostgresConfig::new(
-        PostgresEndpoint {
+fn store_config(f: &Fixture) -> DbConfig {
+    DbConfig::postgres(
+        Endpoint {
             host: "127.0.0.1".into(),
             port: NonZeroU16::new(f.port).unwrap(),
             database: "postgres".into(),
         },
-        PostgresCredentials::new(
+        Credentials::new(
             "hub_http_owner".into(),
             zeroize::Zeroizing::new("ephemeral-owner".into()),
         ),

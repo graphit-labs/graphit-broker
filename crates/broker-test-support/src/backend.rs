@@ -6,8 +6,7 @@
 //! run them with `cargo nextest run --profile docker --run-ignored only`.
 use crate::{command, postgres};
 use broker_control::{
-    Error, FlowLimits, MySqlControlConfig, MysqlAdmissionLimits, MysqlBudgets, MysqlCatalogLimits,
-    MysqlConnectionLimits, MysqlCredentials, MysqlEndpoint, db::Db,
+    ConnectionLimits, Credentials, DbConfig, Endpoint, Error, FlowLimits, db::Db,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -70,10 +69,24 @@ impl Backend {
 impl Harness {
     /// Opens (and migrates) the database; every call shares the same storage.
     pub async fn open(&self) -> Result<Db, Error> {
+        Db::open(&self.config()).await
+    }
+    /// The database as a server would configure it.
+    pub fn config(&self) -> DbConfig {
         match &self.server {
-            Server::Sqlite(_) => Db::sqlite(&self.sqlite_path(), deadline()).await,
-            Server::Postgres(fixture) => Db::postgres(&fixture.config(4), deadline()).await,
-            Server::My(fixture) => Db::mysql(&fixture.config(), deadline()).await,
+            Server::Sqlite(_) => {
+                let budget = Duration::from_secs(20);
+                DbConfig::sqlite(
+                    self.sqlite_path(),
+                    budget,
+                    budget,
+                    budget,
+                    postgres::limits(),
+                )
+                .unwrap()
+            }
+            Server::Postgres(fixture) => fixture.config(4),
+            Server::My(fixture) => fixture.config(),
         }
     }
     pub fn sqlite_path(&self) -> PathBuf {
@@ -221,61 +234,31 @@ impl MyFixture {
         }
         fixture
     }
-    fn config(&self) -> MySqlControlConfig {
-        let connection = MysqlConnectionLimits {
-            text_bytes: n(1024),
-            ca_bytes: n(16_384),
-        };
-        MySqlControlConfig {
-            endpoint: MysqlEndpoint::new(
-                "localhost".into(),
-                NonZeroU16::new(self.port).unwrap(),
-                "broker".into(),
-                connection,
-            )
-            .unwrap(),
-            credentials: MysqlCredentials::new(
-                "root".into(),
-                Zeroizing::new(PASSWORD.into()),
-                connection,
-            )
-            .unwrap(),
-            ca_pem: Some(self.ca.clone()),
-            connection,
-            admission: MysqlAdmissionLimits {
-                max_inflight: n(4),
-                budgets: budgets(Duration::from_secs(10)),
+    fn config(&self) -> DbConfig {
+        DbConfig::mysql(
+            Endpoint {
+                host: "localhost".into(),
+                port: NonZeroU16::new(self.port).unwrap(),
+                database: "broker".into(),
             },
-            catalog: MysqlCatalogLimits {
-                rows_per_category: n(256),
-                cell_bytes: n(16_384),
-                total_bytes: n(2_000_000),
-                grant_rows: n(64),
-                grant_bytes: n(32_768),
-                grant_tokens: n(2048),
-                roles: n(32),
-                statement_bytes: n(16_384),
+            Credentials::new("root".into(), Zeroizing::new(PASSWORD.into())),
+            self.ca.clone(),
+            ConnectionLimits {
+                text_bytes: n(1024),
+                ca_bytes: n(16_384),
             },
-            flows: FlowLimits {
+            postgres::pool(4),
+            FlowLimits {
                 provider_bytes: n(128),
                 request_bytes: n(128),
                 continuation_bytes: n(512),
             },
-        }
+        )
+        .unwrap()
     }
 }
 fn n(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).unwrap()
-}
-fn budgets(each: Duration) -> MysqlBudgets {
-    MysqlBudgets {
-        acquire: each,
-        connect: each,
-        operation: each,
-        startup: each,
-        shutdown: each,
-        lock: each,
-    }
 }
 
 /// Generates `mod case { sqlite, postgres, mysql, mariadb }` for each `async fn case(Backend)`.

@@ -1,6 +1,6 @@
 //! A private SQLite store with a local human and a service identity, each holding a bearer.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use broker_control::{FlowLimits, SqliteControlConfig, SqliteControlStore};
+use broker_control::{Control, DbConfig, FlowLimits};
 use broker_security::{CredentialDigester, DigestLimits, TokenKind};
 use rusqlite::{Connection, params};
 use serde_json::json;
@@ -28,7 +28,7 @@ pub fn now() -> i64 {
 pub struct Fixture {
     _root: tempfile::TempDir,
     pub path: PathBuf,
-    pub store: Arc<SqliteControlStore>,
+    pub store: Arc<Control>,
     pub access: String,
     pub service: String,
 }
@@ -57,8 +57,8 @@ impl Fixture {
             .unwrap()
             .to_sql_hex();
         let store = Arc::new(
-            SqliteControlStore::open(
-                SqliteControlConfig::new(
+            Control::open(
+                DbConfig::sqlite(
                     path.clone(),
                     Duration::from_secs(5),
                     Duration::from_secs(5),
@@ -71,7 +71,6 @@ impl Fixture {
                 )
                 .unwrap(),
                 digester,
-                end(),
             )
             .await
             .unwrap(),

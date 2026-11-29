@@ -3,9 +3,9 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use broker_control::{
-    BrokerAccessIssuer, FlowLimits, OIDC_REGISTRATION_BODY_BYTES, Oidc,
+    BrokerAccessIssuer, Control, DbConfig, FlowLimits, OIDC_REGISTRATION_BODY_BYTES, Oidc,
     OidcAuthorizationConfiguration, OidcAuthorizationLimits, OidcAuthorizationPolicy,
-    OidcTokenExchangePolicy, SqliteControlConfig, SqliteControlStore,
+    OidcTokenExchangePolicy,
 };
 use broker_presence::{OidcRegistrationHttpConfig, oidc_registration_router};
 use broker_security::{CredentialDigester, DigestLimits};
@@ -16,13 +16,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use std::{
-    convert::Infallible,
-    net::SocketAddr,
-    num::NonZeroUsize,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{convert::Infallible, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
@@ -33,9 +27,6 @@ use zeroize::Zeroizing;
 
 fn n(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).unwrap()
-}
-fn end() -> Instant {
-    Instant::now() + Duration::from_secs(10)
 }
 fn digester() -> CredentialDigester {
     CredentialDigester::new(
@@ -59,7 +50,7 @@ fn policy(enabled: bool) -> OidcAuthorizationPolicy {
     .unwrap()
 }
 struct Fixture {
-    store: Arc<SqliteControlStore>,
+    store: Arc<Control>,
     address: SocketAddr,
     stop: Option<oneshot::Sender<()>>,
     server: JoinHandle<std::io::Result<()>>,
@@ -68,7 +59,7 @@ struct Fixture {
 impl Fixture {
     async fn new(enabled: bool, request_timeout: Duration) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let config = SqliteControlConfig::new(
+        let config = DbConfig::sqlite(
             temp.path().join("private").join("broker.db"),
             Duration::from_secs(5),
             Duration::from_secs(3),
@@ -80,16 +71,11 @@ impl Fixture {
             },
         )
         .unwrap();
-        let store = Arc::new(
-            SqliteControlStore::open(config, digester(), end())
-                .await
-                .unwrap(),
-        );
+        let store = Arc::new(Control::open(config, digester()).await.unwrap());
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
             .unwrap()
             .serialize_der();
-        let control = store
-            .control(None)
+        let control = broker_control::Control::clone(&store)
             .with_oidc(Oidc {
                 authorization: policy(enabled),
                 tokens: OidcTokenExchangePolicy::new(
@@ -175,7 +161,7 @@ impl Fixture {
             .unwrap()
             .unwrap()
             .unwrap();
-        self.store.shutdown(end()).await.unwrap();
+        self.store.close().await.unwrap();
     }
 }
 impl Drop for Fixture {
@@ -255,7 +241,7 @@ async fn sqlite_dcr_http_disabled_route_and_closed_store_remain_distinct() {
     );
     disabled.close().await;
     let closed = Fixture::new(true, Duration::from_secs(2)).await;
-    closed.store.shutdown(end()).await.unwrap();
+    closed.store.close().await.unwrap();
     let (status, headers, bytes) = closed.post(valid_metadata()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     no_store(&headers);
