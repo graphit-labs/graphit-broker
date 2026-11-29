@@ -511,9 +511,11 @@ async fn broker_presence_server_http_ws_contract() {
         assert_view(&view, id);
         send(&mut publication,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
         assert_view(&receive(&mut subscription).await, id);
+        // A heartbeat re-authorizes without a replay; the next publication carries new masks.
+        send(&mut subscription, json!({"op":"heartbeat"})).await;
         for bits in [5, 0, 7] {
             mask_policy(&mut f, bits).await;
-            send(&mut subscription, json!({"op":"heartbeat"})).await;
+            send(&mut publication,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
             assert_mask(&receive(&mut subscription).await, id, bits);
         }
         publication.close(None).await.unwrap();

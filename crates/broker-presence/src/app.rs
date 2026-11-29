@@ -5,8 +5,8 @@ use crate::{
     InventoryListConfig, InventoryPublishConfig, InventoryReadConfig, OidcBrowserHttpConfig,
     OidcDeviceHttpConfig, OidcEndSessionHttpConfig, OidcIntrospectionHttpConfig,
     OidcRegistrationHttpConfig, OidcRevocationHttpConfig, OidcTokenHttpConfig,
-    OidcUserInfoHttpConfig, RealtimeHttpConfig, RealtimeServerRuntime, RerankBackend,
-    RerankHttpConfig, StorageCredentialsHttpConfig, UpstreamLoginHttpConfig,
+    OidcUserInfoHttpConfig, RealtimeHttpConfig, RealtimeHub, RerankBackend, RerankHttpConfig,
+    StorageCredentialsHttpConfig, UpstreamLoginHttpConfig,
 };
 use axum::{Router, http::Uri};
 use broker_control::{Control, Error, LocalLogin, LocalPasswordEngine};
@@ -44,17 +44,18 @@ pub struct AdminHttp {
     pub instructions: Option<InstructionHttpConfig>,
 }
 /// Instance inventory and the realtime socket.
-pub struct PresenceHttp<'a> {
+pub struct PresenceHttp {
     /// Local opaque bearers for this audience instead of Broker JWTs.
     pub local_audience: Option<String>,
     pub publish: InventoryPublishConfig,
     pub read: InventoryReadConfig,
     pub list: Option<InventoryListConfig>,
     pub realtime: RealtimeHttpConfig,
-    pub runtime: &'a RealtimeServerRuntime,
+    /// The live Now view; the server closes it on shutdown.
+    pub hub: Arc<RealtimeHub>,
 }
 /// Every route group the server serves; an absent group is not routed.
-pub struct HttpConfig<'a> {
+pub struct HttpConfig {
     pub storage: StorageHttp,
     pub upstream_login: UpstreamLoginHttpConfig,
     pub oidc: Option<OidcHttp>,
@@ -62,13 +63,13 @@ pub struct HttpConfig<'a> {
     pub rerank: Option<(RerankHttpConfig, Arc<RerankBackend>)>,
     pub administration: Option<AdminHttp>,
     pub project_access: Option<BrokerProjectAuthorizationHttpConfig>,
-    pub presence: Option<PresenceHttp<'a>>,
+    pub presence: Option<PresenceHttp>,
     /// Local sign-in for the browser, device and admin login routes.
     pub local_login: Option<Arc<LocalLogin>>,
 }
 
 /// All Broker routes over `control`. Any invalid group configuration is `configuration`.
-pub fn app(control: Arc<Control>, config: HttpConfig<'_>) -> Result<Router, Error> {
+pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
     let HttpConfig {
         storage,
         upstream_login,
@@ -202,15 +203,12 @@ pub fn app(control: Arc<Control>, config: HttpConfig<'_>) -> Result<Router, Erro
                 )?
                 .reset_fallback(),
             )
-            .merge(
-                crate::realtime_router(
-                    control,
-                    presence.local_audience,
-                    presence.realtime,
-                    presence.runtime,
-                )
-                .map_err(|_| Error::configuration())?,
-            );
+            .merge(crate::realtime_router(
+                control,
+                presence.local_audience,
+                presence.realtime,
+                presence.hub,
+            )?);
     }
     Ok(app)
 }

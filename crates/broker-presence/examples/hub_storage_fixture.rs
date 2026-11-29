@@ -17,7 +17,7 @@ use broker_control::{
 };
 use broker_presence::{
     BrokerProjectAuthorizationHttpConfig, InventoryPublishConfig, InventoryReadConfig,
-    RealtimeHttpConfig, RealtimeServerRuntime, StorageCredentialsHttpConfig,
+    RealtimeHttpConfig, RealtimeHub, StorageCredentialsHttpConfig,
     broker_project_authorization_router, inventory_router, realtime_router,
     storage_credentials_router,
 };
@@ -1074,7 +1074,7 @@ struct LiveFixture {
     bearer: Zeroizing<String>,
     expires_at: u64,
     verifier: Arc<BrokerAccessVerifier>,
-    realtime: RealtimeServerRuntime,
+    realtime: Arc<RealtimeHub>,
     web: Option<WebRuntime>,
     stop: oneshot::Sender<()>,
     server: JoinHandle<Result<(), std::io::Error>>,
@@ -1280,8 +1280,8 @@ impl LiveFixture {
             },
         )
         .map_err(|_| Failure::Setup)?;
-        let realtime = RealtimeServerRuntime::new(Duration::from_secs(30), n(32))
-            .map_err(|_| Failure::Setup)?;
+        let realtime =
+            RealtimeHub::new(Duration::from_secs(30), n(32)).map_err(|_| Failure::Setup)?;
         let realtime_router = realtime_router(
             access.clone(),
             None,
@@ -1291,7 +1291,7 @@ impl LiveFixture {
                 outbound_bytes: n(65536),
                 operation_timeout: Duration::from_secs(10),
             },
-            &realtime,
+            realtime.clone(),
         )
         .map_err(|_| Failure::Setup)?;
         let project_access = broker_project_authorization_router(
@@ -1458,7 +1458,7 @@ impl LiveFixture {
         sts_barrier.release().await;
         let _ = stop.send(());
         phase("shutdown-now-begin");
-        let realtime = realtime.shutdown().await.map_err(|_| Failure::Shutdown);
+        realtime.close().await;
         phase("shutdown-now-end-http-begin");
         let served = match tokio::time::timeout(Duration::from_secs(3), &mut server).await {
             Ok(Ok(Ok(()))) => Ok(()),
@@ -1481,12 +1481,7 @@ impl LiveFixture {
         phase("shutdown-postgres-end-minio-begin");
         let s3 = minio.shutdown().map_err(|_| Failure::Shutdown);
         phase("shutdown-minio-end");
-        realtime
-            .and(served)
-            .and(sql)
-            .and(connection)
-            .and(pg)
-            .and(s3)
+        served.and(sql).and(connection).and(pg).and(s3)
     }
 }
 async fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), Failure> {

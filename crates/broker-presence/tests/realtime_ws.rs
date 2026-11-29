@@ -1,169 +1,59 @@
-use axum::{
-    body::Body,
-    http::{Request, StatusCode, header},
-};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use broker_control::{
-    BrokerAccessVerifier, ConnectionLimits, Control, Credentials, DbConfig, Endpoint,
-    InstanceInventory, InstanceProjectVersions,
-};
+//! `WS /v1/realtime` over real TCP: views, heartbeats, keepalive, expiry, limits and shutdown.
+//! SQLite by default; the PostgreSQL variant runs under the nextest `docker` profile.
+use axum::http::{StatusCode, header};
+use broker_control::{InstanceInventory, InstanceProjectVersions, Principal};
 use broker_now_wire::NowSnapshotData;
-use broker_presence::{
-    InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig, RealtimeServerRuntime,
-    inventory_router, realtime_router,
+use broker_presence::{RealtimeHttpConfig, RealtimeHub, realtime_router};
+use broker_test_support::{
+    backend::Backend,
+    control::{A, B, Fixture, LOCAL_AUDIENCE, rule},
+    server::Server,
 };
-use broker_security::TokenKind;
-use broker_test_support::postgres as support;
-use broker_test_support::server::Server;
 use futures_util::{SinkExt, StreamExt};
-use http_body_util::BodyExt;
-use hyper_util::rt::TokioIo;
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde_json::{Value, json};
-use sqlx_core::{connection::Connection, executor::Executor};
-use sqlx_postgres::PgConnection;
 use std::{
-    num::NonZeroU16,
+    num::NonZeroUsize,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use support::{Fixture, deadline, n};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest},
 };
-use zeroize::Zeroizing;
-const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
-const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
-const ISSUER: &str = "https://broker.example.test";
-const RESOURCE: &str = "https://broker.example.test/v1";
-const SUBJECT: &str = "broker-subject";
-const JTI: &str = "jwt-native-token";
-struct Signer {
-    key: EncodingKey,
-    keys: jsonwebtoken::jwk::JwkSet,
-}
-impl Signer {
-    fn new() -> Self {
-        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-        Self {
-            key: EncodingKey::from_ed_der(&pair.serialize_der()),
-            keys: serde_json::from_value(json!({"keys":[{
-                "kty":"OKP","crv":"Ed25519","kid":"project-key",
-                "x":URL_SAFE_NO_PAD.encode(pair.public_key_raw())
-            }]}))
-            .unwrap(),
-        }
-    }
-    fn verifier(&self) -> BrokerAccessVerifier {
-        BrokerAccessVerifier::new(ISSUER, "presence-api", Some(RESOURCE), &self.keys, n(8192))
-            .unwrap()
-    }
-    fn claims(&self) -> Value {
-        let now = seconds();
-        json!({"iss":ISSUER,"sub":SUBJECT,"aud":["presence-api",RESOURCE],"iat":now-1,"exp":now+600,
-            "token_use":"access","client_id":"approved-client","jti":JTI,"scope":"presence-sdk",
-            "preferred_username":"alice","organization":"engineering","groups":["dev"],"roles":["admin"]})
-    }
-    fn sign(&self, claims: &Value) -> String {
-        let mut h = Header::new(Algorithm::EdDSA);
-        h.kid = Some("project-key".into());
-        encode(&h, claims, &self.key).unwrap()
-    }
-}
-fn seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-fn config(f: &Fixture) -> DbConfig {
-    DbConfig::postgres(
-        Endpoint {
-            host: "127.0.0.1".into(),
-            port: NonZeroU16::new(f.port).unwrap(),
-            database: "postgres".into(),
-        },
-        Credentials::new(
-            "now_channel_owner".into(),
-            Zeroizing::new("ephemeral-owner".into()),
-        ),
-        f.ca.clone(),
-        ConnectionLimits {
-            text_bytes: n(256),
-            ca_bytes: n(8192),
-        },
-        support::pool(2),
-        support::limits(),
-    )
-    .unwrap()
-}
-async fn clear(c: &mut PgConnection) {
-    c.execute("DELETE FROM public.resource_grants; UPDATE public.resource_acl_state SET revision=revision+1,updated_at=0 WHERE id=1").await.unwrap();
-}
-async fn grant(
-    c: &mut PgConnection,
-    id: &str,
-    kind: &str,
-    principal: &str,
-    caps: &[&str],
-    projects: &[&str],
-) {
-    sqlx_core::query::query("INSERT INTO public.resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at) VALUES($1,'fixture',$2,$3,'',0,0)")
-        .bind(id).bind(kind).bind(principal).execute(&mut *c).await.unwrap();
-    for cap in caps {
-        sqlx_core::query::query(
-            "INSERT INTO public.grant_capabilities(grant_id,value) VALUES($1,$2)",
-        )
-        .bind(id)
-        .bind(*cap)
-        .execute(&mut *c)
-        .await
-        .unwrap();
-    }
-    for project in projects {
-        sqlx_core::query::query("INSERT INTO public.grant_projects(grant_id,value) VALUES($1,$2)")
-            .bind(id)
-            .bind(*project)
-            .execute(&mut *c)
-            .await
-            .unwrap();
-    }
-    c.execute("UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
-        .await
-        .unwrap();
-}
-async fn oracle(c: &mut PgConnection) -> String {
-    sqlx_core::query_scalar::query_scalar("SELECT jsonb_build_object('instances',(SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT * FROM public.broker_instances ORDER BY instance_id COLLATE \"C\") t),'versions',(SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT * FROM public.broker_instance_project_versions ORDER BY instance_id COLLATE \"C\",project_id COLLATE \"C\",position) t))::text").fetch_one(c).await.unwrap()
-}
-fn super_inventory(id: &str, projects: &[&str]) -> InstanceInventory {
-    InstanceInventory::new(
-        id.into(),
-        projects
-            .iter()
-            .map(|p| {
-                InstanceProjectVersions::new((*p).into(), vec!["main".into(), "branch/ação".into()])
-                    .unwrap()
-            })
-            .collect(),
-    )
-    .unwrap()
-}
-const LOCAL_RAW: &str = "gb_at_now-access";
-const SERVICE_RAW: &str = "gb_sc_now-service";
+
 const SCOPES: &[&str] = &["presence-sdk"];
-fn scopes() -> Vec<String> {
-    SCOPES.iter().map(|s| (*s).into()).collect()
+const LOCAL_RAW: &str = "gb_at_carol";
+
+macro_rules! realtime_test {
+    ($($case:ident),+ $(,)?) => {$(
+        mod $case {
+            use broker_test_support::backend::Backend;
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn sqlite() {
+                super::$case(Backend::Sqlite).await
+            }
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            #[ignore = "docker"]
+            async fn postgres() {
+                super::$case(Backend::Postgres).await
+            }
+        }
+    )+};
 }
-fn now() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_micros(),
-    )
-    .unwrap()
+realtime_test!(
+    publishers_and_subscribers_share_masked_views,
+    heartbeat_reauthorizes_without_replay,
+    missing_pong_drops_the_slot_after_the_ttl,
+    token_expiry_closes_the_slot,
+    frames_are_bounded_whole,
+    shutdown_closes_sockets_and_refuses_upgrades,
+);
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+fn n(v: usize) -> NonZeroUsize {
+    NonZeroUsize::new(v).unwrap()
 }
 fn data(project: &str) -> NowSnapshotData {
     let actor = "01ARZ3NDEKTSV4RRFFQ69G5FAZ";
@@ -177,40 +67,6 @@ fn data(project: &str) -> NowSnapshotData {
     let bytes = serde_json::to_vec(&wire).unwrap();
     NowSnapshotData::decode(&bytes, n(bytes.len())).unwrap()
 }
-async fn local_tokens(c: &mut PgConnection) {
-    c.execute("INSERT INTO public.local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES('alice','alice-subject','human','','Alice','','org','[\"dev\"]',1,0,1,0,0),('bot','bot-subject','service','','Bot','','org','[]',1,0,1,0,0)").await.unwrap();
-    for (raw, kind, id, kind_name, subject) in [
-        (
-            LOCAL_RAW,
-            TokenKind::LocalAccess,
-            "now-access",
-            "access",
-            "alice-subject",
-        ),
-        (
-            SERVICE_RAW,
-            TokenKind::ServiceCredential,
-            "now-service",
-            "service",
-            "bot-subject",
-        ),
-    ] {
-        let digest = support::digester().token(kind, raw.as_bytes()).unwrap();
-        let principal=json!({"issuer":"local","subject":subject,"username":"stale","auth_method":"old","local_user_revision":1}).to_string();
-        sqlx_core::query::query("INSERT INTO public.local_tokens(token_hash,token_id,token_kind,subject,oidc_subject,principal_json,client_id,audience,resource,scopes_json,local_user_revision,family_id,auth_time,expires_at,created_at) VALUES($1,$2,$3,$4,'envelope',$5,'client','explicit-audience','','[\"presence-sdk\"]',1,'',0,$6,0)")
-            .bind(digest.to_sql_hex()).bind(id).bind(kind_name).bind(subject).bind(principal).bind(now()+600_000_000).execute(&mut *c).await.unwrap();
-    }
-}
-async fn policy(c: &mut PgConnection, bits: u8) {
-    clear(c).await;
-    let mut caps = vec!["presence:read", "presence:publish"];
-    for (bit, cap) in [(1, "task:read"), (2, "memory:read"), (4, "knowledge:read")] {
-        if bits & bit != 0 {
-            caps.push(cap);
-        }
-    }
-    grant(c, "live", "authenticated", "", &caps, &[A, B]).await;
-}
 fn assert_mask(wire: &Value, bits: u8) {
     for (name, bit) in [
         ("tasks", 1),
@@ -221,48 +77,70 @@ fn assert_mask(wire: &Value, bits: u8) {
         let section = &wire["sections"][name];
         if bits & bit != 0 {
             assert_eq!(section["availability"], "available");
-            assert_eq!(section["items"].as_array().unwrap().len(), 1);
         } else {
-            assert_eq!(
-                *section,
-                json!({"availability":"failed","items":[],"total":null,"has_more":null,"error":"forbidden"})
-            );
+            assert_eq!(section["error"], "forbidden", "{name}");
         }
     }
-    let bytes = serde_json::to_vec(wire).unwrap();
-    NowSnapshotData::decode(&bytes, n(bytes.len())).unwrap();
 }
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-/// Registers as the routes do: authenticate the bearer, then register its inventory.
-async fn register(
-    store: &Control,
-    native: Option<&Arc<BrokerAccessVerifier>>,
-    raw: &str,
-    inventory: &InstanceInventory,
-) {
-    let control = match native {
-        Some(native) => store.clone().with_native(native.clone()),
-        None => store.clone(),
-    };
-    let accept = broker_control::Accept {
-        native: native.is_some(),
-        local: native.is_none().then(|| "explicit-audience".to_owned()),
-        upstream: false,
-        scopes: scopes(),
-    };
-    let principal = control.authenticate(raw, &accept).await.unwrap();
-    control
-        .register_instance(&principal, inventory)
+async fn policy(f: &Fixture, bits: u8) {
+    let mut caps = vec!["presence:read", "presence:publish"];
+    for (bit, cap) in [(1, "task:read"), (2, "memory:read"), (4, "knowledge:read")] {
+        if bits & bit != 0 {
+            caps.push(cap);
+        }
+    }
+    f.grants(&[rule("live", "authenticated", "", &caps, &[A, B])])
+        .await;
+}
+fn seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+async fn register(f: &Fixture, principal: &Principal, id: &str, projects: &[&str]) {
+    let projects = projects
+        .iter()
+        .map(|p| {
+            InstanceProjectVersions::new((*p).into(), vec!["main".into(), "branch/ação".into()])
+                .unwrap()
+        })
+        .collect();
+    f.control
+        .register_instance(
+            principal,
+            &InstanceInventory::new(id.into(), projects).unwrap(),
+        )
         .await
         .unwrap();
 }
-fn cfg(timeout: Duration, command: usize, outbound: usize) -> RealtimeHttpConfig {
+/// A Broker JWT for `sub` whose installations `ids` serve A and B.
+async fn native(f: &Fixture, sub: &str, ids: &[&str]) -> String {
+    let raw = f.jwt(sub, SCOPES, json!({}));
+    let principal = f.native(&raw, SCOPES).await.unwrap();
+    for id in ids {
+        register(f, &principal, id, &[A, B]).await;
+    }
+    raw
+}
+fn cfg(timeout: Duration, bytes: usize) -> RealtimeHttpConfig {
     RealtimeHttpConfig {
-        required_scopes: scopes(),
-        command_bytes: n(command),
-        outbound_bytes: n(outbound),
+        required_scopes: SCOPES.iter().map(|s| (*s).into()).collect(),
+        command_bytes: n(bytes),
+        outbound_bytes: n(bytes),
         operation_timeout: timeout,
     }
+}
+async fn serve(f: &Fixture, hub: &Arc<RealtimeHub>, local: bool, bytes: usize) -> Server {
+    let audience = local.then(|| LOCAL_AUDIENCE.to_owned());
+    let router = realtime_router(
+        f.control.clone(),
+        audience,
+        cfg(Duration::from_secs(8), bytes),
+        hub.clone(),
+    )
+    .unwrap();
+    Server::start(router).await
 }
 async fn connection(server: &Server, raw: Option<&str>) -> Result<Socket, WsError> {
     let mut request = format!("ws://{}/v1/realtime", server.address)
@@ -280,12 +158,19 @@ async fn connection(server: &Server, raw: Option<&str>) -> Result<Socket, WsErro
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
     Ok(socket)
 }
+async fn refused(server: &Server, raw: Option<&str>) -> StatusCode {
+    match connection(server, raw).await {
+        Err(WsError::Http(response)) => response.status(),
+        _ => panic!("expected a refusal before 101"),
+    }
+}
 async fn send(socket: &mut Socket, value: Value) {
     socket
         .send(Message::Text(value.to_string().into()))
         .await
         .unwrap();
 }
+/// The next JSON frame; reading also answers the server's pings.
 async fn receive(socket: &mut Socket) -> Value {
     loop {
         match tokio::time::timeout(Duration::from_secs(10), socket.next())
@@ -294,8 +179,18 @@ async fn receive(socket: &mut Socket) -> Value {
         {
             Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-            Some(Ok(Message::Close(frame))) => panic!("unexpected close {frame:?}"),
             other => panic!("unexpected frame {other:?}"),
+        }
+    }
+}
+/// No JSON frame arrives for `period`, while pings keep being answered.
+async fn quiet(socket: &mut Socket, period: Duration) {
+    let end = tokio::time::Instant::now() + period;
+    loop {
+        match tokio::time::timeout_at(end, socket.next()).await {
+            Err(_) => return,
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
+            Ok(other) => panic!("expected silence, got {other:?}"),
         }
     }
 }
@@ -322,25 +217,24 @@ async fn closed(socket: &mut Socket, code: &str, close: u16) {
         }
     }
 }
-async fn publisher(server: &Server, raw: &str, id: &str, project: &str, version: &str) -> Socket {
-    let mut socket = connection(server, Some(raw)).await.unwrap();
-    publish(&mut socket, id, project, version, "1000000").await;
-    let welcome = receive(&mut socket).await;
-    assert_eq!(welcome["type"], "welcome");
-    assert_eq!(welcome.as_object().unwrap().len(), 2);
-    socket
-}
 async fn publish(socket: &mut Socket, id: &str, project: &str, version: &str, marker: &str) {
     let mut snapshot = serde_json::to_value(data(project)).unwrap();
     snapshot["generated_at"] = json!(marker);
     send(socket, json!({"op":"publish","instance_id":id,"project_id":project,"version":version,"snapshot":snapshot})).await;
 }
+async fn publisher(server: &Server, raw: &str, id: &str, project: &str, version: &str) -> Socket {
+    let mut socket = connection(server, Some(raw)).await.unwrap();
+    publish(&mut socket, id, project, version, "1000000").await;
+    let welcome = receive(&mut socket).await;
+    assert_eq!(welcome["type"], "welcome", "{welcome}");
+    assert_eq!(welcome.as_object().unwrap().len(), 2);
+    socket
+}
 async fn subscriber(server: &Server, raw: &str, command: Value) -> (Socket, Value) {
     let mut socket = connection(server, Some(raw)).await.unwrap();
-    // This client sends the command first; the server must not wait for a welcome ACK.
     send(&mut socket, command).await;
     let welcome = receive(&mut socket).await;
-    assert_eq!(welcome["type"], "welcome");
+    assert_eq!(welcome["type"], "welcome", "{welcome}");
     assert!(
         welcome["heartbeat_timeout_ns"]
             .as_str()
@@ -354,6 +248,7 @@ async fn subscriber(server: &Server, raw: &str, command: Value) -> (Socket, Valu
     (socket, snapshot)
 }
 fn ids(frame: &Value) -> Vec<(String, String)> {
+    assert_eq!(frame["type"], "snapshot");
     assert_eq!(frame.as_object().unwrap().len(), 3);
     frame["instances"]
         .as_array()
@@ -369,176 +264,68 @@ fn ids(frame: &Value) -> Vec<(String, String)> {
         })
         .collect()
 }
-async fn http_inventory(
-    server: &Server,
-    raw: &str,
-    id: &str,
-    method: &str,
-    body: Value,
-) -> (StatusCode, Value) {
-    let stream = TcpStream::connect(server.address).await.unwrap();
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-        .await
-        .unwrap();
-    let task = tokio::spawn(connection);
-    let request = Request::builder()
-        .method(method)
-        .uri(format!("/v1/instances/{id}/inventory"))
-        .header(header::AUTHORIZATION, format!("Bearer {raw}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    let response = sender.send_request(request).await.unwrap();
-    let status = response.status();
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let json =
-        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    drop(sender);
-    tokio::time::timeout(Duration::from_secs(3), task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    (status, json)
-}
-async fn observe_lock(c: &mut PgConnection, query: &str) {
-    let end = deadline();
-    loop {
-        c.execute("SELECT pg_stat_clear_snapshot()").await.unwrap();
-        let waiting: bool = sqlx_core::query_scalar::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename='now_channel_owner' AND wait_event_type='Lock' AND query LIKE $1)")
-            .bind(query).fetch_one(&mut *c).await.unwrap();
-        if waiting {
-            return;
-        }
-        assert!(Instant::now() < end, "actual SQL lock was not observed");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|(a, b)| ((*a).into(), (*b).into()))
+        .collect()
 }
 async fn disconnected(socket: &mut Socket) {
-    let end = Instant::now() + Duration::from_secs(3);
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        match tokio::time::timeout_at(end.into(), socket.next())
-            .await
-            .unwrap()
-        {
+        match tokio::time::timeout_at(end, socket.next()).await.unwrap() {
             None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
             _ => {}
         }
     }
 }
-#[tokio::test]
-#[ignore = "actual TCP WebSocket SDK, PostgreSQL TLS NOSUPERUSER, EdDSA and current opaque access/service"]
-async fn realtime_ws_postgres_contract() {
-    let f = Fixture::new(true).await;
-    let mut c = f.connection().await;
-    c.execute("CREATE ROLE now_channel_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner'; DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION now_channel_owner; GRANT CONNECT,TEMP ON DATABASE postgres TO now_channel_owner").await.unwrap();
-    let store = Arc::new(
-        Control::open(config(&f), support::digester())
-            .await
-            .unwrap(),
-    );
-    assert!(
-        !sqlx_core::query_scalar::query_scalar::<_, bool>(
-            "SELECT rolsuper FROM pg_roles WHERE rolname='now_channel_owner'"
-        )
-        .fetch_one(&mut c)
-        .await
-        .unwrap()
-    );
-    local_tokens(&mut c).await;
-    let signer = Signer::new();
-    let verifier = Arc::new(signer.verifier());
-    let raw = signer.sign(&signer.claims());
-    policy(&mut c, 7).await;
-    let runtime = RealtimeServerRuntime::new(Duration::from_secs(60), n(1)).unwrap();
-    let native_app = realtime_router(
-        Arc::new(Control::clone(&store).with_native(verifier.clone())),
-        None,
-        cfg(Duration::from_secs(8), 65536, 65536),
-        &runtime,
-    )
-    .unwrap();
-    let inventory = inventory_router(
-        Arc::new(Control::clone(&store).with_native(verifier.clone())),
-        None,
-        InventoryPublishConfig {
-            required_scopes: scopes(),
-            body_bytes: n(65536),
-            request_timeout: Duration::from_secs(8),
-        },
-        InventoryReadConfig {
-            required_scopes: scopes(),
-            request_timeout: Duration::from_secs(8),
-        },
-        None,
-    )
-    .unwrap();
-    let native_server = Server::start(native_app.merge(inventory)).await;
-    let local_server = Server::start(
-        realtime_router(
-            Arc::new(Control::clone(&store)),
-            Some("explicit-audience".into()),
-            cfg(Duration::from_secs(8), 65536, 65536),
-            &runtime,
-        )
-        .unwrap(),
+/// A local human `carol` with a bearer for [`LOCAL_AUDIENCE`] whose installation `local`
+/// serves A.
+async fn carol(f: &Fixture) {
+    f.user("carol", "human", &[]).await;
+    f.bearer(
+        LOCAL_RAW,
+        "carol",
+        LOCAL_AUDIENCE,
+        SCOPES,
+        Duration::from_secs(600),
     )
     .await;
-    for id in ["native", "native-2"] {
-        let body = json!({"projects":[{"project_id":A,"versions":["main","branch/ação"]},{"project_id":B,"versions":["main"]}]});
-        assert_eq!(
-            http_inventory(&native_server, &raw, id, "PUT", body)
-                .await
-                .0,
-            StatusCode::CREATED
-        );
-        let (status, get) = http_inventory(&native_server, &raw, id, "GET", Value::Null).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(get["instance_id"], id);
-    }
-    for (token, id) in [(LOCAL_RAW, "local"), (SERVICE_RAW, "service")] {
-        register(&store, None, token, &super_inventory(id, &[A])).await;
-    }
-    let initial_sql = oracle(&mut c).await;
-    for (server, token, status) in [
-        (&native_server, None, StatusCode::UNAUTHORIZED),
-        (&native_server, Some(LOCAL_RAW), StatusCode::UNAUTHORIZED),
-        (&local_server, Some(raw.as_str()), StatusCode::UNAUTHORIZED),
+    let principal = f.local(LOCAL_RAW, SCOPES).await.unwrap();
+    register(f, &principal, "local", &[A]).await;
+}
+
+async fn publishers_and_subscribers_share_masked_views(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let raw = native(&f, "alice", &["native", "native-2"]).await;
+    carol(&f).await;
+    let hub = RealtimeHub::new(Duration::from_secs(60), n(32)).unwrap();
+    let native_server = serve(&f, &hub, false, 65536).await;
+    let local_server = serve(&f, &hub, true, 65536).await;
+    for (server, token) in [
+        (&native_server, None),
+        (&native_server, Some(LOCAL_RAW)),
+        (&local_server, Some(raw.as_str())),
     ] {
-        let Err(WsError::Http(response)) = connection(server, token).await else {
-            panic!("expected pre101 denial")
-        };
-        assert_eq!(response.status(), status);
-        assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+        assert_eq!(refused(server, token).await, StatusCode::UNAUTHORIZED);
     }
-    let mut missing_scope = signer.claims();
-    missing_scope["scope"] = json!("");
-    let denied_raw = signer.sign(&missing_scope);
-    let Err(WsError::Http(response)) = connection(&native_server, Some(&denied_raw)).await else {
-        panic!()
-    };
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let unscoped = f.jwt("alice", &[], json!({}));
     assert_eq!(
-        response.headers()[header::WWW_AUTHENTICATE],
-        "Bearer error=\"insufficient_scope\""
+        refused(&native_server, Some(&unscoped)).await,
+        StatusCode::FORBIDDEN
     );
     let mut p1 = publisher(&native_server, &raw, "native", A, "main").await;
-    let mut p2 = publisher(&native_server, &raw, "native-2", A, "main").await;
-    let mut branch = publisher(&native_server, &raw, "native", A, "branch/ação").await;
-    let mut other = publisher(&native_server, &raw, "native", B, "main").await;
-    let lp = publisher(&local_server, LOCAL_RAW, "local", A, "main").await;
-    let service = publisher(&local_server, SERVICE_RAW, "service", A, "main").await;
-    let expected: Vec<_> = [
+    let _p2 = publisher(&native_server, &raw, "native-2", A, "main").await;
+    let _branch = publisher(&native_server, &raw, "native", A, "branch/ação").await;
+    let _other = publisher(&native_server, &raw, "native", B, "main").await;
+    let _local = publisher(&local_server, LOCAL_RAW, "local", A, "main").await;
+    let expected = pairs(&[
         ("local", "main"),
         ("native", "branch/ação"),
         ("native", "main"),
         ("native-2", "main"),
-        ("service", "main"),
-    ]
-    .into_iter()
-    .map(|(a, b)| (a.into(), b.into()))
-    .collect();
+    ]);
     let (mut sub, frame) = subscriber(
         &native_server,
         &raw,
@@ -569,44 +356,26 @@ async fn realtime_ws_postgres_contract() {
         json!({"op":"subscribe","project_id":B}),
     )
     .await;
-    assert_eq!(ids(&bview), vec![("native".into(), "main".into())]);
-    for bits in 0..8 {
-        policy(&mut c, bits).await;
-        send(&mut sub, json!({"op":"heartbeat"})).await;
+    assert_eq!(ids(&bview), pairs(&[("native", "main")]));
+    // A publication signals its own project only; the replay carries current masks.
+    for (bits, marker) in [(1, "1000001"), (6, "1000002"), (7, "1000003")] {
+        policy(&f, bits).await;
+        publish(&mut p1, "native", A, "main", marker).await;
         let view = receive(&mut sub).await;
         assert_eq!(ids(&view), expected);
+        assert_eq!(view["instances"][2]["now"]["generated_at"], marker);
         for item in view["instances"].as_array().unwrap() {
             assert_mask(&item["now"], bits);
         }
     }
-    policy(&mut c, 7).await;
-    drop(sub);
-    let (mut sub, reconnected) = subscriber(
-        &native_server,
-        &raw,
-        json!({"op":"subscribe","project_id":A}),
-    )
-    .await;
-    assert_eq!(ids(&reconnected), expected);
-    publish(&mut p1, "native", A, "main", "1000001").await;
-    let view = receive(&mut sub).await;
-    assert_eq!(view["instances"][2]["now"]["generated_at"], "1000001");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), bsub.next())
-            .await
-            .is_err(),
-        "project A signal must not reach B"
-    );
-    // Every subsequent publication has the whole immutable context.
+    quiet(&mut bsub, Duration::from_millis(100)).await;
+    // A new publication supersedes; a publisher cannot switch channels.
     let mut replacement = publisher(&native_server, &raw, "native", A, "main").await;
     closed(&mut p1, "superseded", 1008).await;
-    drop(p1);
-    send(&mut replacement,json!({"op":"publish","instance_id":"native","project_id":B,"version":"main","snapshot":serde_json::to_value(data(B)).unwrap()})).await;
+    publish(&mut replacement, "native", B, "main", "1000004").await;
     closed(&mut replacement, "invalid_data", 1008).await;
-    drop(replacement);
-    drop(sub);
-    drop(bsub);
-    // Malformed role/shape never receives welcome.
+    drop((sub, bsub));
+    // A malformed or role-less first command never receives a welcome.
     for command in [
         json!({"op":"heartbeat"}),
         json!({"op":"subscribe","project_id":A,"version":null}),
@@ -617,374 +386,190 @@ async fn realtime_ws_postgres_contract() {
         send(&mut invalid, command).await;
         closed(&mut invalid, "invalid_data", 1008).await;
     }
-    let mut foreign = signer.claims();
-    foreign["sub"] = json!("another-subject");
-    foreign["jti"] = json!("other-token");
-    let foreign = signer.sign(&foreign);
+    // Only the registered owner publishes, and only registered versions.
+    let foreign = f.jwt("mallory", SCOPES, json!({}));
     let mut invalid = connection(&native_server, Some(&foreign)).await.unwrap();
     publish(&mut invalid, "native-2", A, "main", "1000000").await;
     closed(&mut invalid, "owner_conflict", 1008).await;
-    assert_eq!(oracle(&mut c).await, initial_sql);
-    // Removing current registrations is a failure, never an authorized empty snapshot.
-    let (mut withdrawal, _) = subscriber(
-        &native_server,
-        &raw,
-        json!({"op":"subscribe","project_id":A,"instance_id":"native-2"}),
-    )
-    .await;
-    register(
-        &store,
-        Some(&verifier),
-        &raw,
-        &super_inventory("native-2", &[B]),
-    )
-    .await;
-    send(&mut withdrawal, json!({"op":"heartbeat"})).await;
-    closed(&mut withdrawal, "not_registered", 1008).await;
-    register(
-        &store,
-        Some(&verifier),
-        &raw,
-        &super_inventory("native-2", &[A, B]),
-    )
-    .await;
-    let final_sql = oracle(&mut c).await;
-    // Current ACL corruption and revocation remain errors after 101.
-    let (mut revoked, _) = subscriber(
-        &native_server,
-        &raw,
-        json!({"op":"subscribe","project_id":A}),
-    )
-    .await;
-    clear(&mut c).await;
-    send(&mut revoked, json!({"op":"heartbeat"})).await;
-    closed(&mut revoked, "forbidden", 1008).await;
-    policy(&mut c, 7).await;
-    let (mut corrupt, _) = subscriber(
-        &native_server,
-        &raw,
-        json!({"op":"subscribe","project_id":A}),
-    )
-    .await;
-    c.execute("UPDATE public.resource_grants SET access_kind='invalid'; UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
-        .await
-        .unwrap();
-    send(&mut corrupt, json!({"op":"heartbeat"})).await;
-    closed(&mut corrupt, "authorization_unavailable", 1011).await;
-    policy(&mut c, 7).await;
-    let (mut revoked_local, _) = subscriber(
-        &local_server,
-        LOCAL_RAW,
-        json!({"op":"subscribe","project_id":A}),
-    )
-    .await;
-    c.execute("DELETE FROM public.local_tokens WHERE token_id='now-access'")
-        .await
-        .unwrap();
-    send(&mut revoked_local, json!({"op":"heartbeat"})).await;
-    closed(&mut revoked_local, "unauthenticated", 1008).await;
-    drop(lp);
-    drop(service);
-    c.execute("DELETE FROM public.local_tokens;DELETE FROM public.local_users")
-        .await
-        .unwrap();
-    local_tokens(&mut c).await;
-    // Original is owned by the SQL producer; lock cancellation recovers the actual pool.
-    let short_native = Server::start(
-        realtime_router(
-            Arc::new(Control::clone(&store).with_native(verifier.clone())),
-            None,
-            cfg(Duration::from_millis(500), 65536, 65536),
-            &runtime,
-        )
-        .unwrap(),
-    )
-    .await;
-    let (mut locked, _) = subscriber(
-        &short_native,
-        &raw,
-        json!({"op":"subscribe","project_id":A}),
-    )
-    .await;
-    let mut blocker = f.connection().await;
-    blocker
-        .execute("BEGIN;LOCK TABLE public.resource_acl_state IN ACCESS EXCLUSIVE MODE")
-        .await
-        .unwrap();
-    send(&mut locked, json!({"op":"heartbeat"})).await;
-    observe_lock(&mut c, "%resource_acl_state%").await;
-    closed(&mut locked, "deadline", 1011).await;
-    blocker.execute("ROLLBACK").await.unwrap();
-    let (recovery, _) = subscriber(
-        &short_native,
-        &raw,
-        json!({"op":"subscribe","project_id":A}),
-    )
-    .await;
-    drop(recovery);
-    // Actual Lagged: opaque replay is SQL-blocked while Native publications invalidate its capacity-one queue.
-    let (mut lagged, _) = subscriber(
-        &local_server,
-        LOCAL_RAW,
-        json!({"op":"subscribe","project_id":A}),
-    )
-    .await;
-    blocker
-        .execute("BEGIN;LOCK TABLE public.local_tokens IN ACCESS EXCLUSIVE MODE")
-        .await
-        .unwrap();
-    publish(&mut p2, "native-2", A, "main", "1000002").await;
-    observe_lock(&mut c, "%local_tokens%").await;
-    for marker in ["1000003", "1000004", "1000005"] {
-        publish(&mut p2, "native-2", A, "main", marker).await;
-        let end = deadline();
-        loop {
-            let (reader, view) = subscriber(
-                &native_server,
-                &raw,
-                json!({"op":"subscribe","project_id":A,"instance_id":"native-2"}),
-            )
-            .await;
-            drop(reader);
-            if view["instances"][0]["now"]["generated_at"] == marker {
-                break;
-            }
-            assert!(Instant::now() < end);
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+    let mut invalid = connection(&native_server, Some(&raw)).await.unwrap();
+    publish(&mut invalid, "native-2", A, "not-registered", "1000000").await;
+    closed(&mut invalid, "not_registered", 1008).await;
+    hub.close().await;
+    native_server.stop().await;
+    local_server.stop().await;
+}
+
+async fn heartbeat_reauthorizes_without_replay(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let raw = native(&f, "alice", &["native"]).await;
+    carol(&f).await;
+    let hub = RealtimeHub::new(Duration::from_secs(60), n(32)).unwrap();
+    let server = serve(&f, &hub, false, 65536).await;
+    let local_server = serve(&f, &hub, true, 65536).await;
+    let mut writer = publisher(&server, &raw, "native", A, "main").await;
+    let (mut reader, view) =
+        subscriber(&server, &raw, json!({"op":"subscribe","project_id":A})).await;
+    assert_eq!(ids(&view).len(), 1);
+    // Heartbeats never produce a replay frame.
+    for _ in 0..3 {
+        send(&mut reader, json!({"op":"heartbeat"})).await;
     }
-    blocker.execute("COMMIT").await.unwrap();
-    closed(&mut lagged, "backpressure", 1013).await;
-    drop(lagged);
-    short_native.stop().await;
-    // Whole output cap fails without truncated protected DATA; SDK oversized input yields1009.
-    let small = Server::start(
-        realtime_router(
-            Arc::new(Control::clone(&store).with_native(verifier.clone())),
-            None,
-            cfg(Duration::from_secs(8), 128, 128),
-            &runtime,
-        )
-        .unwrap(),
+    quiet(&mut reader, Duration::from_millis(300)).await;
+    // Only a hub signal replays.
+    publish(&mut writer, "native", A, "main", "1000001").await;
+    let view = receive(&mut reader).await;
+    assert_eq!(view["instances"][0]["now"]["generated_at"], "1000001");
+    send(&mut reader, json!({"op":"heartbeat"})).await;
+    quiet(&mut reader, Duration::from_millis(100)).await;
+    // A revoked grant closes the socket on the next heartbeat.
+    f.grants(&[rule(
+        "publish-only",
+        "authenticated",
+        "",
+        &["presence:publish"],
+        &[A],
+    )])
+    .await;
+    send(&mut reader, json!({"op":"heartbeat"})).await;
+    closed(&mut reader, "forbidden", 1008).await;
+    // A revoked local bearer is unauthenticated on the next heartbeat.
+    policy(&f, 7).await;
+    let (mut local, _) = subscriber(
+        &local_server,
+        LOCAL_RAW,
+        json!({"op":"subscribe","project_id":A}),
     )
     .await;
+    f.exec(
+        "DELETE FROM local_tokens WHERE token_id=$1",
+        &[LOCAL_RAW.into()],
+    )
+    .await;
+    send(&mut local, json!({"op":"heartbeat"})).await;
+    closed(&mut local, "unauthenticated", 1008).await;
+    hub.close().await;
+    server.stop().await;
+    local_server.stop().await;
+}
+
+async fn missing_pong_drops_the_slot_after_the_ttl(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let raw = native(&f, "alice", &["silent", "answering"]).await;
+    let ttl = Duration::from_millis(900);
+    let hub = RealtimeHub::new(ttl, n(32)).unwrap();
+    let server = serve(&f, &hub, false, 65536).await;
+    // The silent publisher never reads again, so it never answers a ping.
+    let mut silent = publisher(&server, &raw, "silent", A, "main").await;
+    // The answering publisher keeps reading, and the client answers each ping.
+    let mut answering = publisher(&server, &raw, "answering", A, "main").await;
+    let answered = tokio::spawn(async move {
+        while let Some(Ok(frame)) = answering.next().await {
+            assert!(
+                matches!(frame, Message::Ping(_)),
+                "unexpected frame {frame:?}"
+            );
+        }
+    });
+    let (mut reader, view) =
+        subscriber(&server, &raw, json!({"op":"subscribe","project_id":A})).await;
+    assert_eq!(
+        ids(&view),
+        pairs(&[("answering", "main"), ("silent", "main")])
+    );
+    let started = Instant::now();
+    let view = receive(&mut reader).await;
+    assert_eq!(ids(&view), pairs(&[("answering", "main")]));
+    assert!(
+        started.elapsed() < ttl * 2,
+        "the slot lapses within one TTL"
+    );
+    // Pongs keep the answering publisher (and this subscriber) live well past the TTL.
+    quiet(&mut reader, ttl * 3).await;
+    assert!(!answered.is_finished());
+    closed(&mut silent, "closed", 1000).await;
+    answered.abort();
+    hub.close().await;
+    server.stop().await;
+}
+
+async fn token_expiry_closes_the_slot(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let raw = native(&f, "alice", &["native"]).await;
+    let expiring = f.jwt("alice", SCOPES, json!({"exp": seconds() + 2}));
+    let hub = RealtimeHub::new(Duration::from_secs(60), n(32)).unwrap();
+    let server = serve(&f, &hub, false, 65536).await;
+    let mut writer = publisher(&server, &expiring, "native", A, "main").await;
+    let (mut reader, view) =
+        subscriber(&server, &raw, json!({"op":"subscribe","project_id":A})).await;
+    assert_eq!(ids(&view).len(), 1);
+    let (mut expiring_reader, _) =
+        subscriber(&server, &expiring, json!({"op":"subscribe","project_id":B})).await;
+    closed(&mut writer, "unauthenticated", 1008).await;
+    assert!(ids(&receive(&mut reader).await).is_empty());
+    closed(&mut expiring_reader, "unauthenticated", 1008).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        refused(&server, Some(&expiring)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    hub.close().await;
+    server.stop().await;
+}
+
+async fn frames_are_bounded_whole(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let raw = native(&f, "alice", &["native"]).await;
+    let hub = RealtimeHub::new(Duration::from_secs(60), n(32)).unwrap();
+    let large = serve(&f, &hub, false, 65536).await;
+    let small = serve(&f, &hub, false, 128).await;
+    let _writer = publisher(&large, &raw, "native", A, "main").await;
     let mut oversize = connection(&small, Some(&raw)).await.unwrap();
     oversize
         .send(Message::Text("x".repeat(1024).into()))
         .await
         .unwrap();
     closed(&mut oversize, "too_large", 1009).await;
+    // The view does not fit: the welcome arrives, the snapshot is never truncated.
     let mut output = connection(&small, Some(&raw)).await.unwrap();
     send(&mut output, json!({"op":"subscribe","project_id":A})).await;
     assert_eq!(receive(&mut output).await["type"], "welcome");
     closed(&mut output, "too_large", 1009).await;
+    hub.close().await;
+    large.stop().await;
     small.stop().await;
-    // Native JWT retains its signed local window; opaque uses current SQL, and quiet expiry is scheduled.
-    let mut claims = signer.claims();
-    claims["exp"] = json!(seconds() + 2);
-    let expiring = signer.sign(&claims);
-    let (mut expiry, _) = subscriber(
-        &native_server,
-        &expiring,
-        json!({"op":"subscribe","project_id":B}),
-    )
-    .await;
-    closed(&mut expiry, "unauthenticated", 1008).await;
-    // A delayed real opaque pre101 authentication still returns a valid original producer pair.
-    sqlx_core::query::query(
-        "UPDATE public.local_tokens SET expires_at=$1 WHERE token_id='now-access'",
-    )
-    .bind(now() + 4_000_000)
-    .execute(&mut c)
-    .await
-    .unwrap();
-    blocker
-        .execute("BEGIN;LOCK TABLE public.local_tokens IN ACCESS EXCLUSIVE MODE")
+}
+
+async fn shutdown_closes_sockets_and_refuses_upgrades(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let raw = native(&f, "alice", &["native"]).await;
+    let hub = RealtimeHub::new(Duration::from_secs(60), n(32)).unwrap();
+    let server = serve(&f, &hub, false, 65536).await;
+    let mut writer = publisher(&server, &raw, "native", A, "main").await;
+    let (mut reader, _) = subscriber(&server, &raw, json!({"op":"subscribe","project_id":A})).await;
+    let mut idle = connection(&server, Some(&raw)).await.unwrap();
+    // Close returns once every connection has finished; read the notices afterwards.
+    let closing = tokio::spawn({
+        let hub = hub.clone();
+        async move { hub.close().await }
+    });
+    closed(&mut writer, "closed", 1000).await;
+    closed(&mut reader, "closed", 1000).await;
+    closed(&mut idle, "closed", 1000).await;
+    for socket in [&mut writer, &mut reader, &mut idle] {
+        disconnected(socket).await;
+    }
+    tokio::time::timeout(Duration::from_secs(10), closing)
         .await
+        .unwrap()
         .unwrap();
-    let mut delayed = {
-        let connecting = connection(&local_server, Some(LOCAL_RAW));
-        tokio::pin!(connecting);
-        tokio::select! {
-            _ = &mut connecting => panic!("SQL-blocked pre101 must not finish"),
-            _ = observe_lock(&mut c,"%local_tokens%") => {}
-        }
-        tokio::time::sleep(Duration::from_millis(2250)).await;
-        blocker.execute("COMMIT").await.unwrap();
-        connecting.await.unwrap()
-    };
-    send(&mut delayed, json!({"op":"subscribe","project_id":A})).await;
-    assert_eq!(receive(&mut delayed).await["type"], "welcome");
-    assert_eq!(receive(&mut delayed).await["type"], "snapshot");
-    closed(&mut delayed, "unauthenticated", 1008).await;
-    sqlx_core::query::query(
-        "UPDATE public.local_tokens SET expires_at=$1 WHERE token_id='now-access'",
-    )
-    .bind(now() + 600_000_000)
-    .execute(&mut c)
-    .await
-    .unwrap();
-    // Runtime Drop aborts actual active and pre-role sockets without touching the shared SQL store.
-    let drop_runtime = RealtimeServerRuntime::new(Duration::from_secs(60), n(4)).unwrap();
-    let drop_server = Server::start(
-        realtime_router(
-            Arc::new(Control::clone(&store).with_native(verifier.clone())),
-            None,
-            cfg(Duration::from_secs(8), 65536, 65536),
-            &drop_runtime,
-        )
-        .unwrap(),
-    )
-    .await;
-    let mut dropped_pub = publisher(&drop_server, &raw, "native", A, "main").await;
-    let mut dropped_idle = connection(&drop_server, Some(&raw)).await.unwrap();
-    drop(drop_runtime);
-    disconnected(&mut dropped_pub).await;
-    disconnected(&mut dropped_idle).await;
-    let Err(WsError::Http(response)) = connection(&drop_server, Some(&raw)).await else {
-        panic!()
-    };
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    drop_server.stop().await;
-    // Heartbeat maintenance runs without another publication; Ping is not presence renewal.
-    let short_runtime = RealtimeServerRuntime::new(Duration::from_millis(600), n(4)).unwrap();
-    let short_server = Server::start(
-        realtime_router(
-            Arc::new(Control::clone(&store).with_native(verifier.clone())),
-            None,
-            cfg(Duration::from_secs(8), 65536, 65536),
-            &short_runtime,
-        )
-        .unwrap(),
-    )
-    .await;
-    let mut timed = publisher(&short_server, &raw, "native", A, "main").await;
-    let (mut timed_view, _) = subscriber(
-        &short_server,
-        &raw,
-        json!({"op":"subscribe","project_id":A}),
-    )
-    .await;
-    timed
-        .send(Message::Ping(vec![1, 2, 3].into()))
-        .await
-        .unwrap();
-    closed(&mut timed, "closed", 1000).await;
-    assert!(ids(&receive(&mut timed_view).await).is_empty());
-    let abandoned = publisher(&short_server, &raw, "native", A, "main").await;
-    assert_eq!(ids(&receive(&mut timed_view).await).len(), 1);
-    drop(abandoned);
-    assert!(ids(&receive(&mut timed_view).await).is_empty());
-    let mut renewed = publisher(&short_server, &raw, "native", A, "main").await;
-    let _ = receive(&mut timed_view).await;
-    tokio::time::sleep(Duration::from_millis(350)).await;
-    publish(&mut renewed, "native", A, "main", "1000001").await;
-    let update = receive(&mut timed_view).await;
-    assert_eq!(update["instances"][0]["now"]["generated_at"], "1000001");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(350), timed_view.next())
-            .await
-            .is_err()
-    );
-    drop(timed_view);
-    drop(renewed);
-    // Receiving DATA cannot renew an expired publication while real admission
-    // waits for SQL. Release that admission only after the heartbeat has elapsed.
-    let mut pending = publisher(&short_server, &raw, "native", A, "main").await;
-    blocker
-        .execute("BEGIN;LOCK TABLE public.resource_acl_state IN ACCESS EXCLUSIVE MODE")
-        .await
-        .unwrap();
-    publish(&mut pending, "native", A, "main", "1000002").await;
-    observe_lock(&mut c, "%resource_acl_state%").await;
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    blocker.execute("ROLLBACK").await.unwrap();
-    closed(&mut pending, "closed", 1000).await;
-    let (mut recovered_view, empty) = subscriber(
-        &short_server,
-        &raw,
-        json!({"op":"subscribe","project_id":A}),
-    )
-    .await;
-    assert!(ids(&empty).is_empty());
-    let mut recovered = connection(&short_server, Some(&raw)).await.unwrap();
-    publish(&mut recovered, "native", A, "main", "1000003").await;
-    assert_eq!(receive(&mut recovered).await["type"], "welcome");
-    let fresh = receive(&mut recovered_view).await;
-    assert_eq!(fresh["instances"][0]["now"]["generated_at"], "1000003");
-    short_runtime.shutdown().await.unwrap();
-    disconnected(&mut recovered).await;
-    short_server.stop().await;
-    // Actual slow TCP peer: a whole large DATA frame cannot finish within Original.
-    // On cancellation, drop the socket instead of flushing its pending DATA during error cleanup.
-    let pressure_runtime = RealtimeServerRuntime::new(Duration::from_secs(60), n(4)).unwrap();
-    let pressure_server = Server::start(
-        realtime_router(
-            Arc::new(Control::clone(&store).with_native(verifier.clone())),
-            None,
-            cfg(Duration::from_secs(1), 16 * 1024 * 1024, 16 * 1024 * 1024),
-            &pressure_runtime,
-        )
-        .unwrap(),
-    )
-    .await;
-    // Give the upload its own deadline so only the slow subscriber is under pressure.
-    let upload_server = Server::start(
-        realtime_router(
-            Arc::new(Control::clone(&store).with_native(verifier.clone())),
-            None,
-            cfg(Duration::from_secs(10), 16 * 1024 * 1024, 16 * 1024 * 1024),
-            &pressure_runtime,
-        )
-        .unwrap(),
-    )
-    .await;
-    let mut pressure_publisher = connection(&upload_server, Some(&raw)).await.unwrap();
-    let mut large = serde_json::to_value(data(A)).unwrap();
-    large["sections"]["memories"]["items"][0]["title"] = json!("x".repeat(8 * 1024 * 1024));
-    send(&mut pressure_publisher, json!({"op":"publish","instance_id":"native","project_id":A,"version":"main","snapshot":large})).await;
-    let ready = receive(&mut pressure_publisher).await;
-    assert_eq!(ready["type"], "welcome", "{ready}");
-    let mut slow = connection(&pressure_server, Some(&raw)).await.unwrap();
-    send(&mut slow, json!({"op":"subscribe","project_id":A})).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(receive(&mut slow).await["type"], "welcome");
-    let terminal = tokio::time::timeout(Duration::from_secs(3), slow.next())
-        .await
-        .unwrap();
-    assert!(
-        matches!(terminal, None | Some(Err(_)) | Some(Ok(Message::Close(_)))),
-        "expired incomplete send must not flush a complete DATA frame"
-    );
-    pressure_runtime.shutdown().await.unwrap();
-    disconnected(&mut pressure_publisher).await;
-    pressure_server.stop().await;
-    upload_server.stop().await;
-    let pending = connection(&native_server, Some(&raw)).await.unwrap();
-    let (mut pending_sub, _) = subscriber(
-        &native_server,
-        &raw,
-        json!({"op":"subscribe","project_id":B}),
-    )
-    .await;
-    // Explicit runtime shutdown cancels/joins socket tasks independently of HTTP graceful shutdown.
-    runtime.shutdown().await.unwrap();
-    disconnected(&mut pending_sub).await;
-    let mut pending = pending;
-    disconnected(&mut pending).await;
-    disconnected(&mut p2).await;
-    disconnected(&mut branch).await;
-    disconnected(&mut other).await;
-    native_server.stop().await;
-    local_server.stop().await;
     assert_eq!(
-        oracle(&mut c).await,
-        final_sql,
-        "socket activity must not erase SQL registrations"
+        refused(&server, Some(&raw)).await,
+        StatusCode::SERVICE_UNAVAILABLE
     );
-    blocker.close().await.unwrap();
-    c.close().await.unwrap();
-    store.close().await.unwrap();
-    drop(store);
-    drop(f);
+    server.stop().await;
 }

@@ -5,7 +5,7 @@ use crate::{
     instance_registry::{canonical_instance_id, canonical_project_id, canonical_version},
 };
 use broker_now_wire::NowSnapshotData;
-use std::time::{Instant, SystemTime};
+use tokio::time::Instant;
 
 /// One installation's publication of one project version.
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
@@ -52,8 +52,7 @@ pub struct NowReadMask {
 pub struct NowProjectAccess {
     project_id: String,
     mask: NowReadMask,
-    expires_at: SystemTime,
-    expires_mono: Instant,
+    expires_at: Instant,
 }
 broker_security::redacted!(NowProjectAccess);
 impl NowProjectAccess {
@@ -63,11 +62,11 @@ impl NowProjectAccess {
     pub fn read_mask(&self) -> NowReadMask {
         self.mask
     }
-    pub fn authentication_expiry(&self) -> (SystemTime, Instant) {
-        (self.expires_at, self.expires_mono)
+    pub fn authentication_expiry(&self) -> Instant {
+        self.expires_at
     }
     pub fn check(&self) -> Result<(), Error> {
-        if SystemTime::now() >= self.expires_at || Instant::now() >= self.expires_mono {
+        if Instant::now() >= self.expires_at {
             return Err(Error::unauthorized());
         }
         Ok(())
@@ -105,7 +104,7 @@ impl NowChannelAccess {
     pub fn read_mask(&self) -> NowReadMask {
         self.access.read_mask()
     }
-    pub fn authentication_expiry(&self) -> (SystemTime, Instant) {
+    pub fn authentication_expiry(&self) -> Instant {
         self.access.authentication_expiry()
     }
     pub fn check(&self) -> Result<(), Error> {
@@ -135,7 +134,6 @@ impl Control {
                 &Capability::Project(module, Action::Read),
             )
         };
-        let (expires_at, expires_mono) = principal.authentication_expiry();
         let access = NowProjectAccess {
             project_id: project.to_owned(),
             mask: NowReadMask {
@@ -143,8 +141,7 @@ impl Control {
                 memory: read(Module::Memory)?,
                 knowledge: read(Module::Knowledge)?,
             },
-            expires_at,
-            expires_mono,
+            expires_at: principal.authentication_expiry(),
         };
         access.check()?;
         Ok(access)

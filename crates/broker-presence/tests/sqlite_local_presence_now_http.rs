@@ -13,7 +13,7 @@ use broker_control::{InstanceInventory, InstanceProjectVersions};
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{
     InventoryListConfig, InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig,
-    RealtimeServerRuntime, inventory_router, realtime_router,
+    RealtimeHub, inventory_router, realtime_router,
 };
 use fixture::{Fixture, n, now};
 use futures_util::{SinkExt, StreamExt};
@@ -166,8 +166,8 @@ fn grant(db: &Connection, id: &str, user: &str, caps: &[&str], projects: &[&str]
 fn scopes() -> Vec<String> {
     vec!["presence-sdk".into()]
 }
-async fn serve(f: &Fixture, heartbeat: Duration) -> (Server, RealtimeServerRuntime) {
-    let runtime = RealtimeServerRuntime::new(heartbeat, n(32)).unwrap();
+async fn serve(f: &Fixture, heartbeat: Duration) -> (Server, std::sync::Arc<RealtimeHub>) {
+    let runtime = RealtimeHub::new(heartbeat, n(32)).unwrap();
     let control = std::sync::Arc::new(broker_control::Control::clone(&f.store));
     let local = Some("presence-api".to_owned());
     let timeout = Duration::from_secs(2);
@@ -200,7 +200,7 @@ async fn serve(f: &Fixture, heartbeat: Duration) -> (Server, RealtimeServerRunti
                 outbound_bytes: n(65536),
                 operation_timeout: timeout,
             },
-            &runtime,
+            runtime.clone(),
         )
         .unwrap(),
     );
@@ -425,7 +425,7 @@ async fn sqlite_local_presence_http_inventory_and_current_authority() {
         StatusCode::UNAUTHORIZED,
         "unauthenticated",
     );
-    runtime.shutdown().await.unwrap();
+    runtime.close().await;
     server.stop().await;
     f.store.close().await.unwrap();
 }
@@ -581,29 +581,32 @@ async fn sqlite_local_now_masks_supersession_and_invalidation() {
     .unwrap();
     db.execute("UPDATE resource_acl_state SET revision=revision+1", [])
         .unwrap();
+    // A heartbeat never replays; the next publication carries the new mask.
     send(&mut reader, json!({"op":"heartbeat"})).await;
+    publish(&mut writer, A, "main", "1000002").await;
     assert_mask(&nonempty(&mut reader).await["instances"][0]["now"], 2);
     let mut replacement = publisher(&server, &f.access).await;
     closed(&mut writer, "superseded", 1008).await;
+    // Let the replacement's replay finish before the registration changes under it.
+    nonempty(&mut reader).await;
     db.execute(
         "DELETE FROM broker_instance_project_versions WHERE instance_id='station'",
         [],
     )
     .unwrap();
-    send(&mut reader, json!({"op":"heartbeat"})).await;
-    closed(&mut reader, "not_registered", 1008).await;
-    publish(&mut replacement, A, "main", "1000002").await;
+    publish(&mut replacement, A, "main", "1000003").await;
     closed(&mut replacement, "not_registered", 1008).await;
+    empty(&mut reader).await;
     let (mut empty_reader, view) = subscriber(&server, &f.service).await;
     assert_eq!(view["instances"], json!([]));
     empty_reader.close(None).await.unwrap();
-    runtime.shutdown().await.unwrap();
+    runtime.close().await;
     server.stop().await;
     f.store.close().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "real LOCAL full publication renewal, transport ping expiry and owned shutdown"]
-async fn sqlite_local_now_full_publish_renews_data_ping_does_not() {
+#[ignore = "real LOCAL publication renewal, transport keepalive, lapse and owned shutdown"]
+async fn sqlite_local_now_publish_and_transport_frames_renew_data() {
     let f = Fixture::new().await;
     prepare(&f);
     let db = f.db();
@@ -633,42 +636,46 @@ async fn sqlite_local_now_full_publish_renews_data_ping_does_not() {
         &[A],
     );
     register(&f, "station", &[A]).await;
-    let heartbeat = Duration::from_millis(900);
-    let (server, runtime) = serve(&f, heartbeat).await;
+    let ttl = Duration::from_millis(900);
+    let (server, runtime) = serve(&f, ttl).await;
     let mut writer = publisher(&server, &f.access).await;
     let (mut reader, initial) = subscriber(&server, &f.service).await;
     assert_eq!(initial["instances"].as_array().unwrap().len(), 1);
-    tokio::time::sleep(heartbeat * 2 / 3).await;
+    // A full publication renews the slot and replaces the view.
     publish(&mut writer, A, "main", "1000001").await;
     assert_eq!(
         nonempty(&mut reader).await["instances"][0]["now"]["generated_at"],
         "1000001"
     );
-    tokio::time::sleep(heartbeat * 2 / 3).await;
-    send(&mut reader, json!({"op":"heartbeat"})).await;
-    assert_eq!(
-        nonempty(&mut reader).await["instances"][0]["now"]["generated_at"],
-        "1000001"
-    );
+    // Pings and pongs alone keep it live for three TTLs.
     let mut timer = tokio::time::interval(Duration::from_millis(50));
-    let deadline = tokio::time::Instant::now() + heartbeat * 3;
+    let deadline = tokio::time::Instant::now() + ttl * 3;
     let mut pong = false;
     loop {
         tokio::select! {
-         _=tokio::time::sleep_until(deadline)=>panic!("Ping/Pong kept DATA alive"),
-         _=timer.tick()=>writer.send(Message::Ping(b"transport".as_slice().into())).await.unwrap(),
-         frame=writer.next()=>match frame{Some(Ok(Message::Pong(_)))=>pong=true,Some(Ok(Message::Text(text)))=>{assert_eq!(serde_json::from_str::<Value>(&text).unwrap(),json!({"type":"error","code":"closed"}));break;},other=>panic!("unexpected lifecycle frame {other:?}")}
+            _ = tokio::time::sleep_until(deadline) => break,
+            _ = timer.tick() => writer.send(Message::Ping(b"transport".as_slice().into())).await.unwrap(),
+            frame = writer.next() => match frame {
+                Some(Ok(Message::Pong(_))) => pong = true,
+                Some(Ok(Message::Ping(_))) => {}
+                other => panic!("unexpected publisher frame {other:?}"),
+            },
+            frame = reader.next() => match frame {
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                other => panic!("the view changed: {other:?}"),
+            },
         }
     }
     assert!(pong);
+    // Silence: the slot lapses one TTL after the writer's last frame.
     empty(&mut reader).await;
-    runtime.shutdown().await.unwrap();
-    assert!(!matches!(
-        tokio::time::timeout(Duration::from_secs(3), reader.next())
-            .await
-            .unwrap(),
-        Some(Ok(Message::Text(_)))
-    ));
+    closed(&mut writer, "closed", 1000).await;
+    let closing = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.close().await }
+    });
+    closed(&mut reader, "closed", 1000).await;
+    closing.await.unwrap();
     assert!(
         f.db()
             .query_row(
@@ -719,6 +726,6 @@ async fn sqlite_local_now_expiry_and_closed_store_end_live_state() {
     closed(&mut live_reader, "closed", 1000).await;
     publish(&mut writer, A, "main", "1000001").await;
     closed(&mut writer, "closed", 1000).await;
-    runtime.shutdown().await.unwrap();
+    runtime.close().await;
     server.stop().await;
 }

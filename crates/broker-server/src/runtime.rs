@@ -5,8 +5,7 @@ use broker_control::{Control, LocalLogin, LocalPasswordEngine};
 use broker_presence::{
     AdminHttp, AdminHttpConfig, AdminLocalLoginHttpConfig, AdminUpstreamLoginHttpConfig,
     HttpConfig, HubCatalogHttpConfig, InstructionHttpConfig, OidcHttp, OidcUpstreamLoginHttpConfig,
-    PresenceHttp, RealtimeServerRuntime, StorageCredentialsHttpConfig, StorageHttp,
-    UpstreamLoginHttpConfig,
+    PresenceHttp, RealtimeHub, StorageCredentialsHttpConfig, StorageHttp, UpstreamLoginHttpConfig,
 };
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -52,28 +51,24 @@ async fn close_partial(
     let _ = control.close().await;
 }
 
-async fn shutdown_realtime(
-    runtime: Option<RealtimeServerRuntime>,
-    end: Instant,
-) -> Result<(), ServerError> {
-    let Some(runtime) = runtime else {
+/// Closes the realtime hub; past `end` it still waits for its sockets before SQL closes.
+async fn shutdown_realtime(hub: Option<Arc<RealtimeHub>>, end: Instant) -> Result<(), ServerError> {
+    let Some(hub) = hub else {
         return Ok(());
     };
-    let shutdown = runtime.shutdown();
-    tokio::pin!(shutdown);
-    match tokio::time::timeout_at(end.into(), &mut shutdown).await {
-        Ok(result) => result.map_err(|_| ServerError::Shutdown),
+    let close = hub.close();
+    tokio::pin!(close);
+    match tokio::time::timeout_at(end.into(), &mut close).await {
+        Ok(()) => Ok(()),
         Err(_) => {
-            // Keep the started shutdown and confirm its joins before SQL closes.
-            // Draining cleanup does not renew the expired operation's budget.
-            let _ = shutdown.await;
+            close.await;
             Err(ServerError::Shutdown)
         }
     }
 }
 async fn close_partial_presence(
     control: &Control,
-    runtime: Option<RealtimeServerRuntime>,
+    runtime: Option<Arc<RealtimeHub>>,
     timeout: Duration,
     local: Option<&Arc<LocalLogin>>,
     passwords: Option<&Arc<LocalPasswordEngine>>,
@@ -293,10 +288,10 @@ async fn serve_inner(
             return Err(open_error(error));
         }
     };
-    let realtime_runtime = match presence.as_ref() {
+    let realtime_hub = match presence.as_ref() {
         Some(config) => {
-            match RealtimeServerRuntime::new(config.heartbeat_timeout, config.broadcast_capacity) {
-                Ok(runtime) => Some(runtime),
+            match RealtimeHub::new(config.heartbeat_timeout, config.broadcast_capacity) {
+                Ok(hub) => Some(hub),
                 Err(_) => {
                     close_partial(&control, local_login.as_ref(), local_password.as_ref()).await;
                     if let Some(backend) = embeddings_backend.as_ref() {
@@ -428,9 +423,7 @@ async fn serve_inner(
                     read: config.read,
                     list,
                     realtime: config.realtime,
-                    runtime: realtime_runtime
-                        .as_ref()
-                        .ok_or(ServerError::Configuration)?,
+                    hub: realtime_hub.clone().ok_or(ServerError::Configuration)?,
                 })
             }
             None => None,
@@ -478,7 +471,7 @@ async fn serve_inner(
             }
             close_partial_presence(
                 &control,
-                realtime_runtime,
+                realtime_hub,
                 server.shutdown_timeout(),
                 local_login.as_ref(),
                 local_password.as_ref(),
@@ -551,7 +544,7 @@ async fn serve_inner(
                 let end = Instant::now()
                     .checked_add(server.shutdown_timeout())
                     .ok_or(ServerError::Configuration)?;
-                let _ = shutdown_realtime(realtime_runtime, end).await;
+                let _ = shutdown_realtime(realtime_hub, end).await;
                 close_partial(&control, local_login.as_ref(), local_password.as_ref()).await;
                 return Err(error);
             }
@@ -610,7 +603,7 @@ async fn serve_inner(
         tokio::time::timeout_at(end.into(), async {
             while connections.join_next().await.is_some() {}
         }),
-        shutdown_realtime(realtime_runtime, end),
+        shutdown_realtime(realtime_hub, end),
     );
     if http_result.is_err() {
         connections.abort_all();

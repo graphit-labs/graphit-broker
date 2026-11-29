@@ -14,6 +14,7 @@ pub(crate) fn owner_conflict() -> Error {
 }
 
 /// Literal principal identity data; the server must obtain it from verified authentication.
+#[derive(Clone, Eq, PartialEq)]
 pub struct InstanceOwner {
     issuer: String,
     subject: String,

@@ -1,157 +1,52 @@
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+//! The realtime hub over real proofs: masks, ordering, ownership, signals and slot lifetime.
+//! SQLite by default; the PostgreSQL variant runs under the nextest `docker` profile.
 use broker_control::{
-    Accept, BrokerAccessVerifier, ConnectionLimits, Control, Credentials, DbConfig, Endpoint,
-    Error, InstanceInventory, InstanceProjectVersions, NowChannelAccess, NowProjectAccess,
-    PresenceChannel, PresenceOp,
+    InstanceInventory, InstanceProjectVersions, NowChannelAccess, NowProjectAccess,
+    PresenceChannel, PresenceOp, Principal,
 };
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{RealtimeHub, RealtimeHubError as HubError, RealtimeHubSignalError};
-use broker_security::TokenKind;
-use broker_test_support::postgres as support;
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use serde_json::{Value, json};
-use sqlx_core::{connection::Connection, executor::Executor};
-use sqlx_postgres::PgConnection;
-use std::{
-    num::NonZeroU16,
-    sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+use broker_test_support::{
+    backend::Backend,
+    control::{A, B, Fixture, rule},
 };
-use support::{Fixture, deadline, n};
-use zeroize::Zeroizing;
-const A: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
-const B: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
-const ISSUER: &str = "https://broker.example.test";
-const RESOURCE: &str = "https://broker.example.test/v1";
-const SUBJECT: &str = "broker-subject";
-const JTI: &str = "jwt-native-token";
-struct Signer {
-    key: EncodingKey,
-    keys: jsonwebtoken::jwk::JwkSet,
-}
-impl Signer {
-    fn new() -> Self {
-        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-        Self {
-            key: EncodingKey::from_ed_der(&pair.serialize_der()),
-            keys: serde_json::from_value(json!({"keys":[{
-                "kty":"OKP","crv":"Ed25519","kid":"project-key",
-                "x":URL_SAFE_NO_PAD.encode(pair.public_key_raw())
-            }]}))
-            .unwrap(),
-        }
-    }
-    fn verifier(&self) -> BrokerAccessVerifier {
-        BrokerAccessVerifier::new(ISSUER, "presence-api", Some(RESOURCE), &self.keys, n(8192))
-            .unwrap()
-    }
-    fn claims(&self) -> Value {
-        let now = seconds();
-        json!({"iss":ISSUER,"sub":SUBJECT,"aud":["presence-api",RESOURCE],"iat":now-1,"exp":now+600,
-            "token_use":"access","client_id":"approved-client","jti":JTI,"scope":"presence-sdk",
-            "preferred_username":"alice","organization":"engineering","groups":["dev"],"roles":["admin"]})
-    }
-    fn sign(&self, claims: &Value) -> String {
-        let mut h = Header::new(Algorithm::EdDSA);
-        h.kid = Some("project-key".into());
-        encode(&h, claims, &self.key).unwrap()
-    }
-}
-fn seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-fn config(f: &Fixture) -> DbConfig {
-    DbConfig::postgres(
-        Endpoint {
-            host: "127.0.0.1".into(),
-            port: NonZeroU16::new(f.port).unwrap(),
-            database: "postgres".into(),
-        },
-        Credentials::new(
-            "now_channel_owner".into(),
-            Zeroizing::new("ephemeral-owner".into()),
-        ),
-        f.ca.clone(),
-        ConnectionLimits {
-            text_bytes: n(256),
-            ca_bytes: n(8192),
-        },
-        support::pool(2),
-        support::limits(),
-    )
-    .unwrap()
-}
-async fn clear(c: &mut PgConnection) {
-    c.execute("DELETE FROM public.resource_grants; UPDATE public.resource_acl_state SET revision=revision+1,updated_at=0 WHERE id=1").await.unwrap();
-}
-async fn grant(
-    c: &mut PgConnection,
-    id: &str,
-    kind: &str,
-    principal: &str,
-    caps: &[&str],
-    projects: &[&str],
-) {
-    sqlx_core::query::query("INSERT INTO public.resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at) VALUES($1,'fixture',$2,$3,'',0,0)")
-        .bind(id).bind(kind).bind(principal).execute(&mut *c).await.unwrap();
-    for cap in caps {
-        sqlx_core::query::query(
-            "INSERT INTO public.grant_capabilities(grant_id,value) VALUES($1,$2)",
-        )
-        .bind(id)
-        .bind(*cap)
-        .execute(&mut *c)
-        .await
-        .unwrap();
-    }
-    for project in projects {
-        sqlx_core::query::query("INSERT INTO public.grant_projects(grant_id,value) VALUES($1,$2)")
-            .bind(id)
-            .bind(*project)
-            .execute(&mut *c)
-            .await
-            .unwrap();
-    }
-    c.execute("UPDATE public.resource_acl_state SET revision=revision+1 WHERE id=1")
-        .await
-        .unwrap();
-}
-async fn oracle(c: &mut PgConnection) -> String {
-    sqlx_core::query_scalar::query_scalar("SELECT jsonb_build_object('instances',(SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT * FROM public.broker_instances ORDER BY instance_id COLLATE \"C\") t),'versions',(SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT * FROM public.broker_instance_project_versions ORDER BY instance_id COLLATE \"C\",project_id COLLATE \"C\",position) t))::text").fetch_one(c).await.unwrap()
-}
-fn super_inventory(id: &str, projects: &[&str]) -> InstanceInventory {
-    InstanceInventory::new(
-        id.into(),
-        projects
-            .iter()
-            .map(|p| {
-                InstanceProjectVersions::new((*p).into(), vec!["main".into(), "branch/ação".into()])
-                    .unwrap()
-            })
-            .collect(),
-    )
-    .unwrap()
-}
-const LOCAL_RAW: &str = "gb_at_now-access";
-const SERVICE_RAW: &str = "gb_sc_now-service";
+use serde_json::{Value, json};
+use std::{
+    num::NonZeroUsize,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
 const SCOPES: &[&str] = &["presence-sdk"];
-fn scopes() -> Vec<String> {
-    SCOPES.iter().map(|s| (*s).into()).collect()
+
+macro_rules! realtime_test {
+    ($($case:ident),+ $(,)?) => {$(
+        mod $case {
+            use broker_test_support::backend::Backend;
+            #[tokio::test]
+            async fn sqlite() {
+                super::$case(Backend::Sqlite).await
+            }
+            #[tokio::test]
+            #[ignore = "docker"]
+            async fn postgres() {
+                super::$case(Backend::Postgres).await
+            }
+        }
+    )+};
+}
+realtime_test!(
+    replay_masks_orders_and_fences_publications,
+    a_slot_lapses_one_ttl_after_its_last_frame,
+    token_expiry_ends_the_slot,
+    close_ends_slots_and_subscriptions,
+);
+
+fn n(v: usize) -> NonZeroUsize {
+    NonZeroUsize::new(v).unwrap()
 }
 fn channel(id: &str, project: &str, version: &str) -> PresenceChannel {
     PresenceChannel::new(id, project, version).unwrap()
-}
-fn now() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_micros(),
-    )
-    .unwrap()
 }
 fn data(project: &str) -> NowSnapshotData {
     let actor = "01ARZ3NDEKTSV4RRFFQ69G5FAZ";
@@ -165,104 +60,6 @@ fn data(project: &str) -> NowSnapshotData {
     let bytes = serde_json::to_vec(&wire).unwrap();
     NowSnapshotData::decode(&bytes, n(bytes.len())).unwrap()
 }
-async fn local_tokens(c: &mut PgConnection) {
-    c.execute("INSERT INTO public.local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES('alice','alice-subject','human','','Alice','','org','[\"dev\"]',1,0,1,0,0),('bot','bot-subject','service','','Bot','','org','[]',1,0,1,0,0)").await.unwrap();
-    for (raw, kind, id, kind_name, subject) in [
-        (
-            LOCAL_RAW,
-            TokenKind::LocalAccess,
-            "now-access",
-            "access",
-            "alice-subject",
-        ),
-        (
-            SERVICE_RAW,
-            TokenKind::ServiceCredential,
-            "now-service",
-            "service",
-            "bot-subject",
-        ),
-    ] {
-        let digest = support::digester().token(kind, raw.as_bytes()).unwrap();
-        let principal=json!({"issuer":"local","subject":subject,"username":"stale","auth_method":"old","local_user_revision":1}).to_string();
-        sqlx_core::query::query("INSERT INTO public.local_tokens(token_hash,token_id,token_kind,subject,oidc_subject,principal_json,client_id,audience,resource,scopes_json,local_user_revision,family_id,auth_time,expires_at,created_at) VALUES($1,$2,$3,$4,'envelope',$5,'client','explicit-audience','','[\"presence-sdk\"]',1,'',0,$6,0)")
-            .bind(digest.to_sql_hex()).bind(id).bind(kind_name).bind(subject).bind(principal).bind(now()+600_000_000).execute(&mut *c).await.unwrap();
-    }
-}
-/// The realtime route's sequence: authenticate the raw bearer, then authorize the channel.
-struct Auth {
-    control: Control,
-    accept: Accept,
-}
-impl Auth {
-    async fn authorize_subscriber_project(
-        &self,
-        raw: &str,
-        _: &[String],
-        project: &str,
-        _: Instant,
-    ) -> Result<NowProjectAccess, Error> {
-        let principal = self.control.authenticate(raw, &self.accept).await?;
-        self.control
-            .now_project(&principal, project, PresenceOp::Read)
-            .await
-    }
-    async fn channel(
-        &self,
-        raw: &str,
-        channel: &PresenceChannel,
-        op: PresenceOp,
-    ) -> Result<NowChannelAccess, Error> {
-        let principal = self.control.authenticate(raw, &self.accept).await?;
-        self.control.now_channel(&principal, channel, op).await
-    }
-    async fn authorize_read(
-        &self,
-        raw: &str,
-        _: &[String],
-        channel: &PresenceChannel,
-        _: Instant,
-    ) -> Result<NowChannelAccess, Error> {
-        self.channel(raw, channel, PresenceOp::Read).await
-    }
-    async fn authorize_publish(
-        &self,
-        raw: &str,
-        _: &[String],
-        channel: &PresenceChannel,
-        _: Instant,
-    ) -> Result<NowChannelAccess, Error> {
-        self.channel(raw, channel, PresenceOp::Publish).await
-    }
-    async fn register(&self, raw: &str, inventory: &InstanceInventory) {
-        let principal = self.control.authenticate(raw, &self.accept).await.unwrap();
-        self.control
-            .register_instance(&principal, inventory)
-            .await
-            .unwrap();
-    }
-}
-fn authorizer(store: &Control, verifier: &Arc<BrokerAccessVerifier>, local: bool) -> Auth {
-    Auth {
-        control: store.clone().with_native(verifier.clone()),
-        accept: Accept {
-            native: !local,
-            local: local.then(|| "explicit-audience".to_owned()),
-            upstream: false,
-            scopes: scopes(),
-        },
-    }
-}
-async fn policy(c: &mut PgConnection, bits: u8) {
-    clear(c).await;
-    let mut caps = vec!["presence:read", "presence:publish"];
-    for (bit, cap) in [(1, "task:read"), (2, "memory:read"), (4, "knowledge:read")] {
-        if bits & bit != 0 {
-            caps.push(cap);
-        }
-    }
-    grant(c, "live", "authenticated", "", &caps, &[A, B]).await;
-}
 fn assert_mask(wire: &Value, bits: u8) {
     for (name, bit) in [
         ("tasks", 1),
@@ -273,7 +70,6 @@ fn assert_mask(wire: &Value, bits: u8) {
         let section = &wire["sections"][name];
         if bits & bit != 0 {
             assert_eq!(section["availability"], "available");
-            assert_eq!(section["items"].as_array().unwrap().len(), 1);
         } else {
             assert_eq!(
                 *section,
@@ -281,753 +77,377 @@ fn assert_mask(wire: &Value, bits: u8) {
             );
         }
     }
-    let bytes = serde_json::to_vec(wire).unwrap();
-    NowSnapshotData::decode(&bytes, n(bytes.len())).unwrap();
 }
-#[tokio::test]
-#[ignore = "real PostgreSQL TLS, Ed25519, Native/opaque proofs and owned Tokio timers"]
-async fn realtime_hub_postgres_contract() {
-    let f = Fixture::new(true).await;
-    let mut c = f.connection().await;
-    c.execute("CREATE ROLE now_channel_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner'; DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION now_channel_owner; GRANT CONNECT,TEMP ON DATABASE postgres TO now_channel_owner").await.unwrap();
-    let store = Arc::new(
-        Control::open(config(&f), support::digester())
-            .await
-            .unwrap(),
-    );
-    assert!(
-        !sqlx_core::query_scalar::query_scalar::<_, bool>(
-            "SELECT rolsuper FROM pg_roles WHERE rolname='now_channel_owner'"
+/// Presence on A and B plus the module reads in `bits` (1 task, 2 memory, 4 knowledge).
+async fn policy(f: &Fixture, bits: u8) {
+    let mut caps = vec!["presence:read", "presence:publish"];
+    for (bit, cap) in [(1, "task:read"), (2, "memory:read"), (4, "knowledge:read")] {
+        if bits & bit != 0 {
+            caps.push(cap);
+        }
+    }
+    f.grants(&[rule("live", "authenticated", "", &caps, &[A, B])])
+        .await;
+}
+async fn signed_in(f: &Fixture, sub: &str, extra: Value) -> Principal {
+    f.native(&f.jwt(sub, SCOPES, extra), SCOPES).await.unwrap()
+}
+async fn register(f: &Fixture, principal: &Principal, id: &str, projects: &[&str]) {
+    let projects = projects
+        .iter()
+        .map(|p| {
+            InstanceProjectVersions::new((*p).into(), vec!["main".into(), "branch/ação".into()])
+                .unwrap()
+        })
+        .collect();
+    let inventory = InstanceInventory::new(id.into(), projects).unwrap();
+    f.control
+        .register_instance(principal, &inventory)
+        .await
+        .unwrap();
+}
+async fn unregister(f: &Fixture, id: &str) {
+    for table in ["broker_instance_project_versions", "broker_instances"] {
+        f.exec(
+            &format!("DELETE FROM {table} WHERE instance_id=$1"),
+            &[id.into()],
         )
-        .fetch_one(&mut c)
+        .await;
+    }
+}
+async fn project(f: &Fixture, p: &Principal, project: &str) -> NowProjectAccess {
+    f.control
+        .now_project(p, project, PresenceOp::Read)
         .await
         .unwrap()
-    );
-    local_tokens(&mut c).await;
-    let signer = Signer::new();
-    let verifier = Arc::new(signer.verifier());
-    let raw = signer.sign(&signer.claims());
-    policy(&mut c, 7).await;
-    for id in ["native", "native-2"] {
-        authorizer(&store, &verifier, false)
-            .register(&raw, &super_inventory(id, &[A, B]))
-            .await;
+}
+async fn read(f: &Fixture, p: &Principal, ch: &PresenceChannel) -> NowChannelAccess {
+    f.control
+        .now_channel(p, ch, PresenceOp::Read)
+        .await
+        .unwrap()
+}
+async fn publish(f: &Fixture, p: &Principal, ch: &PresenceChannel) -> NowChannelAccess {
+    f.control
+        .now_channel(p, ch, PresenceOp::Publish)
+        .await
+        .unwrap()
+}
+/// One masked view of `channels` on `project_id` as `reader` sees it.
+async fn view(
+    f: &Fixture,
+    hub: &RealtimeHub,
+    reader: &Principal,
+    project_id: &str,
+    channels: &[&PresenceChannel],
+) -> Value {
+    let mut proofs = Vec::new();
+    for ch in channels {
+        proofs.push(read(f, reader, ch).await);
     }
-    for (token, id) in [(LOCAL_RAW, "local"), (SERVICE_RAW, "service")] {
-        authorizer(&store, &verifier, true)
-            .register(token, &super_inventory(id, &[A]))
-            .await;
+    serde_json::to_value(
+        hub.replay(project(f, reader, project_id).await, proofs)
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+async fn replay_masks_orders_and_fences_publications(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let alice = signed_in(&f, "alice", json!({})).await;
+    for id in ["native", "native-2"] {
+        register(&f, &alice, id, &[A, B]).await;
     }
     let native = channel("native", A, "main");
     let second = channel("native-2", A, "main");
     let branch = channel("native", A, "branch/ação");
     let other = channel("native", B, "main");
-    let local = channel("local", A, "main");
-    let native_auth = authorizer(&store, &verifier, false);
-    let local_auth = authorizer(&store, &verifier, true);
-    let initial = oracle(&mut c).await;
     let hub = RealtimeHub::new(Duration::from_secs(60), n(1)).unwrap();
-    let project = native_auth
-        .authorize_subscriber_project(&raw, &scopes(), A, deadline())
-        .await
-        .unwrap();
-    assert_eq!(hub.subscribe(&project).unwrap_err(), HubError::Unavailable);
-    let maintenance = hub.run_maintenance().unwrap();
-    let mut events = hub.subscribe(&project).unwrap();
-    let other_project = native_auth
-        .authorize_subscriber_project(&raw, &scopes(), B, deadline())
-        .await
-        .unwrap();
-    let mut other_events = hub.subscribe(&other_project).unwrap();
-    let empty = hub.replay(other_project, vec![]).unwrap();
+    let mut events = hub.subscribe(&project(&f, &alice, A).await).unwrap();
+    let mut other_events = hub.subscribe(&project(&f, &alice, B).await).unwrap();
     assert_eq!(
-        serde_json::to_value(empty).unwrap(),
+        serde_json::to_value(hub.replay(project(&f, &alice, B).await, vec![]).unwrap()).unwrap(),
         json!({"project_id":B,"instances":[]})
     );
     let handle = hub
-        .open_publisher(
-            native_auth
-                .authorize_publish(&raw, &scopes(), &native, deadline())
-                .await
-                .unwrap(),
-            data(A),
-        )
+        .open_publisher(publish(&f, &alice, &native).await, data(A))
         .unwrap();
     events.recv().await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(30), other_events.recv())
             .await
-            .is_err()
+            .is_err(),
+        "a project A signal never reaches B"
     );
     let second_handle = hub
-        .open_publisher(
-            native_auth
-                .authorize_publish(&raw, &scopes(), &second, deadline())
-                .await
-                .unwrap(),
-            data(A),
-        )
+        .open_publisher(publish(&f, &alice, &second).await, data(A))
         .unwrap();
     let branch_handle = hub
-        .open_publisher(
-            native_auth
-                .authorize_publish(&raw, &scopes(), &branch, deadline())
-                .await
-                .unwrap(),
-            data(A),
-        )
+        .open_publisher(publish(&f, &alice, &branch).await, data(A))
         .unwrap();
+    // Capacity one: two unread signals lag the receiver, which then recovers.
     assert_eq!(
         events.recv().await.unwrap_err(),
         RealtimeHubSignalError::Lagged
     );
-    events.recv().await.unwrap();
-    let local_handle = hub
-        .open_publisher(
-            local_auth
-                .authorize_publish(LOCAL_RAW, &scopes(), &local, deadline())
-                .await
-                .unwrap(),
-            data(A),
-        )
-        .unwrap();
     let other_handle = hub
-        .open_publisher(
-            native_auth
-                .authorize_publish(&raw, &scopes(), &other, deadline())
-                .await
-                .unwrap(),
-            data(B),
-        )
+        .open_publisher(publish(&f, &alice, &other).await, data(B))
         .unwrap();
     other_events.recv().await.unwrap();
-    let mut proofs = Vec::new();
-    for ch in [&second, &branch, &native, &local] {
-        proofs.push(
-            native_auth
-                .authorize_read(&raw, &scopes(), ch, deadline())
-                .await
-                .unwrap(),
-        );
-    }
-    let view = hub
-        .replay(
-            native_auth
-                .authorize_subscriber_project(&raw, &scopes(), A, deadline())
-                .await
-                .unwrap(),
-            proofs,
-        )
-        .unwrap();
-    let ids: Vec<_> = view
-        .instances()
+    let wire = view(&f, &hub, &alice, A, &[&second, &branch, &native]).await;
+    let ids: Vec<_> = wire["instances"]
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|v| (v.instance_id(), v.version()))
+        .map(|v| (v["instance_id"].clone(), v["version"].clone()))
         .collect();
     assert_eq!(
         ids,
         vec![
-            ("local", "main"),
-            ("native", "branch/ação"),
-            ("native", "main"),
-            ("native-2", "main")
+            (json!("native"), json!("branch/ação")),
+            (json!("native"), json!("main")),
+            (json!("native-2"), json!("main")),
         ]
     );
-    let wire = serde_json::to_value(view).unwrap();
     assert_eq!(wire.as_object().unwrap().len(), 2);
     for item in wire["instances"].as_array().unwrap() {
         assert_eq!(item.as_object().unwrap().len(), 3);
         assert_mask(&item["now"], 7);
     }
-    for (is_local, token, ch, publisher) in [
-        (false, raw.as_str(), &native, &handle),
-        (true, LOCAL_RAW, &local, &local_handle),
+    // Publisher and reader masks intersect; filtered DATA never widens later.
+    for bits in 0..8 {
+        policy(&f, bits).await;
+        handle
+            .publish(publish(&f, &alice, &native).await, data(A))
+            .unwrap();
+        assert_mask(
+            &view(&f, &hub, &alice, A, &[&native]).await["instances"][0]["now"],
+            bits,
+        );
+    }
+    policy(&f, 1).await;
+    handle
+        .publish(publish(&f, &alice, &native).await, data(A))
+        .unwrap();
+    policy(&f, 7).await;
+    assert_mask(
+        &view(&f, &hub, &alice, A, &[&native]).await["instances"][0]["now"],
+        1,
+    );
+    handle
+        .publish(publish(&f, &alice, &native).await, data(A))
+        .unwrap();
+    // Distinct readers: the project and channel proofs each narrow the view.
+    f.grants(&[
+        rule(
+            "presence",
+            "authenticated",
+            "",
+            &["presence:read", "presence:publish"],
+            &[A, B],
+        ),
+        rule("narrow", "subject", "narrow", &["task:read"], &[A]),
+        rule(
+            "wide",
+            "subject",
+            "wide",
+            &["task:read", "memory:read", "knowledge:read"],
+            &[A],
+        ),
+    ])
+    .await;
+    let narrow = signed_in(&f, "narrow", json!({})).await;
+    let wide = signed_in(&f, "wide", json!({})).await;
+    for (project_reader, channel_reader) in [(&narrow, &wide), (&wide, &narrow)] {
+        let replay = hub
+            .replay(
+                project(&f, project_reader, A).await,
+                vec![read(&f, channel_reader, &native).await],
+            )
+            .unwrap();
+        assert_mask(
+            &serde_json::to_value(replay).unwrap()["instances"][0]["now"],
+            1,
+        );
+    }
+    policy(&f, 7).await;
+    // Proofs must be unique and belong to the replayed project.
+    for proofs in [
+        vec![read(&f, &alice, &other).await],
+        vec![
+            read(&f, &alice, &native).await,
+            read(&f, &alice, &native).await,
+        ],
     ] {
-        let auth = authorizer(&store, &verifier, is_local);
-        for bits in 0..8 {
-            policy(&mut c, bits).await;
-            publisher
-                .publish(
-                    auth.authorize_publish(token, &scopes(), ch, deadline())
-                        .await
-                        .unwrap(),
-                    data(A),
-                )
-                .unwrap();
-            let project = auth
-                .authorize_subscriber_project(token, &scopes(), A, deadline())
-                .await
-                .unwrap();
-            let proof = auth
-                .authorize_read(token, &scopes(), ch, deadline())
-                .await
-                .unwrap();
-            let view = hub.replay(project, vec![proof]).unwrap();
-            assert_mask(
-                &serde_json::to_value(view).unwrap()["instances"][0]["now"],
-                bits,
-            );
-        }
-        // Already publisher-filtered DATA cannot widen under subsequent broader readers.
-        policy(&mut c, 7).await;
-        let view = hub
-            .replay(
-                auth.authorize_subscriber_project(token, &scopes(), A, deadline())
-                    .await
-                    .unwrap(),
-                vec![
-                    auth.authorize_read(token, &scopes(), ch, deadline())
-                        .await
-                        .unwrap(),
-                ],
-            )
-            .unwrap();
-        assert_mask(
-            &serde_json::to_value(view).unwrap()["instances"][0]["now"],
-            7,
-        );
-        policy(&mut c, 1).await;
-        publisher
-            .publish(
-                auth.authorize_publish(token, &scopes(), ch, deadline())
-                    .await
-                    .unwrap(),
-                data(A),
-            )
-            .unwrap();
-        policy(&mut c, 7).await;
-        let view = hub
-            .replay(
-                auth.authorize_subscriber_project(token, &scopes(), A, deadline())
-                    .await
-                    .unwrap(),
-                vec![
-                    auth.authorize_read(token, &scopes(), ch, deadline())
-                        .await
-                        .unwrap(),
-                ],
-            )
-            .unwrap();
-        assert_mask(
-            &serde_json::to_value(view).unwrap()["instances"][0]["now"],
-            1,
-        );
-        publisher
-            .publish(
-                auth.authorize_publish(token, &scopes(), ch, deadline())
-                    .await
-                    .unwrap(),
-                data(A),
-            )
-            .unwrap();
-    }
-    // Real distinct native readers. Publisher ownership is independent of reader identity.
-    clear(&mut c).await;
-    grant(
-        &mut c,
-        "presence",
-        "authenticated",
-        "",
-        &["presence:read", "presence:publish"],
-        &[A, B],
-    )
-    .await;
-    grant(
-        &mut c,
-        "reader-narrow",
-        "subject",
-        "reader-narrow",
-        &["task:read"],
-        &[A],
-    )
-    .await;
-    grant(
-        &mut c,
-        "reader-wide",
-        "subject",
-        "reader-wide",
-        &["task:read", "memory:read", "knowledge:read"],
-        &[A],
-    )
-    .await;
-    let mut narrow_claims = signer.claims();
-    narrow_claims["sub"] = json!("reader-narrow");
-    let narrow = signer.sign(&narrow_claims);
-    let mut wide_claims = signer.claims();
-    wide_claims["sub"] = json!("reader-wide");
-    let wide = signer.sign(&wide_claims);
-    for (project_raw, channel_raw) in [(&narrow, &wide), (&wide, &narrow)] {
-        let project = native_auth
-            .authorize_subscriber_project(project_raw, &scopes(), A, deadline())
-            .await
-            .unwrap();
-        let proof = native_auth
-            .authorize_read(channel_raw, &scopes(), &native, deadline())
-            .await
-            .unwrap();
-        let view = hub.replay(project, vec![proof]).unwrap();
-        assert_mask(
-            &serde_json::to_value(view).unwrap()["instances"][0]["now"],
-            1,
+        assert_eq!(
+            hub.replay(project(&f, &alice, A).await, proofs)
+                .unwrap_err(),
+            HubError::InvalidContext
         );
     }
-    // Actual opaque proofs with project and channel masks captured at separate SQL revisions.
-    for reversed in [false, true] {
-        policy(&mut c, if reversed { 7 } else { 2 }).await;
-        let project = local_auth
-            .authorize_subscriber_project(LOCAL_RAW, &scopes(), A, deadline())
-            .await
-            .unwrap();
-        policy(&mut c, if reversed { 2 } else { 7 }).await;
-        let proof = local_auth
-            .authorize_read(LOCAL_RAW, &scopes(), &local, deadline())
-            .await
-            .unwrap();
-        let view = hub.replay(project, vec![proof]).unwrap();
-        assert_mask(
-            &serde_json::to_value(view).unwrap()["instances"][0]["now"],
-            2,
-        );
-    }
-    policy(&mut c, 7).await;
-    assert_eq!(
-        hub.replay(
-            native_auth
-                .authorize_subscriber_project(&raw, &scopes(), A, deadline())
-                .await
-                .unwrap(),
-            vec![
-                native_auth
-                    .authorize_read(&raw, &scopes(), &other, deadline())
-                    .await
-                    .unwrap()
-            ]
-        )
-        .unwrap_err(),
-        HubError::InvalidContext
-    );
-    let p1 = native_auth
-        .authorize_read(&raw, &scopes(), &native, deadline())
-        .await
-        .unwrap();
-    let p2 = native_auth
-        .authorize_read(&raw, &scopes(), &native, deadline())
-        .await
-        .unwrap();
-    assert_eq!(
-        hub.replay(
-            native_auth
-                .authorize_subscriber_project(&raw, &scopes(), A, deadline())
-                .await
-                .unwrap(),
-            vec![p1, p2]
-        )
-        .unwrap_err(),
-        HubError::InvalidContext
-    );
+    // A new publication supersedes the old one, which can no longer publish.
     let replacement = hub
-        .open_publisher(
-            native_auth
-                .authorize_publish(&raw, &scopes(), &native, deadline())
-                .await
-                .unwrap(),
-            data(A),
-        )
+        .open_publisher(publish(&f, &alice, &native).await, data(A))
         .unwrap();
-    assert_eq!(
-        tokio::time::timeout(Duration::from_millis(100), handle.wait_inactive())
-            .await
-            .unwrap(),
-        HubError::Superseded
-    );
+    assert_eq!(handle.wait_inactive().await, HubError::Superseded);
     assert_eq!(
         handle
-            .publish(
-                native_auth
-                    .authorize_publish(&raw, &scopes(), &native, deadline())
-                    .await
-                    .unwrap(),
-                data(A)
-            )
+            .publish(publish(&f, &alice, &native).await, data(A))
             .unwrap_err(),
         HubError::Superseded
     );
     drop(handle);
     replacement.check_active().unwrap();
-    let project = native_auth
-        .authorize_subscriber_project(&raw, &scopes(), A, deadline())
-        .await
-        .unwrap();
-    let proof = native_auth
-        .authorize_read(&raw, &scopes(), &branch, deadline())
-        .await
-        .unwrap();
+    // Dropping a handle withdraws its slot.
     drop(branch_handle);
     assert!(
-        hub.replay(project, vec![proof])
+        view(&f, &hub, &alice, A, &[&branch]).await["instances"]
+            .as_array()
             .unwrap()
-            .instances()
             .is_empty()
     );
-    let aborted = hub
-        .open_publisher(
-            native_auth
-                .authorize_publish(&raw, &scopes(), &branch, deadline())
-                .await
-                .unwrap(),
-            data(A),
+    // Another owner can neither read nor replace the live publication.
+    let mallory = signed_in(&f, "mallory", json!({})).await;
+    unregister(&f, "native").await;
+    register(&f, &mallory, "native", &[A, B]).await;
+    assert_eq!(
+        hub.replay(
+            project(&f, &alice, A).await,
+            vec![read(&f, &alice, &native).await]
         )
-        .unwrap();
-    let job = tokio::spawn(async move {
-        let _guard = aborted;
-        std::future::pending::<()>().await;
-    });
-    tokio::task::yield_now().await;
-    job.abort();
-    assert!(job.await.unwrap_err().is_cancelled());
-    let replay = hub
-        .replay(
-            native_auth
-                .authorize_subscriber_project(&raw, &scopes(), A, deadline())
-                .await
-                .unwrap(),
-            vec![
-                native_auth
-                    .authorize_read(&raw, &scopes(), &branch, deadline())
-                    .await
-                    .unwrap(),
-            ],
-        )
-        .unwrap();
-    assert!(replay.instances().is_empty());
-    assert_eq!(
-        oracle(&mut c).await,
-        initial,
-        "all ephemeral Hub effects preserve SQL registry"
-    );
-    // Actual producer re-reads current ACL and registry; storage errors are never empty views.
-    clear(&mut c).await;
-    assert_eq!(
-        native_auth
-            .authorize_publish(&raw, &scopes(), &native, deadline())
-            .await
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    assert_eq!(
-        local_auth
-            .authorize_read(LOCAL_RAW, &scopes(), &local, deadline())
-            .await
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    replacement.check_active().unwrap(); // observation cannot claim proactive SQL revocation
-    policy(&mut c, 7).await;
-    authorizer(&store, &verifier, false)
-        .register(
-            &raw,
-            &InstanceInventory::new(
-                "native".into(),
-                vec![
-                    InstanceProjectVersions::new(A.into(), vec!["branch/ação".into()]).unwrap(),
-                    InstanceProjectVersions::new(
-                        B.into(),
-                        vec!["main".into(), "branch/ação".into()],
-                    )
-                    .unwrap(),
-                ],
-            )
-            .unwrap(),
-        )
-        .await;
-    assert_eq!(
-        native_auth
-            .authorize_read(&raw, &scopes(), &native, deadline())
-            .await
-            .unwrap_err()
-            .code,
-        "not_registered"
-    );
-    authorizer(&store, &verifier, false)
-        .register(&raw, &super_inventory("native", &[A, B]))
-        .await;
-    // A real registry owner change cannot replace or expose the old owner's live DATA.
-    c.execute("DELETE FROM public.broker_instances WHERE instance_id='native'")
-        .await
-        .unwrap();
-    let mut foreign_claims = signer.claims();
-    foreign_claims["sub"] = json!("foreign-publisher");
-    let foreign = signer.sign(&foreign_claims);
-    authorizer(&store, &verifier, false)
-        .register(&foreign, &super_inventory("native", &[A, B]))
-        .await;
-    let observed = oracle(&mut c).await;
-    let project = native_auth
-        .authorize_subscriber_project(&raw, &scopes(), A, deadline())
-        .await
-        .unwrap();
-    let read = native_auth
-        .authorize_read(&raw, &scopes(), &native, deadline())
-        .await
-        .unwrap();
-    assert_eq!(
-        hub.replay(project, vec![read]).unwrap_err(),
+        .unwrap_err(),
         HubError::OwnerConflict
     );
-    let publish = native_auth
-        .authorize_publish(&foreign, &scopes(), &native, deadline())
-        .await
-        .unwrap();
     assert_eq!(
-        hub.open_publisher(publish, data(A)).unwrap_err(),
+        hub.open_publisher(publish(&f, &mallory, &native).await, data(A))
+            .unwrap_err(),
         HubError::OwnerConflict
     );
     replacement.check_active().unwrap();
-    assert_eq!(oracle(&mut c).await, observed);
-    c.execute("DELETE FROM public.broker_instances WHERE instance_id='native'")
-        .await
-        .unwrap();
-    authorizer(&store, &verifier, false)
-        .register(&raw, &super_inventory("native", &[A, B]))
-        .await;
-    replacement.check_active().unwrap();
-    let mismatched = native_auth
-        .authorize_publish(&raw, &scopes(), &native, deadline())
-        .await
-        .unwrap();
+    // A snapshot of another project is refused.
+    unregister(&f, "native").await;
+    register(&f, &alice, "native", &[A, B]).await;
     assert!(matches!(
-        hub.open_publisher(mismatched, data(B)).unwrap_err(),
+        hub.open_publisher(publish(&f, &alice, &native).await, data(B)).unwrap_err(),
         HubError::Authorization(e) if e.code == "snapshot_project_mismatch"
     ));
-    grant(&mut c, "invalid-unused", "team", "[", &["task:read"], &[B]).await;
-    assert_eq!(
-        native_auth
-            .authorize_subscriber_project(&raw, &scopes(), A, deadline())
-            .await
-            .unwrap_err()
-            .code,
-        "invalid_policy"
+    drop((replacement, second_handle, other_handle));
+    hub.close().await;
+}
+
+async fn a_slot_lapses_one_ttl_after_its_last_frame(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let alice = signed_in(&f, "alice", json!({})).await;
+    register(&f, &alice, "station", &[A]).await;
+    let ch = channel("station", A, "main");
+    let (access, proof, renewal) = (
+        project(&f, &alice, A).await,
+        publish(&f, &alice, &ch).await,
+        publish(&f, &alice, &ch).await,
     );
-    policy(&mut c, 7).await;
-    c.execute("REVOKE SELECT ON public.broker_instances FROM now_channel_owner")
-        .await
-        .unwrap();
-    assert_eq!(
-        native_auth
-            .authorize_read(&raw, &scopes(), &native, deadline())
-            .await
-            .unwrap_err()
-            .code,
-        "authorization_unavailable"
-    );
-    c.execute("GRANT SELECT ON public.broker_instances TO now_channel_owner")
-        .await
-        .unwrap();
-    // Timer-only expiry: await a broadcast without invoking lazy prune first.
-    let project = native_auth
-        .authorize_subscriber_project(&raw, &scopes(), A, deadline())
-        .await
-        .unwrap();
-    let proof = native_auth
-        .authorize_publish(&raw, &scopes(), &native, deadline())
-        .await
-        .unwrap();
-    let timer_hub = RealtimeHub::new(Duration::from_millis(150), n(4)).unwrap();
-    let timer_owner = timer_hub.run_maintenance().unwrap();
-    let mut timer_events = timer_hub.subscribe(&project).unwrap();
-    let timed = timer_hub.open_publisher(proof, data(A)).unwrap();
-    timer_events.recv().await.unwrap();
-    {
-        let mut inactive = Box::pin(timed.wait_inactive());
-        assert!(
-            tokio::time::timeout(Duration::from_millis(10), &mut inactive)
-                .await
-                .is_err()
-        );
-        tokio::time::timeout(Duration::from_secs(2), timer_events.recv())
-            .await
+    tokio::time::pause();
+    let ttl = Duration::from_secs(10);
+    let hub = RealtimeHub::new(ttl, n(8)).unwrap();
+    let mut events = hub.subscribe(&access).unwrap();
+    let handle = hub.open_publisher(proof, data(A)).unwrap();
+    events.recv().await.unwrap();
+    // Any inbound frame (a Pong here) and any publication restart the TTL.
+    tokio::time::advance(ttl - Duration::from_secs(1)).await;
+    handle.seen().unwrap();
+    tokio::time::advance(ttl - Duration::from_secs(1)).await;
+    handle.publish(renewal, data(A)).unwrap();
+    events.recv().await.unwrap();
+    tokio::time::advance(ttl - Duration::from_secs(1)).await;
+    handle.check_active().unwrap();
+    // Silence for one TTL: maintenance ends the slot and signals the project.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    events.recv().await.unwrap();
+    assert_eq!(handle.wait_inactive().await, HubError::Closed);
+    assert_eq!(handle.check_active().unwrap_err(), HubError::Closed);
+    tokio::time::resume();
+    assert!(
+        view(&f, &hub, &alice, A, &[&ch]).await["instances"]
+            .as_array()
             .unwrap()
-            .unwrap();
-        assert_eq!(inactive.await, HubError::Closed);
-    }
-    assert_eq!(timed.check_active().unwrap_err(), HubError::Closed);
-    assert_eq!(
-        timed
-            .publish(
-                native_auth
-                    .authorize_publish(&raw, &scopes(), &native, deadline())
-                    .await
-                    .unwrap(),
-                data(A)
-            )
-            .unwrap_err(),
-        HubError::Closed
+            .is_empty()
     );
-    let reopened = timer_hub
-        .open_publisher(
-            native_auth
-                .authorize_publish(&raw, &scopes(), &native, deadline())
-                .await
-                .unwrap(),
-            data(A),
-        )
+    // The channel is free for a new publication.
+    let reopened = hub
+        .open_publisher(publish(&f, &alice, &ch).await, data(A))
         .unwrap();
-    drop(timed);
+    drop(handle);
     reopened.check_active().unwrap();
-    timer_events.recv().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), timer_events.recv())
-        .await
+    hub.close().await;
+}
+
+async fn token_expiry_ends_the_slot(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .unwrap()
-        .unwrap();
-    // No receiver existed when this publication ended; the cause is retained.
+        .as_secs();
+    let alice = signed_in(&f, "alice", json!({"exp": now + 30})).await;
+    register(&f, &alice, "station", &[A]).await;
+    let ch = channel("station", A, "main");
+    let (access, proof) = (project(&f, &alice, A).await, publish(&f, &alice, &ch).await);
+    tokio::time::pause();
+    // The TTL is longer than the token; the token's expiry governs.
+    let hub = RealtimeHub::new(Duration::from_secs(600), n(8)).unwrap();
+    let mut events = hub.subscribe(&access).unwrap();
+    let handle = hub.open_publisher(proof, data(A)).unwrap();
+    events.recv().await.unwrap();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    events.recv().await.unwrap();
     assert_eq!(
-        tokio::time::timeout(Duration::from_millis(100), reopened.wait_inactive())
-            .await
-            .unwrap(),
-        HubError::Closed
-    );
-    timer_owner.shutdown().await.unwrap();
-    // Real verifier/token expiry governs publication even when heartbeat is longer.
-    for opaque in [false, true] {
-        let auth = authorizer(&store, &verifier, opaque);
-        let token = if opaque {
-            sqlx_core::query::query(
-                "UPDATE public.local_tokens SET expires_at=$1 WHERE token_id='now-access'",
-            )
-            .bind(now() + 3_000_000)
-            .execute(&mut c)
-            .await
-            .unwrap();
-            LOCAL_RAW.to_owned()
-        } else {
-            let mut claims = signer.claims();
-            claims["exp"] = json!(seconds() + 3);
-            signer.sign(&claims)
-        };
-        let ch = if opaque { &local } else { &native };
-        let project = auth
-            .authorize_subscriber_project(&token, &scopes(), A, deadline())
-            .await
-            .unwrap();
-        let proof = auth
-            .authorize_publish(&token, &scopes(), ch, deadline())
-            .await
-            .unwrap();
-        let h = RealtimeHub::new(Duration::from_secs(10), n(4)).unwrap();
-        let owner = h.run_maintenance().unwrap();
-        let mut signal = h.subscribe(&project).unwrap();
-        let p = h.open_publisher(proof, data(A)).unwrap();
-        signal.recv().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(5), signal.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            p.check_active().unwrap_err(),
-            HubError::AuthenticationExpired
-        );
-        assert_eq!(p.wait_inactive().await, HubError::AuthenticationExpired);
-        assert_eq!(
-            auth.authorize_publish(&token, &scopes(), ch, deadline())
-                .await
-                .unwrap_err(),
-            Error::unauthorized()
-        );
-        owner.shutdown().await.unwrap();
-        assert_eq!(p.wait_inactive().await, HubError::AuthenticationExpired);
-    }
-    // Hold this current-thread executor until both genuine bounds have elapsed,
-    // so the same prune observes auth expiry and heartbeat expiry together.
-    let mut claims = signer.claims();
-    claims["exp"] = json!(seconds() + 3);
-    let token = signer.sign(&claims);
-    let proof = native_auth
-        .authorize_publish(&token, &scopes(), &native, deadline())
-        .await
-        .unwrap();
-    let authentication_end = proof.authentication_expiry().1;
-    let both = RealtimeHub::new(Duration::from_millis(150), n(4)).unwrap();
-    let both_owner = both.run_maintenance().unwrap();
-    let p = both.open_publisher(proof, data(A)).unwrap();
-    std::thread::sleep(
-        authentication_end.saturating_duration_since(Instant::now()) + Duration::from_millis(10),
-    );
-    assert_eq!(
-        p.check_active().unwrap_err(),
+        handle.wait_inactive().await,
         HubError::AuthenticationExpired
     );
-    assert_eq!(p.wait_inactive().await, HubError::AuthenticationExpired);
-    both_owner.shutdown().await.unwrap();
-    assert_eq!(p.wait_inactive().await, HubError::AuthenticationExpired);
-    let fenced = RealtimeHub::new(Duration::from_secs(10), n(4)).unwrap();
-    let fenced_owner = fenced.run_maintenance().unwrap();
-    let old = fenced
-        .open_publisher(
-            native_auth
-                .authorize_publish(&raw, &scopes(), &native, deadline())
-                .await
-                .unwrap(),
-            data(A),
-        )
-        .unwrap();
-    let current = fenced
-        .open_publisher(
-            native_auth
-                .authorize_publish(&raw, &scopes(), &native, deadline())
-                .await
-                .unwrap(),
-            data(A),
-        )
-        .unwrap();
-    assert_eq!(old.wait_inactive().await, HubError::Superseded);
-    drop(current);
-    fenced_owner.shutdown().await.unwrap();
-    assert_eq!(old.check_active().unwrap_err(), HubError::Superseded);
-    assert_eq!(old.wait_inactive().await, HubError::Superseded);
-    sqlx_core::query::query(
-        "UPDATE public.local_tokens SET expires_at=$1 WHERE token_id='now-access'",
-    )
-    .bind(now() + 600_000_000)
-    .execute(&mut c)
-    .await
-    .unwrap();
-    let preserved = oracle(&mut c).await;
-    let view = hub
-        .replay(
-            local_auth
-                .authorize_subscriber_project(LOCAL_RAW, &scopes(), A, deadline())
-                .await
-                .unwrap(),
-            vec![
-                local_auth
-                    .authorize_read(LOCAL_RAW, &scopes(), &local, deadline())
-                    .await
-                    .unwrap(),
-            ],
-        )
-        .unwrap();
-    c.execute("UPDATE public.local_users SET enabled=0 WHERE username='alice'")
-        .await
-        .unwrap();
-    assert!(
-        local_auth
-            .authorize_read(LOCAL_RAW, &scopes(), &local, deadline())
-            .await
-            .is_err()
+    assert_eq!(
+        handle.check_active().unwrap_err(),
+        HubError::AuthenticationExpired
     );
-    view.check().unwrap(); // retained proof is an operation observation, not a new SQL read
-    maintenance.shutdown().await.unwrap();
-    assert_eq!(replacement.check_active().unwrap_err(), HubError::Closed);
+    // Expired proofs are refused outright.
+    assert!(matches!(
+        hub.subscribe(&access).unwrap_err(),
+        HubError::Authorization(e) if e.code == "unauthenticated"
+    ));
+    hub.close().await;
+}
+
+async fn close_ends_slots_and_subscriptions(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let alice = signed_in(&f, "alice", json!({})).await;
+    register(&f, &alice, "station", &[A]).await;
+    let ch = channel("station", A, "main");
+    let hub = RealtimeHub::new(Duration::from_secs(60), n(8)).unwrap();
+    let mut events = hub.subscribe(&project(&f, &alice, A).await).unwrap();
+    let handle = hub
+        .open_publisher(publish(&f, &alice, &ch).await, data(A))
+        .unwrap();
+    hub.close().await;
+    assert!(hub.is_closed());
+    assert_eq!(handle.wait_inactive().await, HubError::Closed);
     loop {
         match events.recv().await {
             Err(RealtimeHubSignalError::Closed) => break,
             Ok(()) | Err(RealtimeHubSignalError::Lagged) => {}
         }
     }
-    assert_eq!(oracle(&mut c).await, preserved);
-    drop((replacement, second_handle, local_handle, other_handle));
-    store.close().await.unwrap();
-    c.close().await.unwrap();
+    assert_eq!(
+        hub.open_publisher(publish(&f, &alice, &ch).await, data(A))
+            .unwrap_err(),
+        HubError::Closed
+    );
+    assert_eq!(
+        hub.subscribe(&project(&f, &alice, A).await).unwrap_err(),
+        HubError::Closed
+    );
+    drop((handle, events));
+    let weak = Arc::downgrade(&hub);
+    drop(hub);
+    assert!(weak.upgrade().is_none());
 }

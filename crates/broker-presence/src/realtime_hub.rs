@@ -1,29 +1,35 @@
-//! Authorized ephemeral Now publications, project invalidations and replay.
-use broker_control::{Error, NowChannelAccess, NowProjectAccess, NowReadMask, PresenceChannel};
+//! The live Now view: one slot per publishing channel, project invalidation signals and
+//! authorized replays.
+//!
+//! A slot lives until `min(token expiry, last inbound frame + ttl)`. One maintenance task
+//! ends lapsed slots; the hub closes through its [`CancellationToken`].
+use broker_control::{
+    Error, InstanceOwner, NowChannelAccess, NowProjectAccess, NowReadMask, PresenceChannel,
+};
 use broker_now_wire::NowSnapshotData;
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     num::NonZeroUsize,
-    sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant, SystemTime},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    time::Duration,
 };
 use tokio::{
     sync::{Notify, broadcast, watch},
-    task::JoinHandle,
+    time::Instant,
 };
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RealtimeHubError {
     Authorization(Error),
-    InvalidConfiguration,
     InvalidContext,
     OwnerConflict,
     AuthenticationExpired,
     Superseded,
+    /// The slot lapsed (no inbound frame within the TTL) or the hub closed.
     Closed,
-    Unavailable,
 }
 impl From<Error> for RealtimeHubError {
     fn from(e: Error) -> Self {
@@ -34,13 +40,11 @@ impl fmt::Display for RealtimeHubError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Authorization(_) => "Now authorization failed",
-            Self::InvalidConfiguration => "invalid realtime Hub configuration",
             Self::InvalidContext => "invalid realtime context",
             Self::OwnerConflict => "realtime publisher owner conflict",
             Self::AuthenticationExpired => "realtime publication authentication expired",
             Self::Superseded => "realtime publication superseded",
-            Self::Closed => "realtime Hub closed",
-            Self::Unavailable => "realtime Hub unavailable",
+            Self::Closed => "realtime publication closed",
         })
     }
 }
@@ -60,287 +64,215 @@ impl fmt::Display for RealtimeHubSignalError {
 }
 impl std::error::Error for RealtimeHubSignalError {}
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Phase {
-    Dormant,
-    Running,
-    Closed,
-}
-struct PublicationIdentity {
-    inactive: watch::Sender<Option<RealtimeHubError>>,
-}
-impl PublicationIdentity {
-    fn end(&self, reason: RealtimeHubError) {
-        let _ = self.inactive.send_replace(Some(reason));
-    }
-    fn end_reason(&self) -> Option<RealtimeHubError> {
-        self.inactive.borrow().clone()
-    }
-}
-#[derive(Clone, Copy)]
-struct Window {
-    utc: SystemTime,
-    mono: Instant,
-    heartbeat: Instant,
-}
-impl Window {
-    fn active(self, utc: SystemTime, mono: Instant) -> bool {
-        utc < self.utc && mono < self.mono && mono < self.heartbeat
-    }
-    fn next(self, utc: SystemTime, mono: Instant) -> Instant {
-        let utc_end = self
-            .utc
-            .duration_since(utc)
-            .ok()
-            .and_then(|d| mono.checked_add(d))
-            .unwrap_or(mono);
-        utc_end.min(self.mono).min(self.heartbeat)
-    }
-}
 struct Slot {
-    issuer: String,
-    subject: String,
-    identity: Arc<PublicationIdentity>,
+    /// Tells this publication apart from a later one on the same channel.
+    id: u64,
+    owner: InstanceOwner,
     snapshot: Arc<NowSnapshotData>,
-    window: Window,
+    auth_expiry: Instant,
+    /// `min(auth_expiry, last_seen + ttl)`.
+    expires_at: Instant,
+    ended: watch::Sender<Option<RealtimeHubError>>,
 }
-struct StateData {
-    phase: Phase,
-    slots: BTreeMap<PresenceChannel, Slot>,
-    groups: BTreeMap<String, broadcast::Sender<()>>,
-}
-struct State {
-    data: Mutex<StateData>,
-    heartbeat: Duration,
-    capacity: usize,
-    changed: Notify,
-}
-impl State {
-    fn lock(&self) -> Result<MutexGuard<'_, StateData>, RealtimeHubError> {
-        self.data.lock().map_err(|_| RealtimeHubError::Unavailable)
+impl Slot {
+    fn live(&self, now: Instant) -> bool {
+        now < self.expires_at
     }
-    fn running(d: &StateData) -> Result<(), RealtimeHubError> {
-        match d.phase {
-            Phase::Running => Ok(()),
-            Phase::Closed => Err(RealtimeHubError::Closed),
-            Phase::Dormant => Err(RealtimeHubError::Unavailable),
+    fn seen(&mut self, now: Instant, ttl: Duration) {
+        self.expires_at = self.auth_expiry.min(now + ttl);
+    }
+    fn lapse(&self, now: Instant) -> RealtimeHubError {
+        if now >= self.auth_expiry {
+            RealtimeHubError::AuthenticationExpired
+        } else {
+            RealtimeHubError::Closed
         }
     }
-    fn signal(d: &StateData, project: &str) {
-        if let Some(sender) = d.groups.get(project) {
+}
+
+#[derive(Default)]
+struct State {
+    slots: BTreeMap<PresenceChannel, Slot>,
+    groups: BTreeMap<String, broadcast::Sender<()>>,
+    next_id: u64,
+}
+impl State {
+    fn signal(&self, project: &str) {
+        if let Some(sender) = self.groups.get(project) {
             let _ = sender.send(());
         }
     }
-    fn prune_groups(d: &mut StateData) {
-        let slots = &d.slots;
-        d.groups.retain(|project, sender| {
-            sender.receiver_count() != 0
-                || slots.keys().any(|channel| channel.project_id() == project)
-        });
+    fn prune_group(&mut self, project: &str) {
+        if self
+            .groups
+            .get(project)
+            .is_some_and(|sender| sender.receiver_count() == 0)
+            && !self.slots.keys().any(|c| c.project_id() == project)
+        {
+            self.groups.remove(project);
+        }
     }
-    fn prune(d: &mut StateData, utc: SystemTime, mono: Instant) {
-        let expired: Vec<_> = d
+    fn remove(&mut self, channel: &PresenceChannel, reason: RealtimeHubError) {
+        if let Some(slot) = self.slots.remove(channel) {
+            slot.ended.send_replace(Some(reason));
+            self.signal(channel.project_id());
+            self.prune_group(channel.project_id());
+        }
+    }
+    /// Ends every lapsed slot and returns the next expiry.
+    fn expire(&mut self, now: Instant) -> Option<Instant> {
+        let lapsed: Vec<_> = self
             .slots
             .iter()
-            .filter(|(_, s)| !s.window.active(utc, mono))
-            .map(|(k, _)| k.clone())
+            .filter(|(_, slot)| !slot.live(now))
+            .map(|(channel, slot)| (channel.clone(), slot.lapse(now)))
             .collect();
-        for k in expired {
-            if let Some(slot) = d.slots.remove(&k) {
-                let reason = if utc >= slot.window.utc || mono >= slot.window.mono {
-                    RealtimeHubError::AuthenticationExpired
-                } else {
-                    RealtimeHubError::Closed
-                };
-                slot.identity.end(reason);
-                Self::signal(d, k.project_id());
-            }
+        for (channel, reason) in lapsed {
+            self.remove(&channel, reason);
         }
-        Self::prune_groups(d);
-    }
-    fn close(&self) {
-        // Poisoned state is never admitted again; cleanup must still wake owners.
-        let mut d = self.data.lock().unwrap_or_else(|p| p.into_inner());
-        d.phase = Phase::Closed;
-        for slot in d.slots.values() {
-            slot.identity.end(RealtimeHubError::Closed);
-        }
-        d.slots.clear();
-        d.groups.clear();
-        drop(d);
-        self.changed.notify_one();
-    }
-    fn remove(&self, channel: &PresenceChannel, identity: &Arc<PublicationIdentity>) {
-        if let Ok(mut d) = self.lock() {
-            if d.slots
-                .get(channel)
-                .is_some_and(|s| Arc::ptr_eq(&s.identity, identity))
-            {
-                d.slots.remove(channel);
-                identity.end(RealtimeHubError::Closed);
-                Self::signal(&d, channel.project_id());
-                Self::prune_groups(&mut d);
-                self.changed.notify_one();
-            }
-        } else {
-            self.close();
-        }
+        self.slots.values().map(|slot| slot.expires_at).min()
     }
 }
 
-pub(crate) struct RealtimeHubCandidate {
-    channel: PresenceChannel,
-}
-impl RealtimeHubCandidate {
-    pub(crate) fn channel(&self) -> &PresenceChannel {
-        &self.channel
-    }
-}
-
-/// State only. Start and retain its explicit maintenance owner before admission.
-/// ~~~no_run
-/// # async fn example() -> Result<(), broker_presence::RealtimeHubError> {
-/// use broker_presence::RealtimeHub;
-/// let hub = RealtimeHub::new(std::time::Duration::from_secs(30), std::num::NonZeroUsize::new(32).unwrap())?;
-/// let maintenance = hub.run_maintenance()?;
-/// maintenance.shutdown().await?;
-/// # Ok(()) }
-/// ~~~
+/// Live once constructed: [`RealtimeHub::close`] ends every slot and subscription and joins
+/// the maintenance and connection tasks.
 pub struct RealtimeHub {
-    state: Arc<State>,
+    state: Mutex<State>,
+    ttl: Duration,
+    capacity: usize,
+    changed: Arc<Notify>,
+    shutdown: CancellationToken,
+    pub(crate) tasks: TaskTracker,
 }
 impl RealtimeHub {
-    pub fn new(
-        heartbeat_timeout: Duration,
-        broadcast_capacity: NonZeroUsize,
-    ) -> Result<Arc<Self>, RealtimeHubError> {
-        let capacity = broadcast_capacity.get();
-        if !crate::http::valid_timeout(heartbeat_timeout)
-            || SystemTime::now().checked_add(heartbeat_timeout).is_none()
-            || capacity > usize::MAX >> 1
-            || capacity.checked_next_power_of_two().is_none()
+    /// Slots lapse `ttl` after their last inbound frame. Needs a Tokio runtime.
+    pub fn new(ttl: Duration, broadcast_capacity: NonZeroUsize) -> Result<Arc<Self>, Error> {
+        if !crate::http::valid_timeout(ttl)
+            || broadcast_capacity.get() > usize::MAX >> 1
+            || tokio::runtime::Handle::try_current().is_err()
         {
-            return Err(RealtimeHubError::InvalidConfiguration);
+            return Err(Error::configuration());
         }
-        Ok(Arc::new(Self {
-            state: Arc::new(State {
-                data: Mutex::new(StateData {
-                    phase: Phase::Dormant,
-                    slots: BTreeMap::new(),
-                    groups: BTreeMap::new(),
-                }),
-                heartbeat: heartbeat_timeout,
-                capacity,
-                changed: Notify::new(),
-            }),
-        }))
-    }
-    pub fn run_maintenance(self: &Arc<Self>) -> Result<RealtimeHubMaintenance, RealtimeHubError> {
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| RealtimeHubError::InvalidConfiguration)?;
-        let mut d = self.state.lock()?;
-        match d.phase {
-            Phase::Dormant => d.phase = Phase::Running,
-            Phase::Running => return Err(RealtimeHubError::InvalidConfiguration),
-            Phase::Closed => return Err(RealtimeHubError::Closed),
-        }
-        let state = self.state.clone();
-        let task = runtime.spawn(async move {
-            let _exit = MaintenanceExit(state.clone());
-            maintenance_loop(&state).await;
+        let hub = Arc::new(Self {
+            state: Mutex::default(),
+            ttl,
+            capacity: broadcast_capacity.get(),
+            changed: Arc::default(),
+            shutdown: CancellationToken::new(),
+            tasks: TaskTracker::new(),
         });
-        Ok(RealtimeHubMaintenance {
-            state: self.state.clone(),
-            task: Some(task),
-        })
+        hub.tasks.spawn(maintain(
+            Arc::downgrade(&hub),
+            hub.changed.clone(),
+            hub.shutdown.clone(),
+        ));
+        Ok(hub)
+    }
+    pub fn ttl(&self) -> Duration {
+        self.ttl
+    }
+    pub fn is_closed(&self) -> bool {
+        self.shutdown.is_cancelled()
+    }
+    pub(crate) fn shutdown(&self) -> &CancellationToken {
+        &self.shutdown
+    }
+    /// Ends every slot and subscription, then waits for the hub's tasks to finish.
+    pub async fn close(&self) {
+        self.shutdown.cancel();
+        {
+            let mut state = self.lock();
+            for slot in state.slots.values() {
+                slot.ended.send_replace(Some(RealtimeHubError::Closed));
+            }
+            state.slots.clear();
+            state.groups.clear();
+        }
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn open(&self) -> Result<MutexGuard<'_, State>, RealtimeHubError> {
+        let state = self.lock();
+        if self.is_closed() {
+            return Err(RealtimeHubError::Closed);
+        }
+        Ok(state)
     }
     pub fn open_publisher(
         self: &Arc<Self>,
         proof: NowChannelAccess,
         snapshot: NowSnapshotData,
     ) -> Result<RealtimePublisherHandle, RealtimeHubError> {
-        proof.check()?;
-        let channel = proof.channel().clone();
         let snapshot = Arc::new(proof.filter_snapshot(snapshot)?);
-        let (utc, mono) = proof.authentication_expiry();
-        let identity = Arc::new(PublicationIdentity {
-            inactive: watch::channel(None).0,
-        });
-        let mut d = self.state.lock()?;
-        State::running(&d)?;
-        // The maintenance task prunes expired slots; reads skip any not yet pruned.
-        let now = (SystemTime::now(), Instant::now());
-        if let Some(old) = d.slots.get(&channel)
-            && old.window.active(now.0, now.1)
-            && (old.issuer != proof.registered_owner().issuer()
-                || old.subject != proof.registered_owner().subject())
+        let channel = proof.channel().clone();
+        let now = Instant::now();
+        let mut state = self.open()?;
+        if state
+            .slots
+            .get(&channel)
+            .is_some_and(|old| old.live(now) && old.owner != *proof.registered_owner())
         {
             return Err(RealtimeHubError::OwnerConflict);
         }
-        let heartbeat = Instant::now()
-            .checked_add(self.state.heartbeat)
-            .ok_or(RealtimeHubError::InvalidConfiguration)?;
-        let slot = Slot {
-            issuer: proof.registered_owner().issuer().into(),
-            subject: proof.registered_owner().subject().into(),
-            identity: identity.clone(),
+        state.next_id += 1;
+        let id = state.next_id;
+        let (ended, receiver) = watch::channel(None);
+        let mut slot = Slot {
+            id,
+            owner: proof.registered_owner().clone(),
             snapshot,
-            window: Window {
-                utc,
-                mono,
-                heartbeat,
-            },
+            auth_expiry: proof.authentication_expiry(),
+            expires_at: now,
+            ended,
         };
-        if let Some(old) = d.slots.insert(channel.clone(), slot) {
-            old.identity.end(RealtimeHubError::Superseded);
+        slot.seen(now, self.ttl);
+        if let Some(old) = state.slots.insert(channel.clone(), slot) {
+            old.ended.send_replace(Some(RealtimeHubError::Superseded));
         }
-        State::signal(&d, channel.project_id());
-        drop(d);
-        self.state.changed.notify_one();
+        state.signal(channel.project_id());
+        drop(state);
+        self.changed.notify_one();
         Ok(RealtimePublisherHandle {
-            state: self.state.clone(),
+            hub: self.clone(),
             channel,
-            identity,
+            id,
+            ended: receiver,
         })
     }
     pub fn subscribe(
-        &self,
+        self: &Arc<Self>,
         proof: &NowProjectAccess,
     ) -> Result<RealtimeProjectSubscription, RealtimeHubError> {
         proof.check()?;
-        let mut d = self.state.lock()?;
-        State::running(&d)?;
-        let sender = d
+        let mut state = self.open()?;
+        let receiver = state
             .groups
             .entry(proof.project_id().into())
-            .or_insert_with(|| broadcast::channel(self.state.capacity).0);
+            .or_insert_with(|| broadcast::channel(self.capacity).0)
+            .subscribe();
         Ok(RealtimeProjectSubscription {
-            state: self.state.clone(),
+            hub: self.clone(),
             project: proof.project_id().into(),
-            receiver: Some(sender.subscribe()),
+            receiver: Some(receiver),
         })
     }
-    /// Channel metadata is crate-private and project-authorized, never raw DATA.
+    /// The live channels of an authorized project; metadata only, never DATA.
     pub(crate) fn candidates(
         &self,
         proof: &NowProjectAccess,
-    ) -> Result<Vec<RealtimeHubCandidate>, RealtimeHubError> {
+    ) -> Result<Vec<PresenceChannel>, RealtimeHubError> {
         proof.check()?;
-        let d = self.state.lock()?;
-        State::running(&d)?;
-        // The maintenance task prunes expired slots; reads skip any not yet pruned.
-        let now = (SystemTime::now(), Instant::now());
-        let channels = d
+        let now = Instant::now();
+        let state = self.open()?;
+        Ok(state
             .slots
             .iter()
-            .filter(|(channel, slot)| {
-                channel.project_id() == proof.project_id() && slot.window.active(now.0, now.1)
-            })
-            .map(|(channel, _)| channel)
-            .cloned()
-            .map(|channel| RealtimeHubCandidate { channel })
-            .collect();
-        Ok(channels)
+            .filter(|(channel, slot)| channel.project_id() == proof.project_id() && slot.live(now))
+            .map(|(channel, _)| channel.clone())
+            .collect())
     }
     pub fn replay(
         &self,
@@ -355,20 +287,12 @@ impl RealtimeHub {
                 return Err(RealtimeHubError::InvalidContext);
             }
         }
-        let d = self.state.lock()?;
-        State::running(&d)?;
-        // The maintenance task prunes expired slots; reads skip any not yet pruned.
-        let now = (SystemTime::now(), Instant::now());
+        let now = Instant::now();
+        let state = self.open()?;
         let mut instances = Vec::new();
         for (index, proof) in channels.iter().enumerate() {
-            if let Some(slot) = d
-                .slots
-                .get(proof.channel())
-                .filter(|slot| slot.window.active(now.0, now.1))
-            {
-                if slot.issuer != proof.registered_owner().issuer()
-                    || slot.subject != proof.registered_owner().subject()
-                {
+            if let Some(slot) = state.slots.get(proof.channel()).filter(|s| s.live(now)) {
+                if slot.owner != *proof.registered_owner() {
                     return Err(RealtimeHubError::OwnerConflict);
                 }
                 instances.push(RealtimeHubInstance {
@@ -378,7 +302,7 @@ impl RealtimeHub {
                 });
             }
         }
-        drop(d);
+        drop(state);
         instances
             .sort_by(|a, b| (a.instance_id(), a.version()).cmp(&(b.instance_id(), b.version())));
         Ok(RealtimeHubReplay {
@@ -388,163 +312,120 @@ impl RealtimeHub {
         })
     }
 }
-
-/// An owned maintenance task; dropping it closes the Hub and aborts the task.
-pub struct RealtimeHubMaintenance {
-    state: Arc<State>,
-    task: Option<JoinHandle<()>>,
-}
-impl RealtimeHubMaintenance {
-    pub async fn shutdown(mut self) -> Result<(), RealtimeHubError> {
-        self.state.close();
-        // Retain the handle during await: cancellation drops and aborts it.
-        let result = if let Some(task) = self.task.as_mut() {
-            task.await.map_err(|_| RealtimeHubError::Unavailable)
-        } else {
-            Ok(())
-        };
-        self.task.take();
-        result
-    }
-}
-impl Drop for RealtimeHubMaintenance {
+impl Drop for RealtimeHub {
     fn drop(&mut self) {
-        self.state.close();
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        self.shutdown.cancel();
     }
 }
-struct MaintenanceExit(Arc<State>);
-impl Drop for MaintenanceExit {
-    fn drop(&mut self) {
-        self.0.close();
-    }
-}
-async fn maintenance_loop(state: &State) {
+async fn maintain(hub: Weak<RealtimeHub>, changed: Arc<Notify>, shutdown: CancellationToken) {
     loop {
-        let next = {
-            let Ok(mut d) = state.lock() else {
-                state.close();
-                return;
-            };
-            if d.phase != Phase::Running {
-                return;
-            }
-            let utc = SystemTime::now();
-            let mono = Instant::now();
-            State::prune(&mut d, utc, mono);
-            d.slots.values().map(|s| s.window.next(utc, mono)).min()
+        let Some(live) = hub.upgrade() else {
+            return;
         };
-        match next {
-            Some(end) => {
-                let _ = tokio::time::timeout_at(end.into(), state.changed.notified()).await;
+        let next = live.lock().expire(Instant::now());
+        // Hold no reference while waiting, so dropping the last handle closes the hub.
+        drop(live);
+        let lapse = async {
+            match next {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
             }
-            None => state.changed.notified().await,
+        };
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = changed.notified() => {}
+            () = lapse => {}
         }
     }
 }
 
-/// A publication identity, not permission for a later publication.
+/// One publication; dropping it withdraws the slot.
 pub struct RealtimePublisherHandle {
-    state: Arc<State>,
+    hub: Arc<RealtimeHub>,
     channel: PresenceChannel,
-    identity: Arc<PublicationIdentity>,
+    id: u64,
+    ended: watch::Receiver<Option<RealtimeHubError>>,
 }
 impl RealtimePublisherHandle {
+    /// This publication's slot, ending it first if it has lapsed.
+    fn slot<'a>(
+        &self,
+        state: &'a mut State,
+        now: Instant,
+    ) -> Result<&'a mut Slot, RealtimeHubError> {
+        if let Some(reason) = self.ended.borrow().clone() {
+            return Err(reason);
+        }
+        let live = match state.slots.get(&self.channel) {
+            Some(slot) if slot.id == self.id => slot.live(now).then_some(()).ok_or(slot.lapse(now)),
+            _ => return Err(RealtimeHubError::Superseded),
+        };
+        if let Err(reason) = live {
+            state.remove(&self.channel, reason.clone());
+            return Err(reason);
+        }
+        state
+            .slots
+            .get_mut(&self.channel)
+            .ok_or(RealtimeHubError::Superseded)
+    }
+    /// Replaces the snapshot and counts as an inbound frame.
     pub fn publish(
         &self,
         proof: NowChannelAccess,
         snapshot: NowSnapshotData,
     ) -> Result<(), RealtimeHubError> {
-        proof.check()?;
         if proof.channel() != &self.channel {
             return Err(RealtimeHubError::InvalidContext);
         }
         let snapshot = Arc::new(proof.filter_snapshot(snapshot)?);
-        let (utc, mono) = proof.authentication_expiry();
-        if let Some(reason) = self.identity.end_reason() {
-            return Err(reason);
-        }
-        let mut d = self.state.lock()?;
-        if let Some(reason) = self.identity.end_reason() {
-            return Err(reason);
-        }
-        State::running(&d)?;
-        State::prune(&mut d, SystemTime::now(), Instant::now());
-        if let Some(reason) = self.identity.end_reason() {
-            return Err(reason);
-        }
-        let slot = d
-            .slots
-            .get_mut(&self.channel)
-            .ok_or(RealtimeHubError::Superseded)?;
-        if !Arc::ptr_eq(&slot.identity, &self.identity) {
-            return Err(RealtimeHubError::Superseded);
-        }
-        if slot.issuer != proof.registered_owner().issuer()
-            || slot.subject != proof.registered_owner().subject()
-        {
+        let now = Instant::now();
+        let mut state = self.hub.open()?;
+        let slot = self.slot(&mut state, now)?;
+        if slot.owner != *proof.registered_owner() {
             return Err(RealtimeHubError::OwnerConflict);
         }
-        let heartbeat = Instant::now()
-            .checked_add(self.state.heartbeat)
-            .ok_or(RealtimeHubError::InvalidConfiguration)?;
-        proof.check()?;
         slot.snapshot = snapshot;
-        slot.window = Window {
-            utc,
-            mono,
-            heartbeat,
-        };
-        State::signal(&d, self.channel.project_id());
-        drop(d);
-        self.state.changed.notify_one();
+        slot.auth_expiry = proof.authentication_expiry();
+        slot.seen(now, self.hub.ttl);
+        state.signal(self.channel.project_id());
+        Ok(())
+    }
+    /// Records an inbound frame from the publisher (any frame, including Pong).
+    pub fn seen(&self) -> Result<(), RealtimeHubError> {
+        let now = Instant::now();
+        let mut state = self.hub.open()?;
+        self.slot(&mut state, now)?.seen(now, self.hub.ttl);
         Ok(())
     }
     pub fn check_active(&self) -> Result<(), RealtimeHubError> {
-        if let Some(reason) = self.identity.end_reason() {
-            return Err(reason);
-        }
-        let mut d = self.state.lock()?;
-        if let Some(reason) = self.identity.end_reason() {
-            return Err(reason);
-        }
-        State::running(&d)?;
-        State::prune(&mut d, SystemTime::now(), Instant::now());
-        if let Some(reason) = self.identity.end_reason() {
-            return Err(reason);
-        }
-        if d.slots
-            .get(&self.channel)
-            .is_some_and(|s| Arc::ptr_eq(&s.identity, &self.identity))
-        {
-            Ok(())
-        } else {
-            Err(RealtimeHubError::Superseded)
-        }
+        let mut state = self.hub.open()?;
+        self.slot(&mut state, Instant::now()).map(|_| ())
     }
     pub async fn wait_inactive(&self) -> RealtimeHubError {
-        let mut inactive = self.identity.inactive.subscribe();
-        loop {
-            if let Err(reason) = self.check_active() {
-                return reason;
-            }
-            if inactive.changed().await.is_err() {
-                return RealtimeHubError::Closed;
-            }
+        let mut ended = self.ended.clone();
+        match ended.wait_for(Option::is_some).await {
+            Ok(reason) => reason.clone().unwrap_or(RealtimeHubError::Closed),
+            Err(_) => RealtimeHubError::Closed,
         }
     }
 }
 impl Drop for RealtimePublisherHandle {
     fn drop(&mut self) {
-        self.state.remove(&self.channel, &self.identity);
+        let mut state = self.hub.lock();
+        if state
+            .slots
+            .get(&self.channel)
+            .is_some_and(|slot| slot.id == self.id)
+        {
+            state.remove(&self.channel, RealtimeHubError::Closed);
+        }
     }
 }
 
-/// Unit invalidations only. Every replay needs fresh actual authorization.
+/// Unit invalidations only. Every replay needs fresh authorization.
 pub struct RealtimeProjectSubscription {
-    state: Arc<State>,
+    hub: Arc<RealtimeHub>,
     project: String,
     receiver: Option<broadcast::Receiver<()>>,
 }
@@ -563,24 +444,11 @@ impl RealtimeProjectSubscription {
 impl Drop for RealtimeProjectSubscription {
     fn drop(&mut self) {
         self.receiver.take();
-        if let Ok(mut d) = self.state.lock() {
-            if d.groups
-                .get(&self.project)
-                .is_some_and(|sender| sender.receiver_count() == 0)
-                && !d
-                    .slots
-                    .keys()
-                    .any(|channel| channel.project_id() == self.project)
-            {
-                d.groups.remove(&self.project);
-            }
-        } else {
-            self.state.close();
-        }
+        self.hub.lock().prune_group(&self.project);
     }
 }
 
-/// Safe instance metadata; no raw snapshot getter or independently serializable view.
+/// Instance metadata; the snapshot is only reachable through the masked serialization.
 pub struct RealtimeHubInstance {
     channel: PresenceChannel,
     snapshot: Arc<NowSnapshotData>,
@@ -594,7 +462,7 @@ impl RealtimeHubInstance {
         self.channel.version()
     }
 }
-/// Retains both actual proof classes until the final serialization/send gate.
+/// A project view, serialized with the intersection of the project and channel read masks.
 pub struct RealtimeHubReplay {
     project: NowProjectAccess,
     channels: Vec<NowChannelAccess>,
@@ -607,22 +475,12 @@ impl RealtimeHubReplay {
     pub fn instances(&self) -> &[RealtimeHubInstance] {
         &self.instances
     }
-    pub fn check(&self) -> Result<(), RealtimeHubError> {
-        self.project.check()?;
-        for proof in &self.channels {
-            proof.check()?;
-        }
-        Ok(())
-    }
 }
 impl Serialize for RealtimeHubReplay {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::Error;
-        self.check().map_err(S::Error::custom)?;
         let mut view = serializer.serialize_struct("RealtimeHubReplay", 2)?;
         view.serialize_field("project_id", self.project_id())?;
         view.serialize_field("instances", &InstanceViews(self))?;
-        self.check().map_err(S::Error::custom)?;
         view.end()
     }
 }
@@ -664,7 +522,6 @@ impl Serialize for InstanceView<'_> {
 }
 broker_security::redacted!(
     RealtimeHub,
-    RealtimeHubMaintenance,
     RealtimePublisherHandle,
     RealtimeProjectSubscription,
     RealtimeHubInstance,
@@ -674,62 +531,33 @@ broker_security::redacted!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn configuration_and_utc_mono_clock_bounds() {
-        assert_eq!(
-            RealtimeHub::new(Duration::ZERO, NonZeroUsize::new(1).unwrap()).unwrap_err(),
-            RealtimeHubError::InvalidConfiguration
-        );
-        assert_eq!(
-            RealtimeHub::new(Duration::MAX, NonZeroUsize::new(1).unwrap()).unwrap_err(),
-            RealtimeHubError::InvalidConfiguration
-        );
-        assert_eq!(
-            RealtimeHub::new(
-                Duration::from_secs(1),
-                NonZeroUsize::new(usize::MAX).unwrap()
-            )
-            .unwrap_err(),
-            RealtimeHubError::InvalidConfiguration
-        );
-        let mono = Instant::now();
-        let utc = SystemTime::now();
-        let w = Window {
-            utc: utc + Duration::from_secs(3),
-            mono: mono + Duration::from_secs(3),
-            heartbeat: mono + Duration::from_secs(2),
-        };
-        assert!(w.active(SystemTime::UNIX_EPOCH, mono));
-        assert!(!w.active(SystemTime::UNIX_EPOCH, w.mono));
-        assert!(!w.active(w.utc, mono));
-        assert!(!w.active(utc, w.heartbeat));
-        assert_eq!(w.next(SystemTime::UNIX_EPOCH, mono), w.heartbeat);
-        let hub = RealtimeHub::new(Duration::from_secs(1), NonZeroUsize::new(1).unwrap()).unwrap();
-        assert_eq!(
-            hub.run_maintenance().unwrap_err(),
-            RealtimeHubError::InvalidConfiguration
-        );
-    }
     #[tokio::test]
-    async fn maintenance_owner_lifecycle_and_no_cycle() {
+    async fn configuration_and_close() {
+        for (ttl, capacity) in [
+            (Duration::ZERO, 1),
+            (Duration::MAX, 1),
+            (Duration::from_secs(1), usize::MAX),
+        ] {
+            assert!(RealtimeHub::new(ttl, NonZeroUsize::new(capacity).unwrap()).is_err());
+        }
         let hub = RealtimeHub::new(Duration::from_secs(1), NonZeroUsize::new(1).unwrap()).unwrap();
-        let weak = Arc::downgrade(&hub.state);
-        let guard = hub.run_maintenance().unwrap();
-        assert_eq!(
-            hub.run_maintenance().unwrap_err(),
-            RealtimeHubError::InvalidConfiguration
-        );
-        guard.shutdown().await.unwrap();
-        assert_eq!(hub.run_maintenance().unwrap_err(), RealtimeHubError::Closed);
+        let weak = Arc::downgrade(&hub);
+        assert!(!hub.is_closed());
+        hub.close().await;
+        assert!(hub.is_closed());
         drop(hub);
         assert!(weak.upgrade().is_none());
+        // Dropping an open hub stops its maintenance task.
         let hub = RealtimeHub::new(Duration::from_secs(1), NonZeroUsize::new(1).unwrap()).unwrap();
-        let guard = hub.run_maintenance().unwrap();
-        let state = Arc::downgrade(&hub.state);
-        drop(guard);
-        assert_eq!(hub.run_maintenance().unwrap_err(), RealtimeHubError::Closed);
+        let tasks = hub.tasks.clone();
         drop(hub);
-        tokio::task::yield_now().await;
-        assert!(state.upgrade().is_none());
+        tasks.close();
+        tokio::time::timeout(Duration::from_secs(1), tasks.wait())
+            .await
+            .unwrap();
+    }
+    #[test]
+    fn hub_needs_a_runtime() {
+        assert!(RealtimeHub::new(Duration::from_secs(1), NonZeroUsize::new(1).unwrap()).is_err());
     }
 }

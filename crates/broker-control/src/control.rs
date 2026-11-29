@@ -98,13 +98,13 @@ impl Principal {
             Self::Upstream(u) => u.expires_at,
         }
     }
-    /// Expiry on both clocks: the wall-clock instant and its monotonic equivalent now.
-    pub fn authentication_expiry(&self) -> (SystemTime, Instant) {
-        let utc = self.expires_at();
-        let left = utc
+    /// The token's `exp` as a monotonic instant, converted once from the wall clock now.
+    pub fn authentication_expiry(&self) -> tokio::time::Instant {
+        let left = self
+            .expires_at()
             .duration_since(SystemTime::now())
             .unwrap_or(Duration::ZERO);
-        (utc, Instant::now() + left)
+        tokio::time::Instant::now() + left
     }
     pub(crate) fn who(&self) -> Who<'_> {
         match self {

@@ -6,8 +6,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{BrokerAccessVerifier, Control, DbConfig, FlowLimits};
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{
-    InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig, RealtimeServerRuntime,
-    inventory_router, realtime_router,
+    InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig, RealtimeHub, inventory_router,
+    realtime_router,
 };
 use broker_security::{CredentialDigester, DigestLimits};
 use broker_test_support::server::Server;
@@ -183,9 +183,9 @@ async fn serve(
     signer: &Signer,
     heartbeat: Duration,
     timeout: Duration,
-) -> (Server, RealtimeServerRuntime) {
+) -> (Server, std::sync::Arc<RealtimeHub>) {
     let control = Arc::new(Control::clone(&f.store).with_native(Arc::new(signer.verifier())));
-    let runtime = RealtimeServerRuntime::new(heartbeat, n(32)).unwrap();
+    let runtime = RealtimeHub::new(heartbeat, n(32)).unwrap();
     let app = inventory_router(
         control.clone(),
         None,
@@ -211,7 +211,7 @@ async fn serve(
                 outbound_bytes: n(131072),
                 operation_timeout: timeout,
             },
-            &runtime,
+            runtime.clone(),
         )
         .unwrap(),
     );
@@ -549,7 +549,7 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
         http(&server, "GET", "absent", &token, None).await,
         (StatusCode::NOT_FOUND, json!({"error":{"code":"not_found"}}))
     );
-    runtime.shutdown().await.unwrap();
+    runtime.close().await;
     server.stop().await;
     f.store.close().await.unwrap();
     let reopened = open(&f.path).await;
@@ -627,7 +627,7 @@ async fn ws_uses_registered_channels_genuine_proofs_and_fresh_domain_masks() {
     writer.close(None).await.unwrap();
     empty(&mut reader).await;
     reader.close(None).await.unwrap();
-    runtime.shutdown().await.unwrap();
+    runtime.close().await;
     server.stop().await;
     f.store.close().await.unwrap();
 }
@@ -675,28 +675,30 @@ async fn heartbeat_and_new_publications_revalidate_committed_acl_and_registratio
         [],
     )
     .unwrap();
+    // A heartbeat re-authorizes the project only; the next publication meets the change.
     send(&mut reader, json!({"op":"heartbeat"})).await;
-    closed(&mut reader, "not_registered", 1008).await;
     publish(&mut writer, A, "main", "1000002").await;
     closed(&mut writer, "not_registered", 1008).await;
+    empty(&mut reader).await;
+    reader.close(None).await.unwrap();
     let (mut reader, view) = subscriber(&server, &token).await;
     assert_eq!(view["instances"], json!([]));
     reader.close(None).await.unwrap();
     assert_eq!(rows(&f.db(), "broker_instances"), 1);
     assert_eq!(rows(&f.db(), "broker_instance_project_versions"), 0);
-    runtime.shutdown().await.unwrap();
+    runtime.close().await;
     server.stop().await;
     f.store.close().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ping_pong_does_not_keep_data_alive_and_shutdown_joins_active_connections() {
+async fn transport_frames_keep_data_alive_and_shutdown_joins_active_connections() {
     let f = Fixture::new().await;
     let db = f.db();
     let signer = Signer::new();
     let token = signer.sign(&signer.claims());
     policy(&db, 7);
-    let heartbeat = Duration::from_millis(900);
-    let (server, runtime) = serve(&f, &signer, heartbeat, Duration::from_secs(3)).await;
+    let ttl = Duration::from_millis(900);
+    let (server, runtime) = serve(&f, &signer, ttl, Duration::from_secs(3)).await;
     assert_eq!(
         http(
             &server,
@@ -712,38 +714,36 @@ async fn ping_pong_does_not_keep_data_alive_and_shutdown_joins_active_connection
     let mut writer = publisher(&server, &token).await;
     let (mut reader, initial) = subscriber(&server, &token).await;
     assert_eq!(initial["instances"].as_array().unwrap().len(), 1);
-    tokio::time::sleep(heartbeat * 2 / 3).await;
-    publish(&mut writer, A, "main", "1000001").await;
-    let renewed = nonempty(&mut reader).await;
-    assert_eq!(renewed["instances"][0]["now"]["generated_at"], "1000001");
-    // Beyond the initial heartbeat, the accepted full replacement remains live.
-    tokio::time::sleep(heartbeat * 2 / 3).await;
-    send(&mut reader, json!({"op":"heartbeat"})).await;
-    let renewed = nonempty(&mut reader).await;
-    assert_eq!(renewed["instances"][0]["now"]["generated_at"], "1000001");
+    // Pings and pongs keep the publication live for three TTLs without a publication.
     let mut timer = tokio::time::interval(Duration::from_millis(50));
-    let deadline = tokio::time::Instant::now() + heartbeat * 3;
+    let deadline = tokio::time::Instant::now() + ttl * 3;
     let mut pong = false;
     loop {
         tokio::select! {
-            _=tokio::time::sleep_until(deadline)=>panic!("transport Ping/Pong renewed live DATA"),
-            _=timer.tick()=>writer.send(Message::Ping(Bytes::from_static(b"transport"))).await.unwrap(),
-            frame=writer.next()=>match frame {
-                Some(Ok(Message::Pong(_)))=>pong=true,
-                Some(Ok(Message::Text(text)))=>{assert_eq!(serde_json::from_str::<Value>(&text).unwrap(),json!({"type":"error","code":"closed"}));break;},
-                other=>panic!("unexpected ping lifecycle frame {other:?}"),
-            }
+            _ = tokio::time::sleep_until(deadline) => break,
+            _ = timer.tick() => writer.send(Message::Ping(Bytes::from_static(b"transport"))).await.unwrap(),
+            frame = writer.next() => match frame {
+                Some(Ok(Message::Pong(_))) => pong = true,
+                Some(Ok(Message::Ping(_))) => {}
+                other => panic!("unexpected publisher frame {other:?}"),
+            },
+            frame = reader.next() => match frame {
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                other => panic!("the view changed: {other:?}"),
+            },
         }
     }
     assert!(pong);
+    // Silence: the writer stops reading, so its slot lapses one TTL later.
     empty(&mut reader).await;
-    runtime.shutdown().await.unwrap();
-    assert!(!matches!(
-        tokio::time::timeout(Duration::from_secs(3), reader.next())
-            .await
-            .unwrap(),
-        Some(Ok(Message::Text(_)))
-    ));
+    closed(&mut writer, "closed", 1000).await;
+    // Closing the hub notifies and joins the remaining connections.
+    let closing = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.close().await }
+    });
+    closed(&mut reader, "closed", 1000).await;
+    closing.await.unwrap();
     assert_eq!(rows(&f.db(), "broker_instances"), 1);
     match connection(&server, &token).await {
         Err(WsError::Http(response)) => {
@@ -811,7 +811,7 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
         _ => panic!("wrong scope upgraded"),
     }
     writer.rollback().unwrap();
-    short_runtime.shutdown().await.unwrap();
+    short_runtime.close().await;
     drop(short_publisher);
     short.stop().await;
     assert_eq!(oracle(&db), before);
@@ -843,6 +843,6 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
     let mut ws = connection(&server, &token).await.unwrap();
     send(&mut ws, json!({"op":"subscribe","project_id":A})).await;
     closed(&mut ws, "closed", 1000).await;
-    runtime.shutdown().await.unwrap();
+    runtime.close().await;
     server.stop().await;
 }
