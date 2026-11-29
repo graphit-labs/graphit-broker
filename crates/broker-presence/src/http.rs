@@ -1,7 +1,6 @@
 //! HTTP helpers shared by the presence routers.
 use axum::{
     Json,
-    body::Body,
     extract::{FromRequest, FromRequestParts, OptionalFromRequestParts, Request},
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
@@ -92,12 +91,9 @@ pub(crate) async fn within<T>(
         .unwrap_or_else(|_| Err(Error::deadline()))
 }
 
-/// A JSON body of at most `limit` bytes: 413 `body_too_large`, otherwise 400 `invalid_json`.
-pub(crate) async fn json_body<T: DeserializeOwned>(
-    mut request: Request,
-    limit: usize,
-) -> Result<T, Error> {
-    axum::extract::DefaultBodyLimit::max(limit).apply(&mut request);
+/// A JSON body within the router's `DefaultBodyLimit`: beyond it 413 `body_too_large`,
+/// otherwise any rejection is 400 `invalid_json`.
+pub(crate) async fn json_body<T: DeserializeOwned>(request: Request) -> Result<T, Error> {
     match Json::<T>::from_request(request, &()).await {
         Ok(Json(value)) => Ok(value),
         Err(error) => Err(match error.status() {
@@ -170,38 +166,51 @@ pub(crate) fn oauth_error(status: StatusCode, code: &'static str) -> Response {
     (status, Json(OAuthError { error: code })).into_response()
 }
 
-#[derive(Serialize)]
-struct ModelErrorBody<'a> {
-    error: ModelErrorFields,
-    request_id: Option<&'a str>,
+/// A failure of the model routes (`/v1/embeddings`, `/v1/rerank`).
+#[derive(Clone, Copy)]
+pub(crate) enum ModelError {
+    Disabled,
+    Authentication,
+    Forbidden,
+    AuthorizationUnavailable,
+    InvalidJson,
+    InvalidRequest,
+    /// The body exceeds the route's byte limit.
+    BodyTooLarge,
+    /// The inputs exceed the service's input limits.
+    TooLarge,
+    Upstream,
 }
-#[derive(Serialize)]
-struct ModelErrorFields {
-    code: &'static str,
-    message: &'static str,
-}
-/// The `{"error":{"code","message"},"request_id"}` body of the model routes.
-pub(crate) fn model_error(
-    status: StatusCode,
-    code: &'static str,
-    message: &'static str,
-    request_id: Option<&str>,
-) -> Response {
-    let body = serde_json::to_vec(&ModelErrorBody {
-        error: ModelErrorFields { code, message },
-        request_id,
-    })
-    .expect("static error envelope serializes");
-    let mut response = Response::new(Body::from(body));
-    *response.status_mut() = status;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    if status == StatusCode::UNAUTHORIZED {
-        return challenge(response, "Bearer");
+impl ModelError {
+    /// A model admission failure as the caller sees it.
+    pub(crate) fn admission(error: Error) -> Self {
+        match (error.kind, error.code) {
+            (_, "forbidden") => Self::Forbidden,
+            (ErrorKind::Unauthenticated, _) | (_, "insufficient_scope") => Self::Authentication,
+            _ => Self::AuthorizationUnavailable,
+        }
     }
-    response
+}
+impl IntoResponse for ModelError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Disabled => Error::not_found("capability_disabled", "the service is disabled"),
+            Self::Authentication => Error::unauthorized(),
+            Self::Forbidden => Error::denied(),
+            Self::AuthorizationUnavailable => {
+                Error::unavailable("authorization_unavailable", "authorization is unavailable")
+            }
+            Self::InvalidJson => Error::invalid("invalid_json", "the request body is not valid"),
+            Self::InvalidRequest => Error::invalid("invalid_request", "invalid request"),
+            Self::BodyTooLarge => Error::invalid("body_too_large", "the request body is too large")
+                .with_status(StatusCode::PAYLOAD_TOO_LARGE),
+            Self::TooLarge => {
+                Error::invalid("request_too_large", "the inputs exceed the input limit")
+            }
+            Self::Upstream => Error::unavailable("upstream_failed", "the model provider failed"),
+        }
+        .into_response()
+    }
 }
 
 /// HTTP dates end before the year 10000.

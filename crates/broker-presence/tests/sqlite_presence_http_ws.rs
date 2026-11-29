@@ -6,8 +6,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{BrokerAccessVerifier, Control, DbConfig, FlowLimits};
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{
-    InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig, RealtimeHub, inventory_router,
-    realtime_router,
+    InventoryPublishConfig, RealtimeHttpConfig, RealtimeHub, inventory_router, realtime_router,
 };
 use broker_security::{CredentialDigester, DigestLimits};
 use broker_test_support::server::Server;
@@ -194,11 +193,6 @@ async fn serve(
             body_bytes: n(65536),
             request_timeout: timeout,
         },
-        InventoryReadConfig {
-            required_scopes: vec!["presence-sdk".into()],
-            request_timeout: timeout,
-        },
-        None,
     )
     .unwrap()
     .merge(
@@ -249,10 +243,12 @@ async fn http(
         .await
         .unwrap();
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let status = response.status();
+    if status != StatusCode::NO_CONTENT {
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    }
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+    let mut value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     // Compare error codes; the human message is not part of these contracts.
     if let Some(error) = value.get_mut("error").and_then(Value::as_object_mut) {
         error.remove("message");
@@ -357,8 +353,7 @@ async fn publisher(server: &Server, raw: &str) -> Socket {
     let mut socket = connection(server, raw).await.unwrap();
     publish(&mut socket, A, "main", "1000000").await;
     let welcome = receive(&mut socket).await;
-    assert_eq!(welcome["type"], "welcome");
-    assert_eq!(welcome.as_object().unwrap().len(), 2);
+    assert_eq!(welcome, json!({"type":"welcome"}));
     socket
 }
 async fn subscriber(server: &Server, raw: &str) -> (Socket, Value) {
@@ -428,11 +423,9 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
         Some(input(&[A], &["main"])),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(created["change"], "created");
-    assert_eq!(created.as_object().unwrap().len(), 4);
+    assert_eq!((status, created), (StatusCode::NO_CONTENT, Value::Null));
     let before = oracle(&db);
-    let (status, unchanged) = http(
+    let (status, _) = http(
         &server,
         "PUT",
         "station",
@@ -440,9 +433,7 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
         Some(input(&[A], &["main"])),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(unchanged["change"], "unchanged");
-    assert_eq!(unchanged["created_at"], created["created_at"]);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(oracle(&db), before);
     assert_eq!(
         http(
@@ -464,7 +455,7 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
         &["presence:publish", "presence:read"],
         &[B],
     );
-    let (status, updated) = http(
+    let (status, _) = http(
         &server,
         "PUT",
         "station",
@@ -472,32 +463,26 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
         Some(input(&[B, A], &["main", "branch/ação"])),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(updated["change"], "updated");
-    assert_eq!(updated["created_at"], created["created_at"]);
-    let (status, read) = http(&server, "GET", "station", &token, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(read["projects"].as_array().unwrap().len(), 2);
-    assert_eq!(read["projects"][0]["project_id"], A);
-    assert!(read.get("owner").is_none());
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(rows(&db, "broker_instance_project_versions"), 4);
     let full = oracle(&db);
     db.execute_batch("DELETE FROM resource_grants WHERE id='b'; UPDATE resource_acl_state SET revision=revision+1")
         .unwrap();
     assert_eq!(
-        http(&server, "GET", "station", &token, None).await,
+        http(
+            &server,
+            "PUT",
+            "station",
+            &token,
+            Some(input(&[A, B], &["main"]))
+        )
+        .await,
         (StatusCode::FORBIDDEN, json!({"error":{"code":"forbidden"}}))
     );
     assert_eq!(oracle(&db), full);
     let mut foreign = signer.claims();
     foreign["sub"] = json!(SUBJECT.to_uppercase());
     let foreign = signer.sign(&foreign);
-    assert_eq!(
-        http(&server, "GET", "station", &foreign, None).await,
-        (
-            StatusCode::CONFLICT,
-            json!({"error":{"code":"owner_conflict"}})
-        )
-    );
     assert_eq!(
         http(
             &server,
@@ -532,22 +517,7 @@ async fn http_registration_and_own_reads_require_whole_current_policy_and_litera
         http(&server, "PUT", "station", &token, Some(input(&[], &[])))
             .await
             .0,
-        StatusCode::OK
-    );
-    let (status, read) = http(&server, "GET", "station", &token, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(read["projects"], json!([]));
-    db.execute_batch(
-        "DELETE FROM grant_capabilities WHERE grant_id='any' AND value='presence:read'; UPDATE resource_acl_state SET revision=revision+1",
-    )
-    .unwrap();
-    assert_eq!(
-        http(&server, "GET", "station", &token, None).await.0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        http(&server, "GET", "absent", &token, None).await,
-        (StatusCode::NOT_FOUND, json!({"error":{"code":"not_found"}}))
+        StatusCode::NO_CONTENT
     );
     runtime.close().await;
     server.stop().await;
@@ -576,7 +546,7 @@ async fn ws_uses_registered_channels_genuine_proofs_and_fresh_domain_masks() {
         )
         .await
         .0,
-        StatusCode::CREATED
+        StatusCode::NO_CONTENT
     );
     let mut viewer = signer.claims();
     viewer["sub"] = json!("viewer");
@@ -632,7 +602,7 @@ async fn ws_uses_registered_channels_genuine_proofs_and_fresh_domain_masks() {
     f.store.close().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn heartbeat_and_new_publications_revalidate_committed_acl_and_registration() {
+async fn replays_and_new_publications_revalidate_committed_acl_and_registration() {
     let f = Fixture::new().await;
     let db = f.db();
     let signer = Signer::new();
@@ -650,18 +620,19 @@ async fn heartbeat_and_new_publications_revalidate_committed_acl_and_registratio
         )
         .await
         .0,
-        StatusCode::CREATED
+        StatusCode::NO_CONTENT
     );
     let mut writer = publisher(&server, &token).await;
     let (mut reader, view) = subscriber(&server, &token).await;
     assert_eq!(view["instances"].as_array().unwrap().len(), 1);
     clear(&db);
     grant(&db, "pub", "authenticated", "", &["presence:publish"], &[A]);
-    send(&mut reader, json!({"op":"heartbeat"})).await;
+    // The publication's replay re-authorizes the subscription and refuses it.
+    publish(&mut writer, A, "main", "1000001").await;
     closed(&mut reader, "forbidden", 1008).await;
     clear(&db);
     grant(&db, "read", "authenticated", "", &["presence:read"], &[A]);
-    publish(&mut writer, A, "main", "1000001").await;
+    publish(&mut writer, A, "main", "1000002").await;
     closed(&mut writer, "forbidden", 1008).await;
     let (mut reader, view) = subscriber(&server, &token).await;
     assert_eq!(view["instances"], json!([]));
@@ -675,8 +646,7 @@ async fn heartbeat_and_new_publications_revalidate_committed_acl_and_registratio
         [],
     )
     .unwrap();
-    // A heartbeat re-authorizes the project only; the next publication meets the change.
-    send(&mut reader, json!({"op":"heartbeat"})).await;
+    // Re-authorization covers the project only; the next publication meets the change.
     publish(&mut writer, A, "main", "1000002").await;
     closed(&mut writer, "not_registered", 1008).await;
     empty(&mut reader).await;
@@ -709,7 +679,7 @@ async fn transport_frames_keep_data_alive_and_shutdown_joins_active_connections(
         )
         .await
         .0,
-        StatusCode::CREATED
+        StatusCode::NO_CONTENT
     );
     let mut writer = publisher(&server, &token).await;
     let (mut reader, initial) = subscriber(&server, &token).await;
@@ -773,7 +743,7 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
         )
         .await
         .0,
-        StatusCode::CREATED
+        StatusCode::NO_CONTENT
     );
     let before = oracle(&db);
     let (short, short_runtime) = serve(
@@ -803,7 +773,7 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        http(&server, "GET", "station", "invalid", None).await.0,
+        http(&server, "PUT", "station", "invalid", None).await.0,
         StatusCode::UNAUTHORIZED
     );
     match connection(&server, &scope).await {
@@ -824,7 +794,14 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
         &["[bad"],
     );
     assert_eq!(
-        http(&server, "GET", "station", &token, None).await,
+        http(
+            &server,
+            "PUT",
+            "station",
+            &token,
+            Some(input(&[A], &["main"]))
+        )
+        .await,
         (
             StatusCode::SERVICE_UNAVAILABLE,
             json!({"error":{"code":"invalid_policy"}})
@@ -834,7 +811,14 @@ async fn scopes_limits_original_and_closed_storage_keep_finite_consumer_outcomes
         .unwrap();
     f.store.close().await.unwrap();
     assert_eq!(
-        http(&server, "GET", "station", &token, None).await,
+        http(
+            &server,
+            "PUT",
+            "station",
+            &token,
+            Some(input(&[A], &["main"]))
+        )
+        .await,
         (
             StatusCode::SERVICE_UNAVAILABLE,
             json!({"error":{"code":"closed"}})

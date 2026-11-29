@@ -1,17 +1,18 @@
 //! `POST /v1/embeddings`: authenticated, cached embeddings from the configured provider.
 mod request;
 
+use crate::http::ModelError as WireError;
 use axum::{
     Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
-    response::Response,
+    http::{HeaderValue, header},
+    response::{IntoResponse, Response},
     routing::post,
 };
 use broker_control::{
     Control, EmbeddingCacheEntry, EmbeddingCacheKey, EmbeddingCacheLimits,
-    EmbeddingCacheProvenance, Error, ErrorKind, ModelAdmission, ModelKind, new_admin_request_id,
+    EmbeddingCacheProvenance, Error, ModelAdmission, ModelKind,
 };
 use broker_models::{EmbeddingBackend, InputType};
 use serde::Serialize;
@@ -27,8 +28,6 @@ use std::{
 
 #[derive(Clone)]
 pub struct EmbeddingsHttpConfig {
-    /// Revision of the service configuration, separate from model provenance.
-    pub revision: String,
     pub model: String,
     pub model_revision: String,
     pub recipe: String,
@@ -52,8 +51,26 @@ struct EmbeddingsState {
     control: Arc<Control>,
     config: EmbeddingsHttpConfig,
     backend: Arc<EmbeddingBackend>,
-    revision_header: HeaderValue,
-    dimensions_header: HeaderValue,
+    space_id: HeaderValue,
+}
+impl EmbeddingsHttpConfig {
+    /// The vector space identity: SHA-256 over the model, its revision, the recipe and the
+    /// dimensions, in lowercase hex. Graphit Code derives the same value for its vectors.
+    pub fn space_id(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update(b"graphit.embedding.vector-space.v1\0");
+        for value in [
+            "graphit-embeddings-v1",
+            &self.model,
+            &self.model_revision,
+            &self.recipe,
+        ] {
+            hash.update((value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        }
+        hash.update((self.dimensions.get() as u32).to_le_bytes());
+        hex::encode(hash.finalize())
+    }
 }
 /// `POST /v1/embeddings`, with the embedding cache in the control's database.
 pub fn embeddings_router(
@@ -68,7 +85,6 @@ pub fn embeddings_router(
                 || value.trim() != value.as_str()
                 || value.chars().any(char::is_control)
         })
-        || config.revision.trim().is_empty()
         || !crate::http::valid_timeout(config.request_timeout)
         || config.dimensions != config.cache_limits.dimensions
         || config.dimensions.get() != backend.dimensions()
@@ -94,15 +110,13 @@ pub fn embeddings_router(
         .protocol()
         .len()
         .checked_add(backend.model().len())
-        .and_then(|n| n.checked_add(config.revision.len()))
+        .and_then(|n| n.checked_add(config.model_revision.len()))
         .and_then(|n| n.checked_add("document".len()))
         .ok_or_else(broker_control::Error::configuration)?;
     if metadata > config.cache_limits.metadata_bytes.get() {
         return Err(broker_control::Error::configuration());
     }
-    let revision_header = HeaderValue::from_str(&config.revision)
-        .map_err(|_| broker_control::Error::configuration())?;
-    let dimensions_header = HeaderValue::from_str(&config.dimensions.to_string())
+    let space_id = HeaderValue::from_str(&config.space_id())
         .map_err(|_| broker_control::Error::configuration())?;
     config
         .cache_limits
@@ -112,8 +126,7 @@ pub fn embeddings_router(
         control: Arc::new(control.with_timeout(config.request_timeout)),
         config,
         backend,
-        revision_header,
-        dimensions_header,
+        space_id,
     };
     Ok(Router::new()
         .route("/v1/embeddings", post(handle))
@@ -123,85 +136,13 @@ pub fn disabled_embeddings_router() -> Router {
     Router::new().route("/v1/embeddings", post(disabled))
 }
 async fn disabled() -> Response {
-    error_response(WireError::Disabled, new_admin_request_id().ok().as_deref())
+    WireError::Disabled.into_response()
 }
 
-#[derive(Clone, Copy)]
-enum WireError {
-    Disabled,
-    Authentication,
-    Forbidden,
-    AuthorizationUnavailable,
-    InvalidJson,
-    InvalidRequest,
-    TooLarge,
-    Upstream,
-}
-impl WireError {
-    fn fields(self) -> (StatusCode, &'static str, &'static str) {
-        match self {
-            Self::Disabled => (
-                StatusCode::NOT_FOUND,
-                "capability_disabled",
-                "Embeddings are disabled",
-            ),
-            Self::Authentication => (
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                "Authentication failed",
-            ),
-            Self::Forbidden => (
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                "Embeddings are forbidden",
-            ),
-            Self::AuthorizationUnavailable => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "authorization_unavailable",
-                "Authorization is unavailable",
-            ),
-            Self::InvalidJson => (
-                StatusCode::BAD_REQUEST,
-                "invalid_json",
-                "Invalid JSON request",
-            ),
-            Self::InvalidRequest => (
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "Invalid embeddings request",
-            ),
-            Self::TooLarge => (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request_too_large",
-                "Embeddings request exceeds the input limit",
-            ),
-            Self::Upstream => (
-                StatusCode::BAD_GATEWAY,
-                "upstream_failed",
-                "Embeddings failed",
-            ),
-        }
-    }
-}
-fn error_response(error: WireError, request_id: Option<&str>) -> Response {
-    let (status, code, message) = error.fields();
-    crate::http::model_error(status, code, message, request_id)
-}
-fn admission_error(error: Error) -> WireError {
-    match (error.kind, error.code) {
-        (_, "forbidden") => WireError::Forbidden,
-        (ErrorKind::Unauthenticated, _) | (_, "insufficient_scope") => WireError::Authentication,
-        _ => WireError::AuthorizationUnavailable,
-    }
-}
 async fn handle(State(state): State<Arc<EmbeddingsState>>, request: Request) -> Response {
-    let request_id = match new_admin_request_id() {
-        Ok(id) => id,
-        Err(_) => return error_response(WireError::Upstream, None),
-    };
     let original = Instant::now() + state.config.request_timeout;
     let result = serve(&state, request, original).await;
-    result.unwrap_or_else(|error| error_response(error, Some(&request_id)))
+    result.unwrap_or_else(IntoResponse::into_response)
 }
 async fn serve(
     state: &EmbeddingsState,
@@ -221,7 +162,7 @@ async fn serve(
             original,
         )
         .await
-        .map_err(admission_error)?;
+        .map_err(WireError::admission)?;
     check_owner(&state.backend, &mut proof)?;
     if state.backend.closed() {
         return Err(WireError::Upstream);
@@ -234,12 +175,12 @@ async fn serve(
     check_owner(&state.backend, &mut proof)?;
     let bytes = read
         .map_err(|_| WireError::Upstream)?
-        .map_err(|_| WireError::TooLarge)?;
+        .map_err(|_| WireError::BodyTooLarge)?;
     let request = request::decode(&bytes, &state.config, &mut proof)?;
     pipeline(state, request, proof).await
 }
 fn check(proof: &mut ModelAdmission) -> Result<(), WireError> {
-    proof.check().map_err(admission_error)
+    proof.check().map_err(WireError::admission)
 }
 fn check_owner(backend: &EmbeddingBackend, proof: &mut ModelAdmission) -> Result<(), WireError> {
     check(proof)?;
@@ -255,7 +196,6 @@ fn namespace(state: &EmbeddingsState, input: InputType) -> [u8; 32] {
         state.backend.protocol(),
         state.backend.source_identity(),
         state.backend.model(),
-        &state.config.revision,
         &state.config.model,
         &state.config.model_revision,
         &state.config.recipe,
@@ -353,7 +293,7 @@ async fn pipeline(
             }
             let provenance = EmbeddingCacheProvenance {
                 provider: state.backend.protocol(),
-                revision: &state.config.revision,
+                revision: &state.config.model_revision,
                 model: state.backend.model(),
                 input_type: input_name(request.input_type),
             };
@@ -398,13 +338,7 @@ async fn pipeline(
     let response = Success {
         object: "list",
         data,
-        graphit: Metadata {
-            revision: &state.config.revision,
-            model: &state.config.model,
-            model_revision: &state.config.model_revision,
-            recipe: &state.config.recipe,
-            dimensions: state.config.dimensions.get(),
-        },
+        model: &state.config.model,
         usage: match usage.as_slice() {
             [] => None,
             [one] => Some(ObservedUsage::Single(one)),
@@ -428,14 +362,9 @@ async fn pipeline(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
-    response.headers_mut().insert(
-        "x-graphit-embedding-revision",
-        state.revision_header.clone(),
-    );
-    response.headers_mut().insert(
-        "x-graphit-embedding-dimensions",
-        state.dimensions_header.clone(),
-    );
+    response
+        .headers_mut()
+        .insert("x-graphit-space-id", state.space_id.clone());
     response.headers_mut().insert(
         "x-graphit-cache",
         HeaderValue::from_static(if hit { "HIT" } else { "MISS" }),
@@ -468,7 +397,7 @@ fn cache_result<T>(result: Result<T, Error>, proof: &mut ModelAdmission) -> Resu
 struct Success<'a> {
     object: &'static str,
     data: Vec<EmbeddingRow<'a>>,
-    graphit: Metadata<'a>,
+    model: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<ObservedUsage<'a>>,
 }
@@ -483,14 +412,6 @@ struct EmbeddingRow<'a> {
     object: &'static str,
     embedding: &'a [f32],
     index: usize,
-}
-#[derive(Serialize)]
-struct Metadata<'a> {
-    revision: &'a str,
-    model: &'a str,
-    model_revision: &'a str,
-    recipe: &'a str,
-    dimensions: usize,
 }
 struct BoundedWriter<'a> {
     bytes: Vec<u8>,
@@ -519,5 +440,39 @@ impl Write for BoundedWriter<'_> {
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pinned with Graphit Code: the same inputs give the same vector space identity.
+    #[test]
+    fn space_id_matches_the_client_formula() {
+        let limits = EmbeddingCacheLimits {
+            dimensions: NonZeroUsize::new(768).unwrap(),
+            max_entries: NonZeroUsize::new(1).unwrap(),
+            vector_json_bytes: NonZeroUsize::new(1).unwrap(),
+            metadata_bytes: NonZeroUsize::new(1).unwrap(),
+        };
+        let config = EmbeddingsHttpConfig {
+            model: "embeddinggemma-2".into(),
+            model_revision: "r1".into(),
+            recipe: "gemma-retrieval".into(),
+            dimensions: limits.dimensions,
+            max_batch: limits.max_entries,
+            max_input_bytes: limits.max_entries,
+            request_body_bytes: limits.max_entries,
+            response_body_bytes: limits.max_entries,
+            request_timeout: Duration::from_secs(1),
+            local_audience: "api".into(),
+            required_scopes: Vec::new(),
+            cache_limits: limits,
+        };
+        assert_eq!(
+            config.space_id(),
+            "9764a330bf9106bd5ac7911874dad4430bd01fbdc24914a76757ff61bf9abae3"
+        );
     }
 }

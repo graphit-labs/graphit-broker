@@ -78,8 +78,7 @@ fn failure(error: HubCatalogError) -> Error {
         HubCatalogError::InvalidMetadata => Error::unavailable(
             "invalid_project_metadata",
             "stored project metadata is invalid",
-        )
-        .with_status(axum::http::StatusCode::BAD_GATEWAY),
+        ),
         HubCatalogError::Storage => {
             Error::unavailable("catalog_unavailable", "the catalog is unavailable")
         }

@@ -972,7 +972,7 @@ async fn broker_admin_upstream_bearer_http_contract() {
     let token = op.sign(&op.claims(), "rotated-key", "at+jwt");
     assert_eq!(
         admin(addr, &token).await.status(),
-        504,
+        503,
         "one captured discovery/JWKS deadline"
     );
     op.delay(Duration::ZERO);

@@ -133,10 +133,9 @@ async fn hub_catalog_s3_short_truncated_page_continues_after_prefix_skip() {
     .await;
     assert_eq!(prefix.status, StatusCode::OK);
     assert_eq!(
-        prefix.json["projects"],
-        json!([{"id":B,"name":"beta-project"}])
+        prefix.json,
+        json!({"projects":[{"id":B,"name":"beta-project"}]})
     );
-    assert!(prefix.json["next_cursor"].is_null());
     let first = exchange(
         server.address,
         "GET",
@@ -162,8 +161,7 @@ async fn hub_catalog_s3_short_truncated_page_continues_after_prefix_skip() {
     )
     .await;
     assert_eq!(second.status, StatusCode::OK);
-    assert_eq!(second.json["projects"], prefix.json["projects"]);
-    assert!(second.json["next_cursor"].is_null());
+    assert_eq!(second.json, prefix.json);
     server.stop().await;
     backend.stop().await;
     store.close().await.unwrap();

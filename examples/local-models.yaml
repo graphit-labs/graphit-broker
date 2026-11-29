@@ -18,7 +18,6 @@ auth:
 services:
   embeddings:
     enabled: true
-    revision: local-embeddings
     max_batch: 16
     request_timeout: 45s
     required_scopes: []
@@ -52,7 +51,6 @@ services:
         max_tokens: 8192
   rerank:
     enabled: true
-    revision: local-rerank
     max_batch: 16
     request_timeout: 45s
     required_scopes: []

@@ -3,15 +3,13 @@ use super::embeddings_config::{
     Local, Upstream, declared_metadata, local_model, nz, remote_embeddings, remote_view, required,
 };
 use super::*;
-use broker_models::{GraphitService, RemoteRerank, RerankBackend};
+use broker_models::{RemoteRerank, RerankBackend};
 use broker_presence::RerankHttpConfig;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Rerank {
     #[serde(default = "super::enabled")]
     pub(super) enabled: bool,
-    #[serde(default)]
-    revision: String,
     #[serde(default)]
     max_documents: usize,
     #[serde(default)]
@@ -91,7 +89,7 @@ impl Rerank {
         let mut u = required(self.upstream)?;
         u.protocol = u.protocol.trim().to_ascii_lowercase();
         let graphit = u.protocol == "graphit-rerank-v1";
-        if !graphit && (u.service_revision.is_some() || u.max_documents.is_some()) {
+        if !graphit && u.max_documents.is_some() {
             return Err(ServerError::Configuration);
         }
         let cosine = embedding(&u.protocol);
@@ -100,7 +98,7 @@ impl Rerank {
         }
         let local = u.protocol == "gguf-bge-reranker-v2-m3";
         u.check_kind(local)?;
-        let (backend, revision, model, model_revision, recipe, mut view) = if local {
+        let (backend, model, model_revision, recipe, mut view) = if local {
             if u.model.trim().is_empty() {
                 return Err(ServerError::Configuration);
             }
@@ -113,24 +111,8 @@ impl Rerank {
             } = local_model(u, base, false)?;
             let backend =
                 RerankBackend::local(model, &identity).map_err(|_| ServerError::Configuration)?;
-            let prefix = match self.revision.trim() {
-                "" => manifest.id.as_str(),
-                revision => revision,
-            };
-            let digest = backend.local_identity().ok_or(ServerError::Configuration)?;
-            let revision = format!("{prefix}@sha256:{digest}");
-            (
-                backend,
-                revision,
-                manifest.id,
-                manifest.revision,
-                recipe,
-                view,
-            )
+            (backend, manifest.id, manifest.revision, recipe, view)
         } else {
-            if self.revision.trim().is_empty() {
-                return Err(ServerError::Configuration);
-            }
             let mut view = remote_view(&u, base)?;
             let model = declared_metadata(u.model.clone())?;
             let model_revision = declared_metadata(required(u.model_revision.take())?)?;
@@ -154,20 +136,10 @@ impl Rerank {
                     max_input_bytes: request.get(),
                 };
                 if graphit {
-                    let service_revision = declared_metadata(required(u.service_revision)?)?;
                     let max_documents = required(u.max_documents)?;
                     presence_sql_cap(max_documents)?;
-                    view["service_revision"] = serde_json::json!(service_revision);
                     view["max_documents"] = serde_json::json!(max_documents);
-                    RerankBackend::graphit(
-                        remote,
-                        GraphitService {
-                            model_revision: model_revision.clone(),
-                            recipe: recipe.clone(),
-                            service_revision,
-                            max_documents: max_documents.get(),
-                        },
-                    )
+                    RerankBackend::graphit(remote, max_documents.get())
                 } else {
                     RerankBackend::remote(remote)
                 }
@@ -178,17 +150,13 @@ impl Rerank {
             } else {
                 model
             };
-            (backend, self.revision, model, model_revision, recipe, view)
+            (backend, model, model_revision, recipe, view)
         };
         view["protocol"] = serde_json::json!(backend.protocol());
-        if timeout.is_zero()
-            || Instant::now().checked_add(cache_ttl).is_none()
-            || axum::http::HeaderValue::from_str(&revision).is_err()
-        {
+        if timeout.is_zero() || Instant::now().checked_add(cache_ttl).is_none() {
             return Err(ServerError::Configuration);
         }
         let http = RerankHttpConfig {
-            revision: revision.clone(),
             model: model.clone(),
             model_revision: model_revision.clone(),
             recipe: recipe.clone(),
@@ -202,7 +170,7 @@ impl Rerank {
             cache_ttl,
             cache_entries,
         };
-        let view = serde_json::json!({"enabled":true,"revision":revision,"model":model,"model_revision":model_revision,"recipe":recipe,"max_documents":docs,"max_document_bytes":docbytes,"max_batch":batch,"dimensions":self.dimensions,"request_timeout":admin_config_view::Time(timeout),"required_scopes":scopes,"request_body_bytes":request,"response_body_bytes":response,"identity_json_bytes":identity,"grants_json_bytes":grants,"cache":{"ttl":admin_config_view::Time(cache_ttl),"max_entries":cache_entries},"upstream":view});
+        let view = serde_json::json!({"enabled":true,"model":model,"model_revision":model_revision,"recipe":recipe,"max_documents":docs,"max_document_bytes":docbytes,"max_batch":batch,"dimensions":self.dimensions,"request_timeout":admin_config_view::Time(timeout),"required_scopes":scopes,"request_body_bytes":request,"response_body_bytes":response,"identity_json_bytes":identity,"grants_json_bytes":grants,"cache":{"ttl":admin_config_view::Time(cache_ttl),"max_entries":cache_entries},"upstream":view});
         Ok(PreparedRerank {
             http,
             backend: Arc::new(backend),
@@ -217,9 +185,9 @@ mod tests {
     use serde_json::{Value, json};
     fn remote() -> Value {
         json!({
-        "enabled":true,"revision":"rerank-route-v1","max_batch":2,"required_scopes":[],
+        "enabled":true,"max_batch":2,"required_scopes":[],
         "request_body_bytes":8192,"response_body_bytes":8192,"identity_json_bytes":8192,"grants_json_bytes":16384,
-        "upstream":{"protocol":"graphit-rerank-v1","service_revision":"upstream-service-v7","max_documents":8,"model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1","url":"http://127.0.0.1:19091/rerank","api_key":"private-config-canary",
+        "upstream":{"protocol":"graphit-rerank-v1","max_documents":8,"model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1","url":"http://127.0.0.1:19091/rerank","api_key":"private-config-canary",
         "transport":{"request_body_bytes":8192,"response_body_bytes":8192,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"30s","max_certificates":8,"max_certificate_bytes":65536,"allow_loopback_http":true}}
         })
     }
@@ -245,7 +213,6 @@ mod tests {
         let example = include_str!("../tests/fixtures/rerank.yaml");
         let example: Value = serde_saphyr::from_str(example).unwrap();
         let documented = parse(example["services"]["rerank"].clone()).unwrap();
-        assert_eq!(documented.http.revision, "rerank-route-v1");
         assert_eq!(documented.http.max_documents.get(), 1000);
         documented.backend.stop();
         for protocol in [
@@ -261,7 +228,6 @@ mod tests {
             v["upstream"]["protocol"] = json!(protocol);
             if v["upstream"]["protocol"] != "graphit-rerank-v1" {
                 let upstream = v["upstream"].as_object_mut().unwrap();
-                upstream.remove("service_revision");
                 upstream.remove("max_documents");
             }
             v["upstream"]["model"] = json!("fixture-model");
@@ -284,7 +250,6 @@ mod tests {
             v["upstream"]["protocol"] = json!(protocol);
             if v["upstream"]["protocol"] != "graphit-rerank-v1" {
                 let upstream = v["upstream"].as_object_mut().unwrap();
-                upstream.remove("service_revision");
                 upstream.remove("max_documents");
             }
             v["upstream"]["model"] = json!("fixture-model");
@@ -315,7 +280,7 @@ mod tests {
                 0 => v["upstream"]["protocol"] = json!("unsupported"),
                 1 => v["upstream"]["device"] = json!("cpu"),
                 2 => v["upstream"]["api_key_header"] = json!("Content-Length"),
-                3 => v["revision"] = json!(" "),
+                3 => v["revision"] = json!("rerank-route-v1"),
                 4 => v["request_timeout"] = json!("0s"),
                 5 => v["dimensions"] = json!(2),
                 6 => v["upstream"]["protocol"] = json!("openai"),
@@ -343,19 +308,12 @@ mod tests {
 
     #[tokio::test]
     async fn graphit_upstream_descriptor_is_explicit_and_separate_from_outer_service() {
-        for field in ["service_revision", "max_documents"] {
-            let mut document = remote();
-            document["upstream"].as_object_mut().unwrap().remove(field);
-            assert!(
-                matches!(parse(document), Err(ServerError::Configuration)),
-                "{field}"
-            );
-        }
-        for value in [json!(""), json!(" padded "), json!("invalid\nvalue")] {
-            let mut document = remote();
-            document["upstream"]["service_revision"] = value;
-            assert!(matches!(parse(document), Err(ServerError::Configuration)));
-        }
+        let mut document = remote();
+        document["upstream"]
+            .as_object_mut()
+            .unwrap()
+            .remove("max_documents");
+        assert!(matches!(parse(document), Err(ServerError::Configuration)));
         let mut document = remote();
         document["upstream"]["max_documents"] = json!(0);
         assert!(matches!(parse(document), Err(ServerError::Configuration)));
@@ -363,12 +321,7 @@ mod tests {
         document["upstream"]["protocol"] = json!("cohere");
         assert!(matches!(parse(document), Err(ServerError::Configuration)));
         let prepared = parse(remote()).unwrap();
-        assert_eq!(prepared.http.revision, "rerank-route-v1");
         assert_eq!(prepared.http.max_documents.get(), 1000);
-        assert_eq!(
-            prepared.view["upstream"]["service_revision"],
-            "upstream-service-v7"
-        );
         assert_eq!(prepared.view["upstream"]["max_documents"], 8);
         prepared.backend.stop();
     }
@@ -412,7 +365,6 @@ mod tests {
         value["dimensions"] = json!(2);
         value["upstream"]["protocol"] = json!("gemini");
         let upstream = value["upstream"].as_object_mut().unwrap();
-        upstream.remove("service_revision");
         upstream.remove("max_documents");
         value["upstream"]["model"] = json!("gemini-embedding-2-preview");
         value["upstream"]["url"] = json!(endpoint);
@@ -456,7 +408,6 @@ mod tests {
             }
         }
         let prepared = parse(remote()).unwrap();
-        assert_ne!(prepared.http.revision, prepared.http.model_revision);
         assert!(!prepared.http.model.is_empty());
         assert!(!prepared.http.recipe.is_empty());
         prepared.backend.stop();

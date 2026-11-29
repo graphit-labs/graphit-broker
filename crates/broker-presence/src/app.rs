@@ -1,11 +1,11 @@
 //! The one router the server mounts: every route group over one shared [`Control`].
 use crate::{
     AdminHttpConfig, AdminLocalLoginHttpConfig, BrokerProjectAuthorizationHttpConfig,
-    EmbeddingsHttpConfig, HubCatalogHttpConfig, InstructionHttpConfig, InventoryListConfig,
-    InventoryPublishConfig, InventoryReadConfig, OidcBrowserHttpConfig, OidcDeviceHttpConfig,
-    OidcEndSessionHttpConfig, OidcIntrospectionHttpConfig, OidcRegistrationHttpConfig,
-    OidcRevocationHttpConfig, OidcTokenHttpConfig, OidcUserInfoHttpConfig, RealtimeHttpConfig,
-    RealtimeHub, RerankHttpConfig, StorageCredentialsHttpConfig, UpstreamLoginHttpConfig,
+    EmbeddingsHttpConfig, HubCatalogHttpConfig, InstructionHttpConfig, InventoryPublishConfig,
+    OidcBrowserHttpConfig, OidcDeviceHttpConfig, OidcEndSessionHttpConfig,
+    OidcIntrospectionHttpConfig, OidcRegistrationHttpConfig, OidcRevocationHttpConfig,
+    OidcTokenHttpConfig, OidcUserInfoHttpConfig, RealtimeHttpConfig, RealtimeHub, RerankHttpConfig,
+    StorageCredentialsHttpConfig, UpstreamLoginHttpConfig,
 };
 use axum::{Router, http::Uri};
 use broker_control::{Control, Error, LocalLogin, LocalPasswordEngine};
@@ -48,8 +48,6 @@ pub struct PresenceHttp {
     /// Local opaque bearers for this audience instead of Broker JWTs.
     pub local_audience: Option<String>,
     pub publish: InventoryPublishConfig,
-    pub read: InventoryReadConfig,
-    pub list: Option<InventoryListConfig>,
     pub realtime: RealtimeHttpConfig,
     /// The live Now view; the server closes it on shutdown.
     pub hub: Arc<RealtimeHub>,
@@ -198,8 +196,6 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
                     control.clone(),
                     presence.local_audience.clone(),
                     presence.publish,
-                    presence.read,
-                    presence.list,
                 )?
                 .reset_fallback(),
             )

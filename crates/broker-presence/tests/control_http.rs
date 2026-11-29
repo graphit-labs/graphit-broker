@@ -1,7 +1,7 @@
 //! Project access and installation inventory over HTTP, on every backend.
 use broker_presence::{
-    BrokerProjectAuthorizationHttpConfig, InventoryListConfig, InventoryPublishConfig,
-    InventoryReadConfig, broker_project_authorization_router, inventory_router,
+    BrokerProjectAuthorizationHttpConfig, InventoryPublishConfig,
+    broker_project_authorization_router, inventory_router,
 };
 use broker_test_support::{
     backend::Backend,
@@ -15,8 +15,8 @@ use std::{num::NonZeroUsize, time::Duration};
 
 backend_test!(
     project_access_answers_for_the_exact_module_and_project,
-    native_inventory_publish_and_own_read,
-    local_inventory_publish_read_and_list,
+    native_inventory_publish,
+    local_inventory_publish,
 );
 
 fn n(v: usize) -> NonZeroUsize {
@@ -82,12 +82,11 @@ async fn project_access_answers_for_the_exact_module_and_project(backend: Backen
             .json(&json!({"project_id":project,"module":module,"action":action}))
     };
     let (status, body) = http.send(ask("task", "read", A)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
     assert_eq!(
-        body,
-        json!({"subject":{"issuer":"https://broker.test","subject":"broker-sub"},"project_id":A,"module":"task","action":"read"})
+        http.send(ask("hub", "read", A)).await.0,
+        StatusCode::NO_CONTENT
     );
-    assert_eq!(http.send(ask("hub", "read", A)).await.0, StatusCode::OK);
     error(http.send(ask("task", "write", A)).await, 403, "forbidden");
     error(http.send(ask("task", "read", B)).await, 403, "forbidden");
     error(
@@ -100,11 +99,7 @@ async fn project_access_answers_for_the_exact_module_and_project(backend: Backen
         400,
         "invalid_request",
     );
-    error(
-        http.send(ask("Task", "read", A)).await,
-        400,
-        "invalid_request",
-    );
+    error(http.send(ask("Task", "read", A)).await, 400, "invalid_json");
     let unscoped = f.jwt("broker-sub", &[], json!({}));
     let reply = http
         .send(
@@ -132,7 +127,7 @@ async fn project_access_answers_for_the_exact_module_and_project(backend: Backen
     let plain = http
         .request(Method::POST, "/v1/project/access/authorize", Some(&token))
         .body("{}");
-    error(http.send(plain).await, 415, "unsupported_media_type");
+    error(http.send(plain).await, 400, "invalid_json");
     error(
         http.send(http.request(Method::GET, "/v1/project/access/authorize", Some(&token)))
             .await,
@@ -157,15 +152,6 @@ fn routes(f: &Fixture, local: Option<&str>) -> axum::Router {
             body_bytes: n(1024),
             request_timeout: TIMEOUT,
         },
-        InventoryReadConfig {
-            required_scopes: vec!["presence:read".into()],
-            request_timeout: TIMEOUT,
-        },
-        local.map(|_| InventoryListConfig {
-            required_scopes: vec!["presence:read".into()],
-            query_bytes: n(256),
-            request_timeout: TIMEOUT,
-        }),
     )
     .unwrap()
 }
@@ -177,11 +163,8 @@ fn put(http: &Http, id: &str, token: &str, body: Value) -> RequestBuilder {
     )
     .json(&body)
 }
-fn get(http: &Http, path: &str, token: &str) -> RequestBuilder {
-    http.request(Method::GET, path, Some(token))
-}
 
-async fn native_inventory_publish_and_own_read(backend: Backend) {
+async fn native_inventory_publish(backend: Backend) {
     let f = Fixture::new(backend).await;
     f.grants(&[rule("p", "authenticated", "", &["presence:*"], &[])])
         .await;
@@ -190,46 +173,20 @@ async fn native_inventory_publish_and_own_read(backend: Backend) {
     let alice = f.jwt("alice", &both, json!({}));
     let bob = f.jwt("bob", &both, json!({}));
     let body = json!({"projects":[{"project_id":A,"versions":["main","branch/ação"]}]});
-    let response = put(&http, "station", &alice, body.clone())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CREATED);
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    let created: Value = response.json().await.unwrap();
-    assert_eq!(created["change"], "created");
-    assert_eq!(created["instance_id"], "station");
-    let (status, again) = http.send(put(&http, "station", &alice, body)).await;
-    assert_eq!(
-        (status, &again["change"]),
-        (StatusCode::OK, &json!("unchanged"))
-    );
-    let (status, read) = http
-        .send(get(&http, "/v1/instances/station/inventory", &alice))
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        read["projects"],
-        json!([{"project_id":A,"versions":["branch/ação","main"]}])
-    );
-    assert_eq!(read["created_at"], created["created_at"]);
-    error(
-        http.send(get(&http, "/v1/instances/station/inventory", &bob))
-            .await,
-        409,
-        "owner_conflict",
-    );
+    for _ in 0..2 {
+        let response = put(&http, "station", &alice, body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert!(response.bytes().await.unwrap().is_empty());
+    }
     error(
         http.send(put(&http, "station", &bob, json!({"projects":[]})))
             .await,
         409,
         "owner_conflict",
-    );
-    error(
-        http.send(get(&http, "/v1/instances/missing/inventory", &alice))
-            .await,
-        404,
-        "not_found",
     );
     error(
         http.send(put(&http, "_bad", &alice, json!({"projects":[]})))
@@ -266,11 +223,10 @@ async fn native_inventory_publish_and_own_read(backend: Backend) {
         403,
         "insufficient_scope",
     );
-    f.grants(&[rule("p", "authenticated", "", &["presence:read"], &[B])])
+    f.grants(&[rule("p", "authenticated", "", &["presence:read"], &[A])])
         .await;
     error(
-        http.send(get(&http, "/v1/instances/station/inventory", &alice))
-            .await,
+        http.send(put(&http, "station", &alice, body.clone())).await,
         403,
         "forbidden",
     );
@@ -282,8 +238,7 @@ async fn native_inventory_publish_and_own_read(backend: Backend) {
     )
     .await;
     error(
-        http.send(get(&http, "/v1/instances/station/inventory", &alice))
-            .await,
+        http.send(put(&http, "station", &alice, body)).await,
         503,
         "invalid_policy",
     );
@@ -292,99 +247,45 @@ async fn native_inventory_publish_and_own_read(backend: Backend) {
     f.bearer("gb_at_dave", "dave", LOCAL_AUDIENCE, &both, TIMEOUT)
         .await;
     error(
-        http.send(get(&http, "/v1/instances/station/inventory", "gb_at_dave"))
+        http.send(put(&http, "s", "gb_at_dave", json!({"projects":[]})))
             .await,
         401,
         "unauthenticated",
     );
+    for method in [Method::GET, Method::HEAD] {
+        let status = http
+            .send(http.request(method, "/v1/instances/station/inventory", Some(&alice)))
+            .await
+            .0;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+    error(
+        http.send(http.request(Method::GET, "/v1/instances", Some(&alice)))
+            .await,
+        404,
+        "not_found",
+    );
     http.server.stop().await;
 }
 
-async fn local_inventory_publish_read_and_list(backend: Backend) {
+async fn local_inventory_publish(backend: Backend) {
     let f = Fixture::new(backend).await;
     f.grants(&[rule("p", "authenticated", "", &["presence:*"], &[])])
         .await;
     let http = Http::new(routes(&f, Some(LOCAL_AUDIENCE))).await;
-    let both = ["presence:publish", "presence:read"];
-    for user in ["alice", "bob"] {
-        f.user(user, "human", &[]).await;
-        f.bearer(
-            &format!("gb_at_{user}"),
-            user,
-            LOCAL_AUDIENCE,
-            &both,
-            TIMEOUT * 60,
-        )
-        .await;
-    }
-    for id in ["a1", "a2", "a3"] {
-        let body = json!({"projects":[{"project_id":A,"versions":["main"]},{"project_id":B,"versions":["main"]}]});
-        let (status, _) = http.send(put(&http, id, "gb_at_alice", body)).await;
-        assert_eq!(status, StatusCode::CREATED);
-    }
+    f.user("bob", "human", &[]).await;
+    f.bearer(
+        "gb_at_bob",
+        "bob",
+        LOCAL_AUDIENCE,
+        &["presence:publish"],
+        TIMEOUT * 60,
+    )
+    .await;
     let (status, _) = http
         .send(put(&http, "b1", "gb_at_bob", json!({"projects":[]})))
         .await;
-    assert_eq!(status, StatusCode::CREATED);
-    let (status, page) = http
-        .send(get(&http, "/v1/instances?limit=2", "gb_at_alice"))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{page}");
-    assert_eq!(page["next_after"], "a2");
-    assert_eq!(page["items"].as_array().unwrap().len(), 2);
-    let (_, rest) = http
-        .send(get(&http, "/v1/instances?after=a2", "gb_at_alice"))
-        .await;
-    let ids: Vec<_> = rest["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|i| i["instance_id"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(ids, ["a3"]);
-    assert_eq!(rest["next_after"], Value::Null);
-    let (_, filtered) = http
-        .send(get(
-            &http,
-            &format!("/v1/instances?project_id={B}&instance_id=a1"),
-            "gb_at_bob",
-        ))
-        .await;
-    assert_eq!(
-        filtered["items"][0]["projects"],
-        json!([{"project_id":B,"versions":["main"]}])
-    );
-    for query in [
-        "limit=0",
-        "limit=101",
-        "other=1",
-        "after=%zz",
-        "limit=1&limit=2",
-    ] {
-        error(
-            http.send(get(&http, &format!("/v1/instances?{query}"), "gb_at_alice"))
-                .await,
-            400,
-            "INVALID_QUERY",
-        );
-    }
-    error(
-        http.send(get(
-            &http,
-            &format!("/v1/instances?after={}", "a".repeat(300)),
-            "gb_at_alice",
-        ))
-        .await,
-        413,
-        "QUERY_TOO_LARGE",
-    );
-    let (status, own) = http
-        .send(get(&http, "/v1/instances/b1/inventory", "gb_at_bob"))
-        .await;
-    assert_eq!(
-        (status, own["projects"].clone()),
-        (StatusCode::OK, json!([]))
-    );
+    assert_eq!(status, StatusCode::NO_CONTENT);
     // Revocation applies to the very next request.
     f.exec(
         "UPDATE local_tokens SET revoked_at=1 WHERE token_id='gb_at_bob'",
@@ -392,14 +293,15 @@ async fn local_inventory_publish_read_and_list(backend: Backend) {
     )
     .await;
     error(
-        http.send(get(&http, "/v1/instances/b1/inventory", "gb_at_bob"))
+        http.send(put(&http, "b1", "gb_at_bob", json!({"projects":[]})))
             .await,
         401,
         "unauthenticated",
     );
-    let jwt = f.jwt("alice", &both, json!({}));
+    let jwt = f.jwt("bob", &["presence:publish"], json!({}));
     error(
-        http.send(get(&http, "/v1/instances", &jwt)).await,
+        http.send(put(&http, "b1", &jwt, json!({"projects":[]})))
+            .await,
         401,
         "unauthenticated",
     );

@@ -1,14 +1,13 @@
 //! `POST /v1/project/access/authorize`: may the caller use a project module?
-use crate::http::{Authenticated, Ingress, finish, within};
+use crate::http::{Authenticated, Ingress, finish, json_body, within};
 use axum::{
-    Json, Router,
-    extract::{FromRequest, Request, State},
+    Router,
+    extract::{DefaultBodyLimit, Request, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
     routing::post,
 };
 use broker_control::{Accept, Action, Capability, Control, Error, Module};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 /// Broker JWTs carrying `required_scopes` are accepted.
@@ -45,6 +44,7 @@ pub fn broker_project_authorization_router(
     if !valid_broker_config(&config) {
         return Err(broker_control::Error::configuration());
     }
+    let limit = DefaultBodyLimit::max(config.body_bytes.get());
     let state = ProjectState {
         control,
         accept: Accept {
@@ -58,7 +58,8 @@ pub fn broker_project_authorization_router(
     Ok(finish(
         Router::new()
             .route("/v1/project/access/authorize", post(authorize_project))
-            .with_state(Arc::new(state)),
+            .with_state(Arc::new(state))
+            .layer(limit),
     ))
 }
 
@@ -128,68 +129,32 @@ impl From<ActionRequest> for Action {
         }
     }
 }
-#[derive(Serialize)]
-struct SubjectResponse<'a> {
-    issuer: &'a str,
-    subject: &'a str,
-}
-#[derive(Serialize)]
-struct ProjectResponse<'a> {
-    subject: SubjectResponse<'a>,
-    project_id: &'a str,
-    module: &'static str,
-    action: &'static str,
-}
 fn invalid_request() -> Error {
     Error::invalid("invalid_request", "invalid project access request")
 }
 async fn authorize_project(
     State(state): State<Arc<ProjectState>>,
     Authenticated(principal): Authenticated,
-    mut request: Request,
-) -> Result<Response, Error> {
+    request: Request,
+) -> Result<StatusCode, Error> {
     if request.uri().query().is_some_and(|query| !query.is_empty()) {
         return Err(invalid_request());
     }
-    axum::extract::DefaultBodyLimit::max(state.config.body_bytes.get()).apply(&mut request);
     within(state.config.request_timeout, async {
-        let Json(input) = Json::<ProjectRequest>::from_request(request, &())
-            .await
-            .map_err(|error| match error.status() {
-                StatusCode::PAYLOAD_TOO_LARGE => {
-                    Error::invalid("body_too_large", "the request body is too large")
-                        .with_status(StatusCode::PAYLOAD_TOO_LARGE)
-                }
-                StatusCode::UNSUPPORTED_MEDIA_TYPE => Error::invalid(
-                    "unsupported_media_type",
-                    "the request body must be application/json",
-                )
-                .with_status(StatusCode::UNSUPPORTED_MEDIA_TYPE),
-                _ => invalid_request(),
-            })?;
-        let (module, action): (Module, Action) = (input.module.into(), input.action.into());
+        let input = json_body::<ProjectRequest>(request).await?;
         state
             .control
             .authorize(
                 &principal,
                 Some(&input.project_id),
-                Capability::Project(module, action),
+                Capability::Project(input.module.into(), input.action.into()),
             )
             .await
             .map_err(|e| match e.code {
                 "invalid_project" | "invalid_operation" => invalid_request(),
                 _ => e,
             })?;
-        Ok(Json(ProjectResponse {
-            subject: SubjectResponse {
-                issuer: principal.issuer(),
-                subject: principal.subject(),
-            },
-            project_id: &input.project_id,
-            module: module.as_str(),
-            action: action.as_str(),
-        })
-        .into_response())
+        Ok(StatusCode::NO_CONTENT)
     })
     .await
 }

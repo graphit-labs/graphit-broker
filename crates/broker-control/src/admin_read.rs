@@ -7,7 +7,6 @@ use crate::{
     local_users, resource_grants,
     resource_policy::{Policy, Who},
 };
-use axum::http::StatusCode;
 use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde::Serialize;
 use std::{
@@ -28,7 +27,6 @@ pub enum AdminReadKind {
     Roles,
     Assignments,
     Users,
-    Principals,
     Grants,
     Configuration,
 }
@@ -39,7 +37,7 @@ impl AdminReadKind {
             Self::Projects => SystemAction::ProjectsRead,
             Self::Roles | Self::Assignments => SystemAction::RolesRead,
             Self::Users => SystemAction::UsersRead,
-            Self::Principals | Self::Grants => SystemAction::GrantsRead,
+            Self::Grants => SystemAction::GrantsRead,
             Self::Configuration => SystemAction::ConfigurationRead,
         })
     }
@@ -49,17 +47,16 @@ impl AdminReadKind {
             Self::Roles => "roles_read_failed",
             Self::Assignments => "assignments_read_failed",
             Self::Users => "users_read_failed",
-            Self::Principals => "principals_read_failed",
             Self::Grants => "grants_read_failed",
             Self::Configuration => "configuration_encode_failed",
         }
     }
     /// The document could not be read or does not fit the response limit.
     pub fn failed(self) -> Error {
-        let error = Error::internal(self.error_code(), "Administrative projection unavailable");
+        let message = "Administrative projection unavailable";
         match self {
-            Self::Projects => error.with_status(StatusCode::SERVICE_UNAVAILABLE),
-            _ => error,
+            Self::Projects => Error::unavailable(self.error_code(), message),
+            _ => Error::internal(self.error_code(), message),
         }
     }
 }
@@ -69,7 +66,6 @@ pub enum AdminReadRequest<'a> {
     Roles,
     Assignments,
     Users,
-    Principals,
     Grants,
     Configuration { yaml: &'a str },
 }
@@ -80,16 +76,14 @@ impl AdminReadRequest<'_> {
             Self::Roles => AdminReadKind::Roles,
             Self::Assignments => AdminReadKind::Assignments,
             Self::Users => AdminReadKind::Users,
-            Self::Principals => AdminReadKind::Principals,
             Self::Grants => AdminReadKind::Grants,
             Self::Configuration { .. } => AdminReadKind::Configuration,
         }
     }
 }
-/// A read document, with the grants revision for reads that have one (sent as an ETag).
+/// A read document.
 pub struct AdminDocument {
     pub body: Vec<u8>,
-    pub revision: Option<i64>,
 }
 broker_security::redacted!(AdminDocument);
 
@@ -129,18 +123,6 @@ struct UserWire {
     revision: i64,
     created_at: String,
     updated_at: String,
-}
-#[derive(Serialize)]
-struct Hint {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    id: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    username: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    organization: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    teams: Vec<String>,
 }
 #[derive(Serialize)]
 struct GrantWire<'a> {
@@ -211,7 +193,6 @@ pub fn grants_document(
     let value = serde_json::json!({"v":1,"revision":snapshot.revision(),"updated_at":updated,"rules":rules});
     Ok(AdminDocument {
         body: encode(&value, limit).ok_or_else(|| kind.failed())?,
-        revision: Some(snapshot.revision()),
     })
 }
 
@@ -243,41 +224,12 @@ impl Control {
             }
             AdminReadRequest::Roles => self.roles_document().await.map_err(failed)?,
             AdminReadRequest::Assignments => self.assignments_document().await.map_err(failed)?,
-            AdminReadRequest::Users | AdminReadRequest::Principals => {
-                let users = self.users_document().await.map_err(failed)?;
-                if kind == AdminReadKind::Users {
-                    serde_json::json!({"users":users})
-                } else {
-                    let mut hints = vec![
-                        Hint {
-                            kind: "anonymous",
-                            id: "anonymous".into(),
-                            username: String::new(),
-                            organization: String::new(),
-                            teams: Vec::new(),
-                        },
-                        Hint {
-                            kind: "authenticated",
-                            id: "authenticated".into(),
-                            username: String::new(),
-                            organization: String::new(),
-                            teams: Vec::new(),
-                        },
-                    ];
-                    hints.extend(users.into_iter().map(|u| Hint {
-                        kind: "local",
-                        id: u.subject,
-                        username: u.username,
-                        organization: u.organization,
-                        teams: u.teams,
-                    }));
-                    serde_json::json!({"principals":hints})
-                }
+            AdminReadRequest::Users => {
+                serde_json::json!({"users":self.users_document().await.map_err(failed)?})
             }
         };
         Ok(AdminDocument {
             body: encode(&value, limit).ok_or_else(|| kind.failed())?,
-            revision: None,
         })
     }
 
@@ -442,7 +394,6 @@ fn projects_document(
         "authorization_revision":snapshot.revision(),"provider_command":provider_command});
     Ok(AdminDocument {
         body: encode(&value, limit).ok_or_else(|| kind.failed())?,
-        revision: None,
     })
 }
 
@@ -457,7 +408,7 @@ mod tests {
         assert!(encode(&"abcd", 5).is_none());
         assert_eq!(
             AdminReadKind::Projects.failed().status(),
-            StatusCode::SERVICE_UNAVAILABLE
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(AdminReadKind::Roles.failed().code, "roles_read_failed");
     }

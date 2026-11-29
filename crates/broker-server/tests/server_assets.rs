@@ -127,7 +127,7 @@ async fn native_samples_and_favicon_are_served_by_the_real_executable() {
                 "Broker exited before readiness"
             );
             if client
-                .get(format!("http://{address}/readyz"))
+                .get(format!("http://{address}/healthz"))
                 .send()
                 .await
                 .is_ok_and(|response| response.status().is_success())

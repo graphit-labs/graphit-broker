@@ -195,8 +195,8 @@ async fn options_and_inputs(client: &Client, addr: SocketAddr) {
         (
             r#"{"username":"alice","password":"fixture"}"#,
             "text/plain",
-            415,
-            "content_type_required",
+            400,
+            "invalid_json",
         ),
         (
             r#"{"username":"alice","password":"fixture","purpose":"admin-login"}"#,
@@ -980,7 +980,7 @@ async fn broker_admin_local_login_uncertainty_contract() {
     let before = f.count().await;
     denied(
         initial(&client, addr, cookie::PASSWORD).await,
-        504,
+        503,
         "administration_unavailable",
     )
     .await;

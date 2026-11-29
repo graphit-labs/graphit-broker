@@ -378,7 +378,7 @@ async fn exchange(
                         | StatusCode::FORBIDDEN
                         | StatusCode::NOT_FOUND
                         | StatusCode::PAYLOAD_TOO_LARGE
-                        | StatusCode::GATEWAY_TIMEOUT
+                        | StatusCode::SERVICE_UNAVAILABLE
                 )
                 && error.is_incomplete_message(),
             "unexpected HTTP driver result"
@@ -450,7 +450,7 @@ fn local_config(enabled: bool) -> StorageCredentialsHttpConfig {
         enabled,
     }
 }
-fn success(reply: Reply, service: &Minio, claims: &Value, module: &str) -> Value {
+fn success(reply: Reply, service: &Minio, claims: &Value) -> Value {
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.challenge.is_none());
     let keys = reply.data;
@@ -468,19 +468,16 @@ fn success(reply: Reply, service: &Minio, claims: &Value, module: &str) -> Value
         "bucket",
         "region",
         "endpoint",
+        "prefix",
         "conditional_delete",
         "copy_if_not_exists",
-        "prefixes",
-        "authorization_revision",
-        "scope",
-        "project_id",
-        "module",
+        "revision",
     ]
     .into_iter()
     .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, expected);
     assert_eq!(keys["conditional_delete"], false);
-    assert_eq!(keys["copy_if_not_exists"], "multipart");
+    assert_eq!(keys["copy_if_not_exists"], false);
     for name in ["access_key_id", "secret_access_key", "session_token"] {
         assert!(!field(&keys, name).is_empty());
     }
@@ -488,16 +485,8 @@ fn success(reply: Reply, service: &Minio, claims: &Value, module: &str) -> Value
     assert_eq!(field(&keys, "bucket"), service.bucket);
     assert_eq!(field(&keys, "region"), "us-east-1");
     assert_eq!(field(&keys, "endpoint"), service.endpoint);
-    assert_eq!(field(&keys, "scope"), "project");
-    assert_eq!(field(&keys, "project_id"), A);
-    assert_eq!(field(&keys, "module"), module);
-    assert_eq!(keys["prefixes"], json!(["tenant"]));
-    assert!(
-        field(&keys, "authorization_revision")
-            .parse::<u64>()
-            .unwrap()
-            > 0
-    );
+    assert_eq!(keys["prefix"], "tenant");
+    assert!(keys["revision"].as_u64().unwrap() > 0);
     let expiry = chrono::DateTime::parse_from_rfc3339(field(&keys, "expires_at")).unwrap();
     assert!(field(&keys, "expires_at").ends_with('Z'));
     assert!(u64::try_from(expiry.timestamp()).unwrap() > claims["exp"].as_u64().unwrap() + 200);
@@ -688,7 +677,6 @@ async fn project_corpus_storage_credentials_http_contract() {
                 post(address, &[bearer], body(A, module)).await,
                 &service,
                 &claims,
-                module,
             );
             let read = objects(&keys);
             assert_eq!(
@@ -746,7 +734,6 @@ async fn project_corpus_storage_credentials_http_contract() {
                 post(address, &[bearer], body(A, module)).await,
                 &service,
                 &claims,
-                module,
             );
             let write = objects(&keys);
             let path = ObjectPath::from(format!("{root}/created-{actor}"));
@@ -830,7 +817,6 @@ async fn project_corpus_storage_credentials_http_contract() {
                 post(address, &[bearer], body(A, module)).await,
                 &service,
                 &claims,
-                module,
             );
             let publish = objects(&publish_keys);
             ok(publish.get(&path).await, "publish read");
@@ -848,7 +834,6 @@ async fn project_corpus_storage_credentials_http_contract() {
                 post(address, &[bearer], body(A, module)).await,
                 &service,
                 &claims,
-                module,
             );
             let delete = objects(&delete_keys);
             let key = format!("{root}/delete-only-{actor}");
@@ -887,7 +872,6 @@ async fn project_corpus_storage_credentials_http_contract() {
             post(native.address, &[auth.as_str()], body(A, "hub")).await,
             &service,
             &claims,
-            "hub",
         );
         let hub_client = objects(&hub_keys);
         ok(
@@ -922,7 +906,6 @@ async fn project_corpus_storage_credentials_http_contract() {
             post(native.address, &[auth.as_str()], body(A, module)).await,
             &service,
             &claims,
-            module,
         );
         clear(&mut c).await;
         error(
@@ -952,7 +935,6 @@ async fn project_corpus_storage_credentials_http_contract() {
         post(local.address, &[&format!("Bearer {RAW}")], body(A, "task")).await,
         &service,
         &claims,
-        "task",
     );
     grant(
         &mut c,
@@ -1012,7 +994,6 @@ async fn project_corpus_storage_credentials_http_contract() {
         post(native.address, &[auth.as_str()], body(A, "task")).await,
         &service,
         &claims,
-        "task",
     );
     let mut expired = claims.clone();
     expired["iat"] = json!(seconds() - 10);
@@ -1035,13 +1016,13 @@ async fn project_corpus_storage_credentials_http_contract() {
     .await;
     error(
         post(deadline_server.address, &[auth.as_str()], pending_body()).await,
-        StatusCode::GATEWAY_TIMEOUT,
+        StatusCode::SERVICE_UNAVAILABLE,
         "deadline",
     );
     service.pause();
     error(
         post(deadline_server.address, &[auth.as_str()], body(A, "task")).await,
-        StatusCode::GATEWAY_TIMEOUT,
+        StatusCode::SERVICE_UNAVAILABLE,
         "deadline",
     );
     service.resume();
@@ -1050,7 +1031,6 @@ async fn project_corpus_storage_credentials_http_contract() {
         post(native.address, &[auth.as_str()], body(A, "task")).await,
         &service,
         &claims,
-        "task",
     );
     let bad_issuer = Arc::new(
         StorageCredentialsService::new(vec![
@@ -1073,7 +1053,7 @@ async fn project_corpus_storage_credentials_http_contract() {
     )
     .await;
     let failed = post(bad.address, &[auth.as_str()], body(A, "task")).await;
-    assert_eq!(failed.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(matches!(
         field(&failed.data["error"], "code"),
         "storage_credentials_refused" | "storage_credentials_unavailable"
@@ -1083,7 +1063,6 @@ async fn project_corpus_storage_credentials_http_contract() {
         post(native.address, &[auth.as_str()], body(A, "task")).await,
         &service,
         &claims,
-        "task",
     );
     native.stop().await;
     local.stop().await;

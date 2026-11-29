@@ -94,8 +94,8 @@ fn config(
     value["storage"]["routes"] = json!({"primary":{"bucket":"native-storage","base_prefix":"graphit","role_arn":"arn:aws:iam::123456789012:role/native-storage"}});
     value["storage"]["default_route"] = json!("primary");
     value["services"] = json!({"rerank":{
-      "enabled":true,"revision":"server-rerank-v1","max_documents":8,"max_document_bytes":64,"max_batch":8,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,
-      "upstream":{"protocol":"graphit-rerank-v1","service_revision":"upstream-service-v7","max_documents":8,"model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1","url":endpoint,"api_key":KEY,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}
+      "enabled":true,"max_documents":8,"max_document_bytes":64,"max_batch":8,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,
+      "upstream":{"protocol":"graphit-rerank-v1","max_documents":8,"model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1","url":endpoint,"api_key":KEY,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}
     }});
     let path = root.join("broker.json");
     private(&path, &serde_json::to_vec(&value).unwrap());
@@ -136,7 +136,7 @@ async fn start(path: &Path, address: SocketAddr) -> Child {
             "native Broker exited before readiness"
         );
         if client
-            .get(format!("http://{address}/readyz"))
+            .get(format!("http://{address}/healthz"))
             .send()
             .await
             .is_ok_and(|response| response.status().is_success())
@@ -218,7 +218,7 @@ async fn upstream(
         peer.release.notified().await;
     }
     Json(
-        json!({"graphit":{"revision":"upstream-service-v7","model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1"},"results":(0..count).rev().map(|index|json!({"index":index,"relevance_score":if index==2{0.9}else{0.4}})).collect::<Vec<_>>()}),
+        json!({"model":"fixture-reranker","results":(0..count).rev().map(|index|json!({"index":index,"relevance_score":if index==2{0.9}else{0.4}})).collect::<Vec<_>>()}),
     )
 }
 async fn peer() -> (
@@ -267,8 +267,7 @@ async fn post(
 async fn read_json(response: reqwest::Response) -> Value {
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
 }
-/// A consumer of `/v1/rerank`: every document's score in input order, with the response
-/// identity checked against the advertised service.
+/// A consumer of `/v1/rerank`: every document's score in input order.
 async fn consumer_scores(
     address: SocketAddr,
     token: &str,
@@ -276,8 +275,6 @@ async fn consumer_scores(
     documents: &[&str],
 ) -> Vec<f64> {
     let client = loopback_client();
-    let discovery = metadata(&client, address).await;
-    let advertised = &discovery["services"]["rerank"];
     let response = client
         .post(format!("http://{address}/v1/rerank"))
         .bearer_auth(token)
@@ -288,14 +285,7 @@ async fn consumer_scores(
         .unwrap();
     assert_eq!(response.status(), 200);
     let body = read_json(response).await;
-    for (field, advertised_field) in [
-        ("revision", "revision"),
-        ("model", "model"),
-        ("model_revision", "model_revision"),
-        ("recipe", "recipe"),
-    ] {
-        assert_eq!(body["graphit"][field], advertised[advertised_field]);
-    }
+    assert!(body["model"].is_string());
     let mut scores = vec![f64::NAN; documents.len()];
     for row in body["results"].as_array().unwrap() {
         scores[row["index"].as_u64().unwrap() as usize] = row["relevance_score"].as_f64().unwrap();
@@ -304,27 +294,23 @@ async fn consumer_scores(
     scores
 }
 fn both_services(value: &mut Value, endpoint: &str) {
-    value["services"]["embeddings"] = json!({"enabled":true,"revision":"unused-embedding-v1","dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
+    value["services"]["embeddings"] = json!({"enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
  "upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}});
 }
-async fn metadata(client: &reqwest::Client, address: SocketAddr) -> Value {
-    read_json(
-        client
-            .get(format!("http://{address}/.well-known/graphit-broker"))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await
+/// Whether the route is configured: a disabled model route answers 404.
+async fn served(client: &reqwest::Client, address: SocketAddr, path: &str) -> bool {
+    let response = client
+        .post(format!("http://{address}{path}"))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    response.status() != 404
 }
-fn assert_metadata(doc: &Value, both: bool) {
-    assert_eq!(
-        doc["services"]["rerank"],
-        json!({"protocol":"graphit-rerank-v1","path":"/v1/rerank","revision":"server-rerank-v1","model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1","max_documents":8})
-    );
-    assert_eq!(doc["services"]["embeddings"].is_object(), both);
-    assert!(!doc.to_string().contains(KEY));
-    assert_eq!(doc["services"]["rerank"]["model"], "fixture-reranker");
+async fn assert_served(client: &reqwest::Client, address: SocketAddr, embeddings: bool) {
+    assert!(served(client, address, "/v1/rerank").await);
+    assert_eq!(served(client, address, "/v1/embeddings").await, embeddings);
 }
 async fn pg_grants(sql: &mut sqlx_postgres::PgConnection, capability: &str) {
     sql.execute("DELETE FROM grant_capabilities;DELETE FROM grant_projects;DELETE FROM grant_s3_operations;DELETE FROM grant_s3_prefixes;DELETE FROM resource_grants;INSERT INTO resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at)VALUES('rerank','fixture','authenticated','','',0,0);INSERT INTO resource_acl_state(id,revision,updated_at)VALUES(1,1,0)ON CONFLICT(id)DO UPDATE SET revision=resource_acl_state.revision+1").await.unwrap();
@@ -414,7 +400,8 @@ async fn compiled_rerank_postgres_discovery_private_cache_sdk_and_shutdown() {
     let results = read_json(miss).await;
     assert_eq!(results["results"][0]["index"], 2);
     assert_eq!(results["results"][1]["index"], 0);
-    assert_eq!(results["graphit"]["revision"], "server-rerank-v1");
+    assert_eq!(results["model"], "fixture-reranker");
+    assert!(results.get("graphit").is_none());
     assert_eq!(
         post(&client, address, &first, body.clone()).await.headers()["x-graphit-cache"],
         "HIT"
@@ -427,7 +414,7 @@ async fn compiled_rerank_postgres_discovery_private_cache_sdk_and_shutdown() {
         "MISS"
     );
     assert_eq!(peer.calls.load(Ordering::SeqCst), 2);
-    assert_metadata(&metadata(&client, address).await, true);
+    assert_served(&client, address, true).await;
     assert_eq!(
         consumer_scores(address, &first, "sdk", &["a", "b", "c"]).await,
         [0.4, 0.4, 0.9]
@@ -493,7 +480,7 @@ async fn compiled_rerank_sqlite_standalone_dual_disabled_and_cache_authority() {
     let first = jwt(&issuer, "sqlite-a");
     let second = jwt(&issuer, "sqlite-b");
     let body = json!({"query":"query","documents":["a","b","c"]});
-    assert_metadata(&metadata(&client, address).await, false);
+    assert_served(&client, address, false).await;
     sqlite_grants(&db, "rerank");
     assert_eq!(
         consumer_scores(address, &first, "query", &["a", "b", "c"]).await,
@@ -525,7 +512,7 @@ async fn compiled_rerank_sqlite_standalone_dual_disabled_and_cache_authority() {
     both_services(&mut value, &endpoint);
     private(&path, &serde_json::to_vec(&value).unwrap());
     let dual = start(&path, address).await;
-    assert_metadata(&metadata(&client, address).await, true);
+    assert_served(&client, address, true).await;
     stop(dual).await;
     value["services"]["rerank"]["enabled"] = json!(false);
     value["services"]["rerank"]["upstream"] = json!({"protocol":"gguf-bge-reranker-v2-m3","model":"unused","manifest_file":"missing-model.json"});
@@ -535,9 +522,7 @@ async fn compiled_rerank_sqlite_standalone_dual_disabled_and_cache_authority() {
         post(&client, address, &first, body).await.status().as_u16(),
         404
     );
-    let doc = metadata(&client, address).await;
-    assert!(doc["services"].get("rerank").is_none());
-    assert!(doc["services"]["embeddings"].is_object());
+    assert!(served(&client, address, "/v1/embeddings").await);
     stop(disabled).await;
     drop(db);
     signal.send(()).unwrap();
@@ -627,13 +612,13 @@ async fn compiled_rerank_gguf_cpu_manifest_sdk_and_load_on_first_request() {
         "Bananas grow in tropical climates.",
     ];
     let body = json!({"query":query,"documents":documents});
-    assert!(metadata(&client, address).await["services"]["rerank"].is_object());
+    assert!(served(&client, address, "/v1/rerank").await);
     assert_eq!(
         post(&client, address, &token, body.clone())
             .await
             .status()
             .as_u16(),
-        502
+        503
     );
     stop(invalid_child).await;
     drop(invalid_db);
@@ -644,21 +629,9 @@ async fn compiled_rerank_gguf_cpu_manifest_sdk_and_load_on_first_request() {
     let reply = post(&client, address, &token, body.clone()).await;
     assert_eq!(reply.status().as_u16(), 200);
     assert_eq!(reply.headers()["x-graphit-cache"], "MISS");
-    let revision = reply.headers()["x-graphit-rerank-revision"]
-        .to_str()
-        .unwrap()
-        .to_owned();
-    assert!(revision.starts_with("server-rerank-v1@sha256:"));
     let reply = read_json(reply).await;
     assert_eq!(reply["results"][0]["index"], 0);
-    assert_eq!(reply["graphit"]["model"], "bge-reranker-v2-m3");
-    assert_eq!(reply["graphit"]["model_revision"], manifest["revision"]);
-    assert!(
-        reply["graphit"]["recipe"]
-            .as_str()
-            .unwrap()
-            .starts_with("gguf-config-v1:")
-    );
+    assert_eq!(reply["model"], "bge-reranker-v2-m3");
     assert_eq!(
         post(&client, address, &token, body.clone()).await.headers()["x-graphit-cache"],
         "HIT"
@@ -666,13 +639,6 @@ async fn compiled_rerank_gguf_cpu_manifest_sdk_and_load_on_first_request() {
     let scores = consumer_scores(address, &token, query, &documents).await;
     assert!(scores.iter().all(|score| score.is_finite()));
     assert!(scores[0] > scores[1]);
-    let discovery = metadata(&client, address).await;
-    for field in ["model", "model_revision", "recipe", "revision"] {
-        assert_eq!(
-            reply["graphit"][field],
-            discovery["services"]["rerank"][field]
-        );
-    }
     tokio::time::sleep(Duration::from_secs(2)).await;
     let artifact = manifest["artifacts"][0]["path"].as_str().unwrap();
     let inactive_artifact = root.path().join("inactive-model.gguf");
@@ -686,12 +652,11 @@ async fn compiled_rerank_gguf_cpu_manifest_sdk_and_load_on_first_request() {
             .await
             .status()
             .as_u16(),
-        502
+        503
     );
     std::fs::rename(&inactive_artifact, bundle.join(artifact)).unwrap();
     let reloaded = post(&client, address, &token, reload).await;
     assert_eq!(reloaded.status().as_u16(), 200);
-    assert_eq!(reloaded.headers()["x-graphit-rerank-revision"], revision);
     sqlite_grants(&db, "embeddings");
     assert_eq!(
         post(&client, address, &token, body).await.status().as_u16(),
@@ -734,10 +699,7 @@ async fn compiled_embeddings_gguf_cpu_sdk_cache_and_authority() {
     sqlite_grants(&db, "embeddings");
     let token = jwt(&issuer, "native-embedding-caller");
     let http = reqwest::Client::new();
-    let discovery = metadata(&http, address).await;
-    let advertised = &discovery["services"]["embeddings"];
-    assert_eq!(advertised["model"], "embeddinggemma2");
-    assert!(discovery["services"].get("rerank").is_none());
+    assert!(!served(&http, address, "/v1/rerank").await);
     let endpoint = format!("http://{address}/v1/embeddings");
     let first = http
         .post(&endpoint)
@@ -752,8 +714,9 @@ async fn compiled_embeddings_gguf_cpu_sdk_cache_and_authority() {
         .unwrap();
     assert_eq!(first.status().as_u16(), 200);
     assert_eq!(first.headers()["x-graphit-cache"], "MISS");
+    let space_id = first.headers()["x-graphit-space-id"].clone();
     let first = read_json(first).await;
-    assert_eq!(first["graphit"]["revision"], advertised["revision"]);
+    assert_eq!(first["model"], "embeddinggemma2");
     let vectors: Vec<Vec<f64>> =
         vec![serde_json::from_value(first["data"][0]["embedding"].clone()).unwrap()];
     assert_eq!(vectors.len(), 1);
@@ -803,7 +766,7 @@ async fn compiled_embeddings_gguf_cpu_sdk_cache_and_authority() {
         .unwrap();
     let partial_status = partial.status().as_u16();
     let partial_body = read_json(partial).await;
-    assert_eq!(partial_status, 502, "{partial_body}");
+    assert_eq!(partial_status, 503, "{partial_body}");
     let retained = http
         .post(&endpoint)
         .bearer_auth(token.as_str())
@@ -828,12 +791,11 @@ async fn compiled_embeddings_gguf_cpu_sdk_cache_and_authority() {
     assert_eq!(cached.status().as_u16(), 200);
     assert_eq!(cached.headers()["x-graphit-cache"], "HIT");
     let reload = "A new query after the native embedding model became idle.";
-    assert_eq!(request(reload).send().await.unwrap().status().as_u16(), 502);
+    assert_eq!(request(reload).send().await.unwrap().status().as_u16(), 503);
     std::fs::rename(&inactive_artifact, bundle.join(artifact)).unwrap();
     let reloaded = request(reload).send().await.unwrap();
     assert_eq!(reloaded.status().as_u16(), 200);
-    let reloaded = read_json(reloaded).await;
-    assert_eq!(reloaded["graphit"]["recipe"], advertised["recipe"]);
+    assert_eq!(reloaded.headers()["x-graphit-space-id"], space_id);
 
     sqlite_grants(&db, "rerank");
     assert_eq!(

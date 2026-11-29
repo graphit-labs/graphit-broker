@@ -1,8 +1,8 @@
 //! `WS /v1/realtime`: Now publishers and subscribers over one [`RealtimeHub`].
 //!
 //! A connection lives until its token expires or one hub TTL passes without an inbound
-//! frame. The server pings every third of the TTL, so a peer that answers stays live; a
-//! subscriber `heartbeat` re-authorizes the project without a replay.
+//! frame. The server pings every third of the TTL, so a peer that answers stays live, and
+//! re-authorizes a subscriber's project every TTL without a replay.
 use super::{
     RealtimeHub, RealtimeHubError, RealtimeHubSignalError, RealtimeProjectSubscription,
     RealtimePublisherHandle,
@@ -13,7 +13,7 @@ use axum::{
         State, WebSocketUpgrade,
         ws::{CloseFrame, Message, WebSocket},
     },
-    http::{HeaderMap, StatusCode},
+    http::HeaderMap,
     response::Response,
     routing::get,
 };
@@ -174,14 +174,13 @@ impl Failure {
         close: 1008,
     };
     fn http(self) -> Error {
-        let (kind, status) = match self.code {
-            "unauthenticated" => (ErrorKind::Unauthenticated, StatusCode::UNAUTHORIZED),
-            "forbidden" => (ErrorKind::Forbidden, StatusCode::FORBIDDEN),
-            "invalid_data" => (ErrorKind::Invalid, StatusCode::BAD_REQUEST),
-            "deadline" => (ErrorKind::Unavailable, StatusCode::GATEWAY_TIMEOUT),
-            _ => (ErrorKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE),
+        let kind = match self.code {
+            "unauthenticated" => ErrorKind::Unauthenticated,
+            "forbidden" => ErrorKind::Forbidden,
+            "invalid_data" => ErrorKind::Invalid,
+            _ => ErrorKind::Unavailable,
         };
-        Error::new(kind, self.code, self.code).with_status(status)
+        Error::new(kind, self.code, self.code)
     }
     fn socket(e: axum::Error) -> Self {
         match e.into_inner().downcast::<SocketError>() {
@@ -248,7 +247,6 @@ enum Command {
         #[serde(default, deserialize_with = "optional_literal")]
         version: Option<String>,
     },
-    Heartbeat {},
 }
 struct Filter {
     project: String,
@@ -323,11 +321,7 @@ fn encode<T: Serialize>(value: &T, cap: usize) -> Result<String, Failure> {
     }
     String::from_utf8(writer.bytes).map_err(|_| Failure::INVALID)
 }
-#[derive(Serialize)]
-struct Welcome {
-    r#type: &'static str,
-    heartbeat_timeout_ns: String,
-}
+
 #[derive(Serialize)]
 struct Snapshot<'a> {
     r#type: &'static str,
@@ -359,6 +353,7 @@ enum Event {
     Signal(Result<(), RealtimeHubSignalError>),
     Inactive(RealtimeHubError),
     Ping,
+    Reauthorize,
     Lapsed,
     Shutdown,
 }
@@ -453,11 +448,8 @@ impl Connection {
         self.send(Message::Text(text.into())).await
     }
     async fn welcome(&mut self) -> Result<(), Failure> {
-        let welcome = Welcome {
-            r#type: "welcome",
-            heartbeat_timeout_ns: self.route.hub.ttl().as_nanos().to_string(),
-        };
-        self.send_json(&welcome).await
+        self.send(Message::Text(r#"{"type":"welcome"}"#.into()))
+            .await
     }
     async fn principal(&mut self) -> Result<Principal, Failure> {
         let principal = self.route.principal(&self.raw).await?;
@@ -503,8 +495,8 @@ impl Connection {
         .await?;
         Ok(subscription)
     }
-    /// BB-D5: a heartbeat re-authorizes the project; it never replays.
-    async fn heartbeat(&mut self, project: &str) -> Result<(), Failure> {
+    /// Re-authorizes the subscribed project; it never replays.
+    async fn reauthorize(&mut self, project: &str) -> Result<(), Failure> {
         let principal = self.principal().await?;
         self.route
             .control
@@ -571,11 +563,12 @@ impl Connection {
                     subscription,
                 }
             }
-            Some(Command::Heartbeat {}) => return Err(Failure::INVALID),
         };
         let period = hub.ttl() / 3;
         let mut ping = tokio::time::interval_at(Instant::now() + period, period);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut reauthorize = tokio::time::interval_at(Instant::now() + hub.ttl(), hub.ttl());
+        reauthorize.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let lapse = tokio::time::sleep_until(self.expires_at());
             let event = match &mut role {
@@ -590,6 +583,7 @@ impl Connection {
                     frame = self.socket.next() => Event::Frame(frame),
                     signal = subscription.recv() => Event::Signal(signal),
                     _ = ping.tick() => Event::Ping,
+                    _ = reauthorize.tick() => Event::Reauthorize,
                     () = lapse => Event::Lapsed,
                     () = hub.shutdown().cancelled() => Event::Shutdown,
                 },
@@ -605,14 +599,6 @@ impl Connection {
                     }
                     match (&role, frame) {
                         (_, Frame::Transport) => {}
-                        (
-                            Role::Subscriber { filter, .. },
-                            Frame::Command(Command::Heartbeat {}),
-                        ) => {
-                            timeout_at(self.deadline(), self.heartbeat(&filter.project))
-                                .await
-                                .unwrap_or_else(|_| Err(self.overrun()))?;
-                        }
                         (
                             Role::Publisher { channel, handle },
                             Frame::Command(Command::Publish {
@@ -652,6 +638,14 @@ impl Connection {
                     return Err(Failure::CLOSED);
                 }
                 Event::Inactive(reason) => return Err(reason.into()),
+                Event::Reauthorize => {
+                    let Role::Subscriber { filter, .. } = &role else {
+                        return Err(Failure::UNAVAILABLE);
+                    };
+                    timeout_at(self.deadline(), self.reauthorize(&filter.project))
+                        .await
+                        .unwrap_or_else(|_| Err(self.overrun()))?;
+                }
                 Event::Ping => {
                     timeout_at(
                         self.deadline(),
@@ -696,8 +690,7 @@ mod tests {
             assert!(Filter::validate(project_id, instance_id, version).is_ok());
         }
         for raw in [
-            r#"{"op":"heartbeat","extra":1}"#,
-            r#"{"op":"heartbeat","op":"heartbeat"}"#,
+            r#"{"op":"heartbeat"}"#,
             r#"{"op":"subscribe","project_id":"a","instance_id":null}"#,
             r#"{"op":"subscribe","project_id":"a","version":null}"#,
             r#"{"op":"subscribe","project_id":"a","project_id":"a"}"#,

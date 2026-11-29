@@ -451,39 +451,25 @@ async fn grant_writes_bump_the_revision_and_validate_the_rules(backend: Backend)
     let before = c.grants().await.unwrap().revision();
     let read = grant("read", "authenticated", &["task:read"]);
     let snapshot = c
-        .write_grant(AdminGrantRequest::Create(&read), None, &routes)
+        .write_grant(AdminGrantRequest::Create(&read), &routes)
         .await
         .unwrap();
     assert_eq!(snapshot.revision(), before + 1);
     assert_eq!(snapshot.rules().len(), 1);
     assert_eq!(
-        c.write_grant(AdminGrantRequest::Create(&read), None, &routes)
+        c.write_grant(AdminGrantRequest::Create(&read), &routes)
             .await
             .unwrap_err()
             .code,
         "grant_write_failed"
     );
-    // A stale revision conflicts; a matching one applies.
+    // The last write wins.
     let write = grant("read", "authenticated", &["task:read", "memory:read"]);
     let update = AdminGrantRequest::Update {
         id: "read",
         grant: &write,
     };
-    assert_eq!(
-        c.write_grant(update, Some(before as u64), &routes)
-            .await
-            .unwrap_err()
-            .code,
-        "revision_conflict"
-    );
-    let update = AdminGrantRequest::Update {
-        id: "read",
-        grant: &write,
-    };
-    let snapshot = c
-        .write_grant(update, Some(before as u64 + 1), &routes)
-        .await
-        .unwrap();
+    let snapshot = c.write_grant(update, &routes).await.unwrap();
     assert_eq!(
         snapshot.rules()[0].capabilities(),
         ["memory:read", "task:read"]
@@ -495,7 +481,7 @@ async fn grant_writes_bump_the_revision_and_validate_the_rules(backend: Backend)
         grant("bad", "authenticated", &["s3"]),
     ] {
         assert_eq!(
-            c.write_grant(AdminGrantRequest::Create(&invalid), None, &routes)
+            c.write_grant(AdminGrantRequest::Create(&invalid), &routes)
                 .await
                 .unwrap_err()
                 .code,
@@ -504,12 +490,12 @@ async fn grant_writes_bump_the_revision_and_validate_the_rules(backend: Backend)
     }
     assert_eq!(c.grants().await.unwrap().revision(), before + 2);
     let snapshot = c
-        .write_grant(AdminGrantRequest::Delete { id: "read" }, None, &routes)
+        .write_grant(AdminGrantRequest::Delete { id: "read" }, &routes)
         .await
         .unwrap();
     assert!(snapshot.rules().is_empty());
     assert_eq!(
-        c.write_grant(AdminGrantRequest::Delete { id: "read" }, None, &routes)
+        c.write_grant(AdminGrantRequest::Delete { id: "read" }, &routes)
             .await
             .unwrap_err()
             .code,
@@ -529,7 +515,7 @@ async fn reads_assemble_documents_from_rows(backend: Backend) {
     let mut hub = grant("hub", "authenticated", &["hub", "task:read"]);
     hub.projects = vec![B.into(), A.into()];
     f.control
-        .write_grant(AdminGrantRequest::Create(&hub), None, &routes)
+        .write_grant(AdminGrantRequest::Create(&hub), &routes)
         .await
         .unwrap();
     let s = session(&f, AdminCredential::Bearer("gb_at_alice"))
@@ -553,8 +539,6 @@ async fn reads_assemble_documents_from_rows(backend: Backend) {
     assert_eq!(users["users"][0]["roles"], json!(["admin", "user"]));
     assert_eq!(users["users"][0]["teams"], json!(["a", "b"]));
     assert_eq!(users["users"][1]["kind"], "service");
-    let principals = read(AdminReadRequest::Principals).await;
-    assert_eq!(principals["principals"].as_array().unwrap().len(), 4);
     let projects = read(AdminReadRequest::Projects {
         provider_command: "graphit login",
     })
@@ -573,10 +557,7 @@ async fn reads_assemble_documents_from_rows(backend: Backend) {
         .await
         .unwrap();
     let grants: Json = serde_json::from_slice(&document.body).unwrap();
-    assert_eq!(
-        Some(grants["revision"].as_i64().unwrap()),
-        document.revision
-    );
+    assert!(grants["revision"].as_i64().unwrap() > 0);
     assert_eq!(grants["rules"][0]["id"], "hub");
     // A document over the limit fails with the read's own code.
     let error = f

@@ -625,10 +625,6 @@ async fn aws_conditional_delete_capability_is_explicit_and_does_not_grant_delete
             .unwrap();
         let keys = issuer.issue(&grant).await.unwrap();
         assert_eq!(keys.supports_conditional_delete(), capability);
-        assert_eq!(
-            keys.copy_if_not_exists(),
-            broker_storage::StorageCopyIfNotExists::Multipart
-        );
         let client = objects(&keys);
         assert_eq!(
             client

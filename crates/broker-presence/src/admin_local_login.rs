@@ -83,7 +83,10 @@ pub fn admin_local_login_router(
         ));
     }
     Ok(Router::new()
-        .route("/admin", get(page))
+        .route(
+            "/admin",
+            get(|| async { axum::response::Redirect::permanent("/admin/") }),
+        )
         .route("/admin/", get(page))
         .route("/admin/api/v1/login-options", get(options))
         .route("/admin/auth/local", post(password))
@@ -233,7 +236,7 @@ fn error(error: StepError, id: &str, continuing: bool, original: Instant, cap: u
             id,
         ),
         StepError::Login(LoginError::CaptchaRequired(challenge)) => {
-            let value = serde_json::json!({"error":{"code":"captcha_required","message":"Local authentication requires CAPTCHA"},"captcha":challenge,"request_id":id});
+            let value = serde_json::json!({"error":{"code":"captcha_required","message":"Local authentication requires CAPTCHA"},"captcha":challenge});
             match serialized(&value, cap, original) {
                 Ok(bytes) => response(StatusCode::FORBIDDEN, bytes, id),
                 Err(_) => failure(&Error::deadline(), id),
@@ -264,10 +267,16 @@ fn error(error: StepError, id: &str, continuing: bool, original: Instant, cap: u
             denied(id, continuing)
         }
         StepError::Cookie(error) => failure(&error, id),
+        StepError::Input(StatusCode::PAYLOAD_TOO_LARGE) => error_body(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "body_too_large",
+            "the request body is too large",
+            id,
+        ),
         StepError::Input(status) => error_body(
-            status,
+            StatusCode::BAD_REQUEST,
             if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
-                "content_type_required"
+                "invalid_json"
             } else {
                 "invalid_request"
             },

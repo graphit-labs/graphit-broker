@@ -196,16 +196,6 @@ async fn serve_inner(
     let rerank_backend = rerank.as_ref().map(|r| r.backend.clone());
     let rerank_http = rerank.as_ref().map(|r| r.http.clone());
     let storage_enabled = storage.enabled && credentials.is_some();
-    let services_metadata = if oidc.is_none() {
-        crate::discovery::services_discovery_router(
-            server.public_url(),
-            embeddings_http.as_ref(),
-            rerank_http.as_ref(),
-            storage_enabled,
-        )
-    } else {
-        Router::new()
-    };
     let startup = Instant::now()
         .checked_add(startup_timeout)
         .ok_or(ServerError::Configuration)?;
@@ -382,17 +372,13 @@ async fn serve_inner(
         };
         let presence = match presence {
             Some(config) => {
-                let (local_audience, list) = match config.authentication {
-                    PreparedPresenceAuthentication::BrokerJwt => (None, None),
-                    PreparedPresenceAuthentication::LocalOpaque { audience, list } => {
-                        (Some(audience), Some(list))
-                    }
+                let local_audience = match config.authentication {
+                    PreparedPresenceAuthentication::BrokerJwt => None,
+                    PreparedPresenceAuthentication::LocalOpaque { audience } => Some(audience),
                 };
                 Some(PresenceHttp {
                     local_audience,
                     publish: config.publish,
-                    read: config.read,
-                    list,
                     realtime: config.realtime,
                     hub: realtime_hub.clone().ok_or(ServerError::Configuration)?,
                 })
@@ -427,9 +413,7 @@ async fn serve_inner(
             presence,
             local_login: local_login.clone(),
         };
-        broker_presence::app(control.clone(), http)
-            .map(|app| app.merge(services_metadata))
-            .map_err(|_| ServerError::Configuration)
+        broker_presence::app(control.clone(), http).map_err(|_| ServerError::Configuration)
     })();
     let routes = match prepared {
         Ok(routes) => routes,
@@ -469,19 +453,15 @@ async fn serve_inner(
         )
         .route(
             "/healthz",
-            get(|| async { Json(serde_json::json!({"status":"ok"})) }),
-        )
-        .route(
-            "/readyz",
             get(move || {
                 let ready = ready_route.clone();
                 async move {
                     if ready.load(Ordering::Acquire) {
-                        (StatusCode::OK, Json(serde_json::json!({"status":"ready"})))
+                        (StatusCode::OK, Json(serde_json::json!({"status":"ok"})))
                     } else {
                         (
                             StatusCode::SERVICE_UNAVAILABLE,
-                            Json(serde_json::json!({"status":"not_ready"})),
+                            Json(serde_json::json!({"status":"draining"})),
                         )
                     }
                 }

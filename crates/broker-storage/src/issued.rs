@@ -2,14 +2,6 @@ use broker_control::Error;
 use std::{fmt, time::SystemTime};
 use zeroize::Zeroizing;
 
-/// Mature SDK strategy for an atomic create-only object promotion.
-/// This is backend data, independent of permissions and conditional DELETE.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StorageCopyIfNotExists {
-    Multipart,
-}
-
 /// Issued storage credentials are DATA, not reusable Broker admission.
 pub struct IssuedStorageCredentials {
     pub(crate) key: Zeroizing<String>,
@@ -21,7 +13,6 @@ pub struct IssuedStorageCredentials {
     pub(crate) region: String,
     pub(crate) endpoint: Option<String>,
     pub(crate) conditional_delete: bool,
-    pub(crate) copy_if_not_exists: StorageCopyIfNotExists,
     pub(crate) base_prefix: String,
     pub(crate) project_id: String,
     pub(crate) revision: i64,
@@ -54,9 +45,6 @@ impl IssuedStorageCredentials {
     /// Backend capability only; this does not grant permission to delete an object.
     pub fn supports_conditional_delete(&self) -> bool {
         self.conditional_delete
-    }
-    pub fn copy_if_not_exists(&self) -> StorageCopyIfNotExists {
-        self.copy_if_not_exists
     }
     pub fn base_prefix(&self) -> &str {
         &self.base_prefix

@@ -95,7 +95,7 @@ pub(super) async fn start(path: &Path, address: SocketAddr) -> Child {
         .unwrap();
     let end = deadline();
     loop {
-        if reqwest::get(format!("http://{address}/readyz"))
+        if reqwest::get(format!("http://{address}/healthz"))
             .await
             .is_ok_and(|r| r.status().is_success())
         {

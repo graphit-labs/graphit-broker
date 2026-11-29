@@ -1,18 +1,16 @@
 //! `POST /v1/rerank`: authenticated reranking with a per-caller response cache.
 mod request;
 
+use crate::http::ModelError as WireError;
 use axum::{
     Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
-    response::Response,
+    http::{HeaderValue, header},
+    response::{IntoResponse, Response},
     routing::post,
 };
-use broker_control::{
-    Control, Error as ModelAdmissionError, ErrorKind, ModelAdmission, ModelKind,
-    new_admin_request_id,
-};
+use broker_control::{Control, Error as ModelAdmissionError, ModelAdmission, ModelKind};
 use broker_models::{RerankBackend, RerankResult};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -25,8 +23,6 @@ use std::{
 
 #[derive(Clone)]
 pub struct RerankHttpConfig {
-    /// Revision of the service configuration, separate from model provenance.
-    pub revision: String,
     pub model: String,
     pub model_revision: String,
     pub recipe: String,
@@ -45,7 +41,6 @@ struct RerankState {
     control: Arc<Control>,
     config: RerankHttpConfig,
     backend: Arc<RerankBackend>,
-    revision_header: HeaderValue,
     /// Ranked results per request key, bounded by TTL and entry count.
     cache: moka::sync::Cache<[u8; 32], Arc<Vec<RerankResult>>>,
 }
@@ -68,7 +63,6 @@ fn router(
                 || value.trim() != value.as_str()
                 || value.chars().any(char::is_control)
         })
-        || config.revision.trim().is_empty()
         || !crate::http::valid_timeout(config.request_timeout)
         || Instant::now().checked_add(config.cache_ttl).is_none()
         || config.local_audience.trim().is_empty()
@@ -85,8 +79,6 @@ fn router(
             return Err(broker_control::Error::configuration());
         }
     }
-    let revision_header = HeaderValue::from_str(&config.revision)
-        .map_err(|_| broker_control::Error::configuration())?;
     let cache = moka::sync::Cache::builder()
         .max_capacity(config.cache_entries as u64)
         // Moka rejects TTLs over 1,000 years; a year is already effectively unbounded.
@@ -96,7 +88,6 @@ fn router(
         control,
         config,
         backend,
-        revision_header,
         cache,
     };
     Ok(Router::new()
@@ -106,78 +97,12 @@ fn router(
 pub fn disabled_rerank_router() -> Router {
     Router::new().route(
         "/v1/rerank",
-        post(|| async {
-            error_response(WireError::Disabled, new_admin_request_id().ok().as_deref())
-        }),
+        post(|| async { WireError::Disabled.into_response() }),
     )
 }
 
-#[derive(Clone, Copy)]
-enum WireError {
-    Disabled,
-    Authentication,
-    Forbidden,
-    AuthorizationUnavailable,
-    InvalidJson,
-    InvalidRequest,
-    TooLarge,
-    Upstream,
-}
-impl WireError {
-    fn fields(self) -> (StatusCode, &'static str, &'static str) {
-        match self {
-            Self::Disabled => (
-                StatusCode::NOT_FOUND,
-                "capability_disabled",
-                "Rerank is disabled",
-            ),
-            Self::Authentication => (
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                "Authentication failed",
-            ),
-            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "Rerank is forbidden"),
-            Self::AuthorizationUnavailable => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "authorization_unavailable",
-                "Authorization is unavailable",
-            ),
-            Self::InvalidJson => (
-                StatusCode::BAD_REQUEST,
-                "invalid_json",
-                "Invalid JSON request",
-            ),
-            Self::InvalidRequest => (
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "Invalid rerank request",
-            ),
-            Self::TooLarge => (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request_too_large",
-                "Request body exceeds its limit",
-            ),
-            Self::Upstream => (
-                StatusCode::BAD_GATEWAY,
-                "upstream_failed",
-                "Rerank upstream request failed",
-            ),
-        }
-    }
-}
-fn error_response(error: WireError, request_id: Option<&str>) -> Response {
-    let (status, code, message) = error.fields();
-    crate::http::model_error(status, code, message, request_id)
-}
-fn admission_error(error: ModelAdmissionError) -> WireError {
-    match (error.kind, error.code) {
-        (_, "forbidden") => WireError::Forbidden,
-        (ErrorKind::Unauthenticated, _) | (_, "insufficient_scope") => WireError::Authentication,
-        _ => WireError::AuthorizationUnavailable,
-    }
-}
 fn check(proof: &mut ModelAdmission) -> Result<(), WireError> {
-    proof.check().map_err(admission_error)
+    proof.check().map_err(WireError::admission)
 }
 fn check_owner(backend: &RerankBackend, proof: &mut ModelAdmission) -> Result<(), WireError> {
     check(proof)?;
@@ -187,14 +112,10 @@ fn check_owner(backend: &RerankBackend, proof: &mut ModelAdmission) -> Result<()
     Ok(())
 }
 async fn handle(State(state): State<Arc<RerankState>>, request: Request) -> Response {
-    let id = match new_admin_request_id() {
-        Ok(id) => id,
-        Err(_) => return error_response(WireError::Upstream, None),
-    };
     let original = Instant::now() + state.config.request_timeout;
     serve(&state, request, original)
         .await
-        .unwrap_or_else(|e| error_response(e, Some(&id)))
+        .unwrap_or_else(IntoResponse::into_response)
 }
 async fn serve(
     state: &RerankState,
@@ -206,7 +127,7 @@ async fn serve(
     let raw = authorization.as_ref().map(|v| v.token());
     let mut proof = authorize(state, raw, original)
         .await
-        .map_err(admission_error)?;
+        .map_err(WireError::admission)?;
     check_owner(&state.backend, &mut proof)?;
     let read = tokio::time::timeout_at(
         proof.deadline().into(),
@@ -216,7 +137,7 @@ async fn serve(
     check_owner(&state.backend, &mut proof)?;
     let bytes = read
         .map_err(|_| WireError::Upstream)?
-        .map_err(|_| WireError::TooLarge)?;
+        .map_err(|_| WireError::BodyTooLarge)?;
     let input = request::decode(&bytes, &state.config, &mut proof)?;
     let key = cache_key(state, &input, &mut proof)?;
     let hit = state.cache.get(&key);
@@ -232,7 +153,7 @@ async fn serve(
                 Ok(results) => results,
                 Err(error) => {
                     if error.temporal() {
-                        proof.check().map_err(admission_error)?;
+                        proof.check().map_err(WireError::admission)?;
                     }
                     return Err(WireError::Upstream);
                 }
@@ -248,9 +169,9 @@ async fn serve(
         Ok(fresh) => fresh,
         Err(error) => {
             if admission_temporal(&error) {
-                proof.check().map_err(admission_error)?;
+                proof.check().map_err(WireError::admission)?;
             }
-            return Err(admission_error(error));
+            return Err(WireError::admission(error));
         }
     };
     check_current(state, &mut proof, &mut fresh)?;
@@ -267,9 +188,6 @@ async fn serve(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
-    response
-        .headers_mut()
-        .insert("x-graphit-rerank-revision", state.revision_header.clone());
     response.headers_mut().insert(
         "x-graphit-cache",
         HeaderValue::from_static(if was_hit { "HIT" } else { "MISS" }),
@@ -288,7 +206,6 @@ fn cache_key(
         state.backend.protocol(),
         state.backend.effective_identity(),
         state.backend.model(),
-        &state.config.revision,
         &state.config.model,
         &state.config.model_revision,
         &state.config.recipe,
@@ -309,16 +226,9 @@ fn cache_key(
     Ok(hash.finalize().into())
 }
 #[derive(Serialize)]
-struct Metadata<'a> {
-    revision: &'a str,
-    model: &'a str,
-    model_revision: &'a str,
-    recipe: &'a str,
-}
-#[derive(Serialize)]
 struct Success<'a> {
     results: &'a [RerankResult],
-    graphit: Metadata<'a>,
+    model: &'a str,
 }
 struct Output<'a> {
     bytes: Vec<u8>,
@@ -331,7 +241,7 @@ struct Output<'a> {
 impl Write for Output<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let result = check_owner(self.backend, self.proof)
-            .and_then(|()| self.fresh.check().map_err(admission_error))
+            .and_then(|()| self.fresh.check().map_err(WireError::admission))
             .and_then(|()| {
                 if self
                     .bytes
@@ -373,17 +283,12 @@ fn encode(
     };
     let response = Success {
         results,
-        graphit: Metadata {
-            revision: &state.config.revision,
-            model: &state.config.model,
-            model_revision: &state.config.model_revision,
-            recipe: &state.config.recipe,
-        },
+        model: &state.config.model,
     };
     serde_json::to_writer(&mut output, &response)
         .map_err(|_| output.error.unwrap_or(WireError::Upstream))?;
     check_owner(output.backend, output.proof)?;
-    output.fresh.check().map_err(admission_error)?;
+    output.fresh.check().map_err(WireError::admission)?;
     Ok(output.bytes)
 }
 
@@ -413,5 +318,5 @@ fn check_current(
     fresh: &mut ModelAdmission,
 ) -> Result<(), WireError> {
     check_owner(&state.backend, proof)?;
-    fresh.check().map_err(admission_error)
+    fresh.check().map_err(WireError::admission)
 }

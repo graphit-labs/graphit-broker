@@ -73,7 +73,7 @@ fn config(
     value["auth"]["issuer"] = json!(ISSUER);
     value["auth"]["audience"] = json!(AUDIENCE);
     value["services"] = json!({"embeddings":{
-        "enabled":true,"revision":"server-fixture-v1","dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
+        "enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
         "upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"api_key":KEY,"send_dimensions":true,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}
     }});
     let path = root.join("broker.json");
@@ -98,7 +98,7 @@ async fn start(path: &Path, address: SocketAddr) -> Child {
             child.try_wait().unwrap().is_none(),
             "native Broker exited before readiness"
         );
-        if reqwest::get(format!("http://{address}/readyz"))
+        if reqwest::get(format!("http://{address}/healthz"))
             .await
             .is_ok_and(|response| response.status().is_success())
         {
@@ -270,7 +270,7 @@ async fn compiled_server_embeddings_authorizes_batches_persists_and_reopens() {
     );
     assert_eq!(peer.calls.load(Ordering::SeqCst), 0);
     let failed = post(&client, address, &first, body.clone()).await;
-    assert_eq!(failed.status().as_u16(), 502);
+    assert_eq!(failed.status().as_u16(), 503);
     let error = read_json(failed).await;
     assert_eq!(error["error"]["code"], "upstream_failed");
     assert!(error.get("data").is_none());
@@ -289,23 +289,6 @@ async fn compiled_server_embeddings_authorizes_batches_persists_and_reopens() {
     assert_eq!(hit.headers()["x-graphit-cache"], "HIT");
     let hit = read_json(hit).await;
     assert!(hit.get("usage").is_none());
-    let discovery = read_json(
-        client
-            .get(format!("http://{address}/.well-known/graphit-broker"))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(
-        discovery["services"]["embeddings"],
-        json!({"protocol":"graphit-embeddings-v1","path":"/v1/embeddings","revision":"server-fixture-v1","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","dimensions":2,"max_batch":8,"max_input_bytes":64})
-    );
-    assert!(!discovery.to_string().contains(KEY));
-    assert_eq!(
-        discovery["services"]["embeddings"]["model"],
-        "fixture-model"
-    );
     stop(child).await;
     let reopened = start(&path, address).await;
     let hit = post(&client, address, &second, body.clone()).await;

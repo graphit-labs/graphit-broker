@@ -142,7 +142,7 @@ async fn ready(address: std::net::SocketAddr, name: &str) {
         .unwrap();
     loop {
         if client
-            .get(format!("http://{address}/readyz"))
+            .get(format!("http://{address}/healthz"))
             .send()
             .await
             .is_ok_and(|v| v.status().is_success())
@@ -273,7 +273,7 @@ async fn broker_native_container_contract() {
     let issuer = http::files(files.path(), &f.fixture.ca, &format!("http://{address}"));
     http::write(files.path(), &http::yaml(address, f.fixture.port));
     let health_url =
-        format!("GRAPHIT_BROKER_HEALTHCHECK_URL=http://{address}/readyz?native-container=1");
+        format!("GRAPHIT_BROKER_HEALTHCHECK_URL=http://{address}/healthz?native-container=1");
     let server = create(
         &mut owned,
         "server",
@@ -342,7 +342,7 @@ async fn broker_native_container_contract() {
         ),
         "init\npre-start"
     );
-    for route in ["healthz", "readyz"] {
+    for route in ["healthz"] {
         let result = reqwest::get(format!("http://{address}/{route}"))
             .await
             .unwrap();
@@ -427,7 +427,7 @@ async fn broker_native_container_contract() {
         );
         exited(&server, 0).await;
         assert!(
-            reqwest::get(format!("http://{address}/readyz"))
+            reqwest::get(format!("http://{address}/healthz"))
                 .await
                 .is_err(),
             "listener survived shutdown"

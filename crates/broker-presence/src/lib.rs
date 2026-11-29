@@ -44,9 +44,7 @@ pub use realtime_hub::{
     RealtimeProjectSubscription, RealtimePublisherHandle,
 };
 mod inventory;
-pub use inventory::{
-    InventoryListConfig, InventoryPublishConfig, InventoryReadConfig, inventory_router,
-};
+pub use inventory::{InventoryPublishConfig, inventory_router};
 mod storage_credentials;
 pub use storage_credentials::{StorageCredentialsHttpConfig, storage_credentials_router};
 mod project_authorization;

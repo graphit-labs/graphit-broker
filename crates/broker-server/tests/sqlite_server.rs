@@ -115,9 +115,12 @@ async fn start(path: &Path, addr: SocketAddr) -> Child {
         .unwrap();
     let original = end();
     loop {
-        if readiness_until(client.get(format!("http://{addr}/readyz")).send(), original)
-            .await
-            .expect("native SQLite readiness deadline")
+        if readiness_until(
+            client.get(format!("http://{addr}/healthz")).send(),
+            original,
+        )
+        .await
+        .expect("native SQLite readiness deadline")
         {
             return child;
         }
@@ -191,7 +194,7 @@ async fn readiness_deadline_cancels_a_request_after_the_peer_receives_it() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let mut request = Box::pin(
         client
-            .get(format!("http://{}/readyz", listener.local_addr().unwrap()))
+            .get(format!("http://{}/healthz", listener.local_addr().unwrap()))
             .send(),
     );
     let (mut peer, _) = tokio::time::timeout_at(end().into(), async {
@@ -313,7 +316,7 @@ async fn sqlite_binary_op_storage_and_native_presence() {
             .await
             .unwrap();
     });
-    value["services"] = json!({"embeddings":{"enabled":true,"revision":"sqlite-server-cache-v1","dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,"upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"api_key":"synthetic-sqlite-provider-key","send_dimensions":true,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}}});
+    value["services"] = json!({"embeddings":{"enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,"upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"api_key":"synthetic-sqlite-provider-key","send_dimensions":true,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}}});
     let path = write(root.path(), &value);
     assert!(
         checked(&path, &qualification_binary())
@@ -530,7 +533,7 @@ async fn sqlite_binary_op_storage_and_native_presence() {
             .await
             .unwrap()
             .status(),
-        200
+        204
     );
     assert_eq!(
         client
@@ -569,20 +572,7 @@ async fn sqlite_binary_op_storage_and_native_presence() {
             .await
             .unwrap()
             .status(),
-        201
-    );
-    assert_eq!(
-        data(
-            client
-                .get(&inventory)
-                .bearer_auth(raw.as_str())
-                .send()
-                .await
-                .unwrap(),
-            200
-        )
-        .await["projects"][0]["project_id"],
-        PROJECT
+        204
     );
     let mut request = format!("ws://{addr}/v1/realtime")
         .into_client_request()
@@ -943,13 +933,15 @@ async fn sqlite_binary_local_mfa_admin_current_authority_and_redacted_config() {
     let override_document = data(
         admin_request(reqwest::Method::PUT, "agent-instructions")
             .body(json!({
-                "revision":0,
                 "templates":{"policy/mandates/ast.md":{"enabled":true,"markdown":"Review {{ brand }} architecture."}}
             }).to_string())
             .send().await.unwrap(),
         200,
     ).await;
-    assert_eq!(override_document["revision"], 1);
+    assert_eq!(
+        override_document,
+        json!({"templates":{"policy/mandates/ast.md":{"enabled":true,"markdown":"Review {{ brand }} architecture."}}})
+    );
     assert_eq!(
         serde_json::from_slice::<Value>(
             &std::fs::read(root.path().join("agent-instructions.json")).unwrap()
@@ -1217,9 +1209,9 @@ async fn sqlite_binary_local_mfa_admin_current_authority_and_redacted_config() {
     // Select the explicit LOCAL composition on the same durable database.
     let presence: Value = serde_saphyr::from_str(include_str!("fixtures/presence.yaml")).unwrap();
     value["presence"] = presence["presence"].clone();
-    value["presence"]["authentication"] = json!({"type":"local_opaque","audience":"storage-api","identity_json_bytes":8192,"list":{"required_scopes":["presence-sdk"],"grants_json_bytes":65536,"inventory_json_bytes":65536,"query_bytes":4096,"request_timeout":"3s"}});
+    value["presence"]["authentication"] =
+        json!({"type":"local_opaque","audience":"storage-api","identity_json_bytes":8192});
     value["presence"]["publish"]["required_scopes"] = json!(["presence-sdk"]);
-    value["presence"]["read"]["required_scopes"] = json!(["presence-sdk"]);
     value["presence"]["realtime"]["required_scopes"] = json!(["presence-sdk"]);
     let path = write(root.path(), &value);
     let child = start(&path, addr).await;
@@ -1234,32 +1226,8 @@ async fn sqlite_binary_local_mfa_admin_current_authority_and_redacted_config() {
             .await
             .unwrap()
             .status(),
-        201
+        204
     );
-    assert_eq!(
-        data(
-            client
-                .get(&inventory)
-                .bearer_auth(opaque.as_str())
-                .send()
-                .await
-                .unwrap(),
-            200
-        )
-        .await["instance_id"],
-        "sqlite-service"
-    );
-    let list = data(
-        client
-            .get(format!("{base}/v1/instances?limit=1"))
-            .bearer_auth(opaque.as_str())
-            .send()
-            .await
-            .unwrap(),
-        200,
-    )
-    .await;
-    assert_eq!(list["items"][0]["instance_id"], "sqlite-service");
     let mut request = format!("ws://{addr}/v1/realtime")
         .into_client_request()
         .unwrap();

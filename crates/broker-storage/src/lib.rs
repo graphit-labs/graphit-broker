@@ -5,7 +5,7 @@ pub use aws::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,
     AwsStorageRouteConfig, PrivateStaticCredentials,
 };
-pub use issued::{IssuedStorageCredentials, StorageCopyIfNotExists, StorageIssueError};
+pub use issued::{IssuedStorageCredentials, StorageIssueError};
 mod service;
 pub use service::StorageCredentialsService;
 

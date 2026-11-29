@@ -292,8 +292,18 @@ async fn broker_admin_upstream_login_http_contract() {
         .unwrap();
     assert_eq!(head.status(), 200);
     assert!(head.bytes().await.unwrap().is_empty());
-    for path in ["/admin", "/admin/"] {
-        let response = client.get(h.url(path)).send().await.unwrap();
+    let redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(h.url("/admin"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(redirect.status(), 308);
+    assert_eq!(redirect.headers()["location"], "/admin/");
+    {
+        let response = client.get(h.url("/admin/")).send().await.unwrap();
         assert_eq!(response.status(), 200);
         assert_eq!(response.headers()["x-frame-options"], "DENY");
         assert_eq!(response.headers()["referrer-policy"], "no-referrer");
@@ -309,7 +319,7 @@ async fn broker_admin_upstream_login_http_contract() {
         );
         assert!(
             client
-                .head(h.url(path))
+                .head(h.url("/admin/"))
                 .send()
                 .await
                 .unwrap()
@@ -386,7 +396,6 @@ async fn broker_admin_upstream_login_http_contract() {
         "roles",
         "role-assignments",
         "local-users",
-        "principals",
         "grants",
         "config",
     ] {
@@ -972,7 +981,7 @@ async fn broker_admin_upstream_login_uncertainty_contract() {
         ..Fault::default()
     });
     let response = fresh.get(callback).send().await.unwrap();
-    assert_eq!(response.status(), 504);
+    assert_eq!(response.status(), 503);
     no_auth_cookie(&response);
     h.issuer.fault(Fault::default());
     let (location, _) = h.begin(&fresh, provider).await;

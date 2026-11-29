@@ -25,9 +25,7 @@ pub use admin::{
     ADMIN_COOKIE_MAX_LIFETIME, AdminAccess, AdminCookie, AdminCredential, AdminSession,
     csrf_failed, new_admin_request_id,
 };
-pub use admin_grants::{
-    AdminGrantInput, AdminGrantRequest, AdminGrantRoutes, parse_grant_if_match,
-};
+pub use admin_grants::{AdminGrantInput, AdminGrantRequest, AdminGrantRoutes};
 pub use admin_read::{AdminDocument, AdminReadKind, AdminReadRequest, grants_document};
 pub use admin_users::{
     AdminServiceCredentialInput, AdminUserInput, IssuedCredential, ServiceCredential,
@@ -85,11 +83,7 @@ pub use error::{Error, ErrorKind};
 pub use flow::{FlowContinuation, FlowLimits, FlowPurpose, OidcFlow};
 pub use hub_access::HubAccess;
 pub use identity::{LocalIdentityKind, SystemAction, SystemPermission};
-pub use instance_registry::{
-    InstanceInventory, InstanceOwner, InstanceProjectVersions, RegistrationChange,
-    RegistrationResult,
-};
-pub use instances::{InstanceList, InstanceListItem, InstanceListQuery, StoredInstanceInventory};
+pub use instance_registry::{InstanceInventory, InstanceOwner, InstanceProjectVersions};
 pub use local_bearer::{LocalBearerKind, LocalUser};
 pub use oidc::{Oidc, oauth as oauth_error};
 pub use resource_grants::{ResourceGrantRule, ResourceGrantSnapshot};

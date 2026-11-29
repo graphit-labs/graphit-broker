@@ -3,8 +3,8 @@ use crate::http::{Authenticated, Ingress, finish as routes, json_body, within};
 use axum::{
     Router,
     body::{Body, Bytes},
-    extract::{Request, State},
-    http::{StatusCode, header},
+    extract::{DefaultBodyLimit, Request, State},
+    http::header,
     response::{IntoResponse, Response},
     routing::{any, post},
 };
@@ -73,10 +73,15 @@ pub fn storage_credentials_router(
         issuer: issuer.ok_or_else(broker_control::Error::configuration)?,
         config,
     };
-    Ok(finish(Router::new().route(
-        "/v1/s3/credentials",
-        post(issue).with_state(Arc::new(state)),
-    )))
+    let limit = DefaultBodyLimit::max(state.config.body_bytes.get());
+    Ok(finish(
+        Router::new()
+            .route(
+                "/v1/s3/credentials",
+                post(issue).with_state(Arc::new(state)),
+            )
+            .layer(limit),
+    ))
 }
 
 async fn issue(
@@ -85,8 +90,7 @@ async fn issue(
     request: Request,
 ) -> Result<Response, Error> {
     within(state.config.request_timeout, async {
-        let body =
-            json_body::<MapOnly<CredentialsRequest>>(request, state.config.body_bytes.get()).await;
+        let body = json_body::<MapOnly<CredentialsRequest>>(request).await;
         // A bearer that expired while the body arrived no longer authenticates.
         if std::time::SystemTime::now() >= principal.expires_at() {
             return Err(Error::unauthorized());
@@ -161,16 +165,12 @@ struct CredentialsResponse<'a> {
     expires_at: &'a str,
     bucket: &'a str,
     region: &'a str,
-    endpoint: &'a str,
+    endpoint: Option<&'a str>,
+    prefix: &'a str,
     conditional_delete: bool,
-    copy_if_not_exists: broker_storage::StorageCopyIfNotExists,
-    prefixes: [&'a str; 1],
-    authorization_revision: String,
-    scope: &'static str,
-    project_id: &'a str,
-    module: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    installation_id: Option<&'a str>,
+    /// Whether the store refuses an overwriting copy itself; otherwise copy by multipart upload.
+    copy_if_not_exists: bool,
+    revision: u64,
 }
 struct SecretBody(Zeroizing<Vec<u8>>);
 impl AsRef<[u8]> for SecretBody {
@@ -178,11 +178,11 @@ impl AsRef<[u8]> for SecretBody {
         self.0.as_slice()
     }
 }
-fn encode(keys: &IssuedStorageCredentials, scope: &StorageScope) -> Result<SecretBody, Error> {
+fn encode(keys: &IssuedStorageCredentials) -> Result<SecretBody, Error> {
     let revision = u64::try_from(keys.authorization_revision())
         .ok()
         .filter(|v| *v > 0)
-        .ok_or_else(|| bad_gateway("invalid_credentials"))?;
+        .ok_or_else(|| provider_failed("invalid_credentials"))?;
     let wire = CredentialsResponse {
         access_key_id: keys.access_key_id(),
         secret_access_key: keys.secret_access_key(),
@@ -190,21 +190,11 @@ fn encode(keys: &IssuedStorageCredentials, scope: &StorageScope) -> Result<Secre
         expires_at: keys.expires_at(),
         bucket: keys.bucket(),
         region: keys.region(),
-        endpoint: keys.endpoint().unwrap_or(""),
+        endpoint: keys.endpoint(),
+        prefix: keys.base_prefix(),
         conditional_delete: keys.supports_conditional_delete(),
-        copy_if_not_exists: keys.copy_if_not_exists(),
-        prefixes: [keys.base_prefix()],
-        authorization_revision: revision.to_string(),
-        scope: if scope.project_id().is_some() {
-            "project"
-        } else if scope.installation_id().is_some() {
-            "user"
-        } else {
-            "hub"
-        },
-        project_id: scope.project_id().unwrap_or(""),
-        module: scope.module().as_str(),
-        installation_id: scope.installation_id(),
+        copy_if_not_exists: false,
+        revision,
     };
     let mut buffer = Zeroizing::new(Vec::new());
     serde_json::to_writer(&mut *buffer, &wire).map_err(|_| {
@@ -218,7 +208,7 @@ async fn response(
 ) -> Result<Response, Error> {
     let keys = issuer.issue(grant).await.map_err(issue_failure)?;
     grant.check()?;
-    let bytes = Bytes::from_owner(encode(&keys, &grant.scope)?);
+    let bytes = Bytes::from_owner(encode(&keys)?);
     let mut result = Body::from(bytes).into_response();
     result.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -226,8 +216,8 @@ async fn response(
     );
     Ok(result)
 }
-fn bad_gateway(code: &'static str) -> Error {
-    Error::unavailable(code, "the storage provider failed").with_status(StatusCode::BAD_GATEWAY)
+fn provider_failed(code: &'static str) -> Error {
+    Error::unavailable(code, "the storage provider failed")
 }
 fn issue_failure(error: StorageIssueError) -> Error {
     let unavailable = |code| Error::unavailable(code, "storage credentials are unavailable");
@@ -237,15 +227,16 @@ fn issue_failure(error: StorageIssueError) -> Error {
         StorageIssueError::RouteUnavailable => unavailable("route_unavailable"),
         StorageIssueError::PolicyTooLarge => unavailable("policy_too_large"),
         StorageIssueError::Deadline => Error::deadline(),
-        StorageIssueError::Forbidden => bad_gateway("storage_credentials_refused"),
-        StorageIssueError::Provider => bad_gateway("credential_provider_unavailable"),
-        StorageIssueError::Sdk => bad_gateway("storage_credentials_unavailable"),
-        StorageIssueError::InvalidResponse => bad_gateway("invalid_credentials"),
+        StorageIssueError::Forbidden => provider_failed("storage_credentials_refused"),
+        StorageIssueError::Provider => provider_failed("credential_provider_unavailable"),
+        StorageIssueError::Sdk => provider_failed("storage_credentials_unavailable"),
+        StorageIssueError::InvalidResponse => provider_failed("invalid_credentials"),
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
     #[test]
     fn request_is_exact_object_and_scope_data() {
         let good =
@@ -349,15 +340,13 @@ mod tests {
         }
     }
     #[test]
-    fn issue_failures_keep_their_status() {
-        assert_eq!(
-            issue_failure(StorageIssueError::Forbidden).status(),
-            StatusCode::BAD_GATEWAY
-        );
-        assert_eq!(
-            issue_failure(StorageIssueError::Deadline).status(),
-            StatusCode::GATEWAY_TIMEOUT
-        );
+    fn issue_failures_are_unavailable() {
+        for failure in [StorageIssueError::Forbidden, StorageIssueError::Deadline] {
+            assert_eq!(
+                issue_failure(failure).status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
         let response = issue_failure(StorageIssueError::Admission(Error::forbidden(
             "insufficient_scope",
             "",

@@ -337,7 +337,7 @@ async fn exchange(
                         | StatusCode::FORBIDDEN
                         | StatusCode::NOT_FOUND
                         | StatusCode::PAYLOAD_TOO_LARGE
-                        | StatusCode::GATEWAY_TIMEOUT
+                        | StatusCode::SERVICE_UNAVAILABLE
                 )
                 && error.is_incomplete_message(),
             "unexpected HTTP driver result"
@@ -427,19 +427,16 @@ fn success(reply: Reply, service: &Minio, claims: &Value) -> Value {
         "bucket",
         "region",
         "endpoint",
+        "prefix",
         "conditional_delete",
         "copy_if_not_exists",
-        "prefixes",
-        "authorization_revision",
-        "scope",
-        "project_id",
-        "module",
+        "revision",
     ]
     .into_iter()
     .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, expected);
     assert_eq!(keys["conditional_delete"], false);
-    assert_eq!(keys["copy_if_not_exists"], "multipart");
+    assert_eq!(keys["copy_if_not_exists"], false);
     for name in ["access_key_id", "secret_access_key", "session_token"] {
         assert!(!field(&keys, name).is_empty());
     }
@@ -447,16 +444,8 @@ fn success(reply: Reply, service: &Minio, claims: &Value) -> Value {
     assert_eq!(field(&keys, "bucket"), service.bucket);
     assert_eq!(field(&keys, "region"), "us-east-1");
     assert_eq!(field(&keys, "endpoint"), service.endpoint);
-    assert_eq!(field(&keys, "scope"), "project");
-    assert_eq!(field(&keys, "project_id"), A);
-    assert_eq!(field(&keys, "module"), "hub");
-    assert_eq!(keys["prefixes"], json!(["tenant"]));
-    assert!(
-        field(&keys, "authorization_revision")
-            .parse::<u64>()
-            .unwrap()
-            > 0
-    );
+    assert_eq!(keys["prefix"], "tenant");
+    assert!(keys["revision"].as_u64().unwrap() > 0);
     let expiry = chrono::DateTime::parse_from_rfc3339(field(&keys, "expires_at")).unwrap();
     assert!(field(&keys, "expires_at").ends_with('Z'));
     assert!(u64::try_from(expiry.timestamp()).unwrap() > claims["exp"].as_u64().unwrap() + 200);
@@ -993,7 +982,7 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
     )
     .await;
     let failed = post(bad.address, &[auth.as_str()], body(A)).await;
-    assert_eq!(failed.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(matches!(
         field(&failed.data["error"], "code"),
         "storage_credentials_refused" | "storage_credentials_unavailable"
@@ -1008,13 +997,13 @@ async fn hub_storage_credentials_http_postgres_sts_contract() {
     .await;
     error(
         post(short_server.address, &[auth.as_str()], pending_body()).await,
-        StatusCode::GATEWAY_TIMEOUT,
+        StatusCode::SERVICE_UNAVAILABLE,
         "deadline",
     );
     service.pause();
     error(
         post(short_server.address, &[auth.as_str()], body(A)).await,
-        StatusCode::GATEWAY_TIMEOUT,
+        StatusCode::SERVICE_UNAVAILABLE,
         "deadline",
     );
     service.resume();

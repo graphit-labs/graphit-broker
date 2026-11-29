@@ -379,7 +379,7 @@ async fn exchange(
                         | StatusCode::FORBIDDEN
                         | StatusCode::NOT_FOUND
                         | StatusCode::PAYLOAD_TOO_LARGE
-                        | StatusCode::GATEWAY_TIMEOUT
+                        | StatusCode::SERVICE_UNAVAILABLE
                 )
                 && error.is_incomplete_message(),
             "unexpected HTTP driver result"
@@ -451,7 +451,7 @@ fn local_config(enabled: bool) -> StorageCredentialsHttpConfig {
         enabled,
     }
 }
-fn success(reply: Reply, service: &Minio, claims: &Value, installation: &str) -> Value {
+fn success(reply: Reply, service: &Minio, claims: &Value) -> Value {
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.challenge.is_none());
     let keys = reply.data;
@@ -469,20 +469,16 @@ fn success(reply: Reply, service: &Minio, claims: &Value, installation: &str) ->
         "bucket",
         "region",
         "endpoint",
+        "prefix",
         "conditional_delete",
         "copy_if_not_exists",
-        "prefixes",
-        "authorization_revision",
-        "scope",
-        "project_id",
-        "module",
-        "installation_id",
+        "revision",
     ]
     .into_iter()
     .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, expected);
     assert_eq!(keys["conditional_delete"], false);
-    assert_eq!(keys["copy_if_not_exists"], "multipart");
+    assert_eq!(keys["copy_if_not_exists"], false);
     for name in ["access_key_id", "secret_access_key", "session_token"] {
         assert!(!field(&keys, name).is_empty());
     }
@@ -490,17 +486,8 @@ fn success(reply: Reply, service: &Minio, claims: &Value, installation: &str) ->
     assert_eq!(field(&keys, "bucket"), service.bucket);
     assert_eq!(field(&keys, "region"), "us-east-1");
     assert_eq!(field(&keys, "endpoint"), service.endpoint);
-    assert_eq!(field(&keys, "scope"), "user");
-    assert_eq!(field(&keys, "project_id"), "");
-    assert_eq!(field(&keys, "module"), "memory");
-    assert_eq!(field(&keys, "installation_id"), installation);
-    assert_eq!(keys["prefixes"], json!(["tenant"]));
-    assert!(
-        field(&keys, "authorization_revision")
-            .parse::<u64>()
-            .unwrap()
-            > 0
-    );
+    assert_eq!(keys["prefix"], "tenant");
+    assert!(keys["revision"].as_u64().unwrap() > 0);
     let expiry = chrono::DateTime::parse_from_rfc3339(field(&keys, "expires_at")).unwrap();
     assert!(field(&keys, "expires_at").ends_with('Z'));
     assert!(u64::try_from(expiry.timestamp()).unwrap() > claims["exp"].as_u64().unwrap() + 200);
@@ -773,7 +760,6 @@ async fn user_memory_storage_credentials_http_contract() {
                 post(address, &[bearer], body(installation)).await,
                 &service,
                 &claims,
-                installation,
             );
             let read = objects(&keys);
             assert_eq!(
@@ -822,7 +808,6 @@ async fn user_memory_storage_credentials_http_contract() {
                 post(address, &[bearer], body(installation)).await,
                 &service,
                 &claims,
-                installation,
             );
             let write = objects(&write_keys);
             let path = ObjectPath::from(format!("{root}/created-{actor}"));
@@ -916,7 +901,6 @@ async fn user_memory_storage_credentials_http_contract() {
                 post(address, &[bearer], body(installation)).await,
                 &service,
                 &claims,
-                installation,
             );
             let publish = objects(&publish_keys);
             s3_ok(publish.get(&path).await, "USER publish read", &publish_keys);
@@ -942,7 +926,6 @@ async fn user_memory_storage_credentials_http_contract() {
                 post(address, &[bearer], body(installation)).await,
                 &service,
                 &claims,
-                installation,
             );
             let delete = objects(&delete_keys);
             let target = ObjectPath::from(format!("{root}/delete-only-{actor}"));
@@ -970,11 +953,8 @@ async fn user_memory_storage_credentials_http_contract() {
         post(native, &[primary], body("Install-A")).await,
         &service,
         &claims,
-        "Install-A",
     );
-    let old_revision = field(&prior, "authorization_revision")
-        .parse::<u64>()
-        .unwrap();
+    let old_revision = prior["revision"].as_u64().unwrap();
     clear(&mut c).await;
     for (_, address, bearer, _) in actors {
         error(
@@ -998,14 +978,8 @@ async fn user_memory_storage_credentials_http_contract() {
         post(native, &[primary], body("Install-A")).await,
         &service,
         &claims,
-        "Install-A",
     );
-    assert!(
-        field(&recovered, "authorization_revision")
-            .parse::<u64>()
-            .unwrap()
-            > old_revision
-    );
+    assert!(recovered["revision"].as_u64().unwrap() > old_revision);
     clear(&mut c).await;
     for (id, projects, prefix) in [
         ("project-only", vec![A], "v1"),
@@ -1052,7 +1026,6 @@ async fn user_memory_storage_credentials_http_contract() {
         post(native, &[primary], body("Install-A")).await,
         &service,
         &claims,
-        "Install-A",
     );
     grant(
         &mut c,
@@ -1099,7 +1072,6 @@ async fn user_memory_storage_credentials_http_contract() {
         post(local.address, &[tokens[3].as_str()], body("Install-A")).await,
         &service,
         &claims,
-        "Install-A",
     );
     s3_ok(
         objects(&current)
@@ -1126,7 +1098,6 @@ async fn user_memory_storage_credentials_http_contract() {
         post(local.address, &[tokens[3].as_str()], body("Install-A")).await,
         &service,
         &claims,
-        "Install-A",
     );
     c.execute("ALTER TABLE public.resource_acl_state OWNER TO postgres;REVOKE SELECT ON public.resource_acl_state FROM hub_owner").await.unwrap();
     service.pause();
@@ -1162,7 +1133,6 @@ async fn user_memory_storage_credentials_http_contract() {
             post(address, &[bearer], body("Install-A")).await,
             &service,
             &claims,
-            "Install-A",
         );
     }
     let mut expired = claims.clone();
@@ -1198,13 +1168,13 @@ async fn user_memory_storage_credentials_http_contract() {
     .await;
     error(
         post(deadline_server.address, &[primary], pending_body()).await,
-        StatusCode::GATEWAY_TIMEOUT,
+        StatusCode::SERVICE_UNAVAILABLE,
         "deadline",
     );
     service.pause();
     error(
         post(deadline_server.address, &[primary], body("Install-A")).await,
-        StatusCode::GATEWAY_TIMEOUT,
+        StatusCode::SERVICE_UNAVAILABLE,
         "deadline",
     );
     service.resume();
@@ -1213,7 +1183,6 @@ async fn user_memory_storage_credentials_http_contract() {
         post(native, &[primary], body("Install-A")).await,
         &service,
         &claims,
-        "Install-A",
     );
     let bad_issuer = Arc::new(
         StorageCredentialsService::new(vec![
@@ -1236,7 +1205,7 @@ async fn user_memory_storage_credentials_http_contract() {
     )
     .await;
     let failed = post(bad.address, &[primary], body("Install-A")).await;
-    assert_eq!(failed.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(matches!(
         field(&failed.data["error"], "code"),
         "storage_credentials_refused" | "storage_credentials_unavailable"
@@ -1247,7 +1216,6 @@ async fn user_memory_storage_credentials_http_contract() {
         post(native, &[primary], body("Install-A")).await,
         &service,
         &claims,
-        "Install-A",
     );
     // The longest canonical DATA identifier is accepted by the real endpoint.
     let long = "A".repeat(128);
@@ -1255,7 +1223,6 @@ async fn user_memory_storage_credentials_http_contract() {
         post(native, &[primary], body(&long)).await,
         &service,
         &claims,
-        &long,
     );
     assert_eq!(
         sqlx_core::query_scalar::query_scalar::<_, i64>(

@@ -83,7 +83,7 @@ async fn start(path: &Path, addr: SocketAddr) -> Child {
         .unwrap();
     let original = end();
     loop {
-        if reqwest::get(format!("http://{addr}/readyz"))
+        if reqwest::get(format!("http://{addr}/healthz"))
             .await
             .is_ok_and(|r| r.status().is_success())
         {

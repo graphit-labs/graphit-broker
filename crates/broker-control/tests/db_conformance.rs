@@ -176,7 +176,7 @@ async fn deadline_before_commit_writes_nothing(backend: Backend) {
     tokio::time::sleep(Duration::from_millis(400)).await;
     let error = tx.one(&COUNT_ROLE, &["late".into()]).await.unwrap_err();
     assert_eq!(error.code, "deadline");
-    assert_eq!(error.status().as_u16(), 504);
+    assert_eq!(error.status().as_u16(), 503);
     assert_eq!(tx.commit().await.unwrap_err().code, "storage");
     assert_eq!(role_count(&db, "late").await, 0);
     db.close(deadline()).await.unwrap();

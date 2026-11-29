@@ -43,7 +43,7 @@ macro_rules! realtime_test {
 }
 realtime_test!(
     publishers_and_subscribers_share_masked_views,
-    heartbeat_reauthorizes_without_replay,
+    subscribers_are_reauthorized_every_ttl_without_replay,
     missing_pong_drops_the_slot_after_the_ttl,
     token_expiry_closes_the_slot,
     frames_are_bounded_whole,
@@ -225,24 +225,13 @@ async fn publish(socket: &mut Socket, id: &str, project: &str, version: &str, ma
 async fn publisher(server: &Server, raw: &str, id: &str, project: &str, version: &str) -> Socket {
     let mut socket = connection(server, Some(raw)).await.unwrap();
     publish(&mut socket, id, project, version, "1000000").await;
-    let welcome = receive(&mut socket).await;
-    assert_eq!(welcome["type"], "welcome", "{welcome}");
-    assert_eq!(welcome.as_object().unwrap().len(), 2);
+    assert_eq!(receive(&mut socket).await, json!({"type":"welcome"}));
     socket
 }
 async fn subscriber(server: &Server, raw: &str, command: Value) -> (Socket, Value) {
     let mut socket = connection(server, Some(raw)).await.unwrap();
     send(&mut socket, command).await;
-    let welcome = receive(&mut socket).await;
-    assert_eq!(welcome["type"], "welcome", "{welcome}");
-    assert!(
-        welcome["heartbeat_timeout_ns"]
-            .as_str()
-            .unwrap()
-            .parse::<u128>()
-            .unwrap()
-            > 0
-    );
+    assert_eq!(receive(&mut socket).await, json!({"type":"welcome"}));
     let snapshot = receive(&mut socket).await;
     assert_eq!(snapshot["type"], "snapshot");
     (socket, snapshot)
@@ -399,30 +388,21 @@ async fn publishers_and_subscribers_share_masked_views(backend: Backend) {
     local_server.stop().await;
 }
 
-async fn heartbeat_reauthorizes_without_replay(backend: Backend) {
+async fn subscribers_are_reauthorized_every_ttl_without_replay(backend: Backend) {
     let f = Fixture::new(backend).await;
     policy(&f, 7).await;
     let raw = native(&f, "alice", &["native"]).await;
     carol(&f).await;
-    let hub = RealtimeHub::new(Duration::from_secs(60), n(32)).unwrap();
+    let ttl = Duration::from_millis(900);
+    let hub = RealtimeHub::new(ttl, n(32)).unwrap();
     let server = serve(&f, &hub, false, 65536).await;
     let local_server = serve(&f, &hub, true, 65536).await;
-    let mut writer = publisher(&server, &raw, "native", A, "main").await;
     let (mut reader, view) =
         subscriber(&server, &raw, json!({"op":"subscribe","project_id":A})).await;
-    assert_eq!(ids(&view).len(), 1);
-    // Heartbeats never produce a replay frame.
-    for _ in 0..3 {
-        send(&mut reader, json!({"op":"heartbeat"})).await;
-    }
-    quiet(&mut reader, Duration::from_millis(300)).await;
-    // Only a hub signal replays.
-    publish(&mut writer, "native", A, "main", "1000001").await;
-    let view = receive(&mut reader).await;
-    assert_eq!(view["instances"][0]["now"]["generated_at"], "1000001");
-    send(&mut reader, json!({"op":"heartbeat"})).await;
-    quiet(&mut reader, Duration::from_millis(100)).await;
-    // A revoked grant closes the socket on the next heartbeat.
+    assert_eq!(view["instances"], json!([]));
+    // Answering pings keeps the socket live; re-authorization never produces a replay.
+    quiet(&mut reader, ttl * 3).await;
+    // A revoked grant closes the socket at the next re-authorization.
     f.grants(&[rule(
         "publish-only",
         "authenticated",
@@ -431,9 +411,8 @@ async fn heartbeat_reauthorizes_without_replay(backend: Backend) {
         &[A],
     )])
     .await;
-    send(&mut reader, json!({"op":"heartbeat"})).await;
     closed(&mut reader, "forbidden", 1008).await;
-    // A revoked local bearer is unauthenticated on the next heartbeat.
+    // A revoked local bearer is unauthenticated at the next re-authorization.
     policy(&f, 7).await;
     let (mut local, _) = subscriber(
         &local_server,
@@ -446,8 +425,11 @@ async fn heartbeat_reauthorizes_without_replay(backend: Backend) {
         &[LOCAL_RAW.into()],
     )
     .await;
-    send(&mut local, json!({"op":"heartbeat"})).await;
     closed(&mut local, "unauthenticated", 1008).await;
+    // The client heartbeat command no longer exists.
+    let (mut reader, _) = subscriber(&server, &raw, json!({"op":"subscribe","project_id":A})).await;
+    send(&mut reader, json!({"op":"heartbeat"})).await;
+    closed(&mut reader, "invalid_data", 1008).await;
     hub.close().await;
     server.stop().await;
     local_server.stop().await;

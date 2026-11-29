@@ -569,7 +569,7 @@ async fn broker_admin_cookie_http_contract() {
             .send()
             .await
             .unwrap(),
-        504,
+        503,
         "administration_unavailable",
     )
     .await;

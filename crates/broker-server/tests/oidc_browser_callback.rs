@@ -652,7 +652,7 @@ async fn start_native(
         .unwrap();
     let end = deadline();
     loop {
-        if reqwest::get(format!("http://{addr}/readyz"))
+        if reqwest::get(format!("http://{addr}/healthz"))
             .await
             .is_ok_and(|response| response.status().is_success())
         {

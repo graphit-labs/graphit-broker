@@ -20,8 +20,6 @@ struct Embeddings {
     #[serde(default = "super::enabled")]
     enabled: bool,
     #[serde(default)]
-    revision: String,
-    #[serde(default)]
     dimensions: usize,
     #[serde(default)]
     max_batch: usize,
@@ -46,8 +44,7 @@ pub(super) struct Upstream {
     pub(super) model: String,
     pub(super) model_revision: Option<String>,
     pub(super) recipe: Option<String>,
-    /// Rerank only: the upstream service revision and its document limit.
-    pub(super) service_revision: Option<String>,
+    /// Rerank only: the document limit of a `graphit-rerank-v1` upstream.
     pub(super) max_documents: Option<NonZeroUsize>,
     pub(super) url: Option<String>,
     pub(super) api_key: Option<Secret>,
@@ -472,7 +469,7 @@ impl Embeddings {
         upstream.protocol = upstream.protocol.trim().to_ascii_lowercase();
         let local = upstream.protocol == "gguf-embeddinggemma2";
         upstream.check_kind(local)?;
-        let (backend, revision, model_revision, recipe, view) = if local {
+        let (backend, model_revision, recipe, view) = if local {
             declared_metadata(upstream.model.clone())?;
             let Local {
                 model,
@@ -486,18 +483,9 @@ impl Embeddings {
             }
             let backend = EmbeddingBackend::local(model, &identity)
                 .map_err(|_| ServerError::Configuration)?;
-            let prefix = match self.revision.trim() {
-                "" => manifest.id.as_str(),
-                revision => revision,
-            };
-            let digest = backend.local_identity().ok_or(ServerError::Configuration)?;
-            let revision = format!("{prefix}@sha256:{digest}");
-            (backend, revision, manifest.revision, recipe, view)
+            (backend, manifest.revision, recipe, view)
         } else {
-            if self.revision.trim().is_empty()
-                || upstream.service_revision.is_some()
-                || upstream.max_documents.is_some()
-            {
+            if upstream.max_documents.is_some() {
                 return Err(ServerError::Configuration);
             }
             let view = remote_view(&upstream, base)?;
@@ -514,12 +502,11 @@ impl Embeddings {
             )?;
             let backend =
                 EmbeddingBackend::remote(remote).map_err(|_| ServerError::Configuration)?;
-            (backend, self.revision, model_revision, recipe, view)
+            (backend, model_revision, recipe, view)
         };
         let dimensions = nz(backend.dimensions())?;
         let model = declared_metadata(backend.model().to_owned())?;
         let http = EmbeddingsHttpConfig {
-            revision: revision.clone(),
             model: model.clone(),
             model_revision: model_revision.clone(),
             recipe: recipe.clone(),
@@ -539,7 +526,7 @@ impl Embeddings {
             },
         };
         let view = serde_json::json!({
-            "enabled": true, "revision": revision, "model": model,
+            "enabled": true, "space_id": http.space_id(), "model": model,
             "model_revision": model_revision, "recipe": recipe, "dimensions": dimensions,
             "max_batch": max_batch, "max_input_bytes": max_input,
             "request_timeout": admin_config_view::Time(request_timeout),
@@ -694,7 +681,7 @@ mod tests {
     }
     fn remote() -> serde_json::Value {
         serde_json::json!({"embeddings":{
-            "enabled":true,"revision":"space-v1","dimensions":2,"required_scopes":[],
+            "enabled":true,"dimensions":2,"required_scopes":[],
             "request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,
             "grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":4096,
             "upstream":{"protocol":" OpenAI-compatible ","model":"fixture","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":"http://127.0.0.1:19091/embeddings",
@@ -741,11 +728,9 @@ mod tests {
         let example: serde_json::Value = serde_saphyr::from_str(example).unwrap();
         let documented = parse(example["services"].clone()).unwrap().unwrap();
         assert_eq!(documented.http.dimensions.get(), 1536);
-        assert_eq!(documented.http.revision, "embedding-space-v1");
-        let mut padded = remote();
-        padded["embeddings"]["revision"] = serde_json::json!(" space-v1 ");
-        let padded = parse(padded).unwrap().unwrap();
-        assert_eq!(padded.http.revision, " space-v1 ");
+        let mut revision = remote();
+        revision["embeddings"]["revision"] = serde_json::json!("space-v1");
+        assert!(parse(revision).is_err());
         for change in 0..6 {
             let mut value = remote();
             match change {
@@ -808,7 +793,6 @@ mod tests {
             }
         }
         let prepared = parse(remote()).unwrap().unwrap();
-        assert_ne!(prepared.http.revision, prepared.http.model_revision);
         assert!(!prepared.http.model.is_empty());
         assert!(!prepared.http.recipe.is_empty());
     }

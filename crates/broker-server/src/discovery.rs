@@ -3,7 +3,6 @@ use serde_json::{Value, json};
 
 /// Public configuration only. No signing owner, private key, SQL handle or request input is retained.
 pub(crate) struct Discovery {
-    graphit: Value,
     openid: Value,
     pub device_authorization_endpoint: Option<String>,
 }
@@ -18,21 +17,6 @@ impl Discovery {
         dynamic_registration: bool,
     ) -> Self {
         let base = issuer.trim_end_matches('/');
-        let scopes = ["openid", "profile", "email", "offline_access"];
-        let graphit = json!({
-            "version": "1",
-            "issuer": issuer,
-            "authentication": {
-                "type": "oidc",
-                "issuer": issuer,
-                "client_id": client_id,
-                "scopes": scopes,
-                "audiences": [audience],
-                "access_token_audience": audience,
-                "redirect_uri_path": redirect_path,
-                "mcp_resources": resources,
-            },
-        });
         let mut openid = json!({
             "issuer": issuer,
             "authorization_endpoint": format!("{base}/oauth/authorize"),
@@ -44,7 +28,7 @@ impl Discovery {
             "revocation_endpoint": format!("{base}/oauth/revoke"),
             "revocation_endpoint_auth_methods_supported": ["none"],
             "jwks_uri": format!("{base}/v1/oidc/keys"),
-            "scopes_supported": scopes,
+            "scopes_supported": ["openid", "profile", "email", "offline_access"],
             "response_types_supported": ["code"],
             "response_modes_supported": ["query", "fragment", "form_post"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
@@ -52,29 +36,42 @@ impl Discovery {
             "id_token_signing_alg_values_supported": ["EdDSA"],
             "token_endpoint_auth_methods_supported": ["none"],
             "code_challenge_methods_supported": ["S256"],
+            "graphit": {
+                "client_id": client_id,
+                "audience": audience,
+                "redirect_path": redirect_path,
+                "resources": resources,
+                "services": {"storage": false},
+            },
         });
         if dynamic_registration {
             openid["registration_endpoint"] = json!(format!("{base}/oauth/register"));
         }
         Self {
-            graphit,
             openid,
             device_authorization_endpoint: None,
         }
     }
 
     pub(crate) fn embeddings(&mut self, config: &broker_presence::EmbeddingsHttpConfig) {
-        self.graphit["services"]["embeddings"] = embeddings_metadata(config);
+        self.openid["graphit"]["services"]["embeddings"] = json!({
+            "model": config.model,
+            "space_id": config.space_id(),
+            "dimensions": config.dimensions.get(),
+            "max_batch": config.max_batch.get(),
+            "max_input_bytes": config.max_input_bytes.get(),
+        });
     }
 
     pub(crate) fn rerank(&mut self, config: &broker_presence::RerankHttpConfig) {
-        self.graphit["services"]["rerank"] = rerank_metadata(config);
+        self.openid["graphit"]["services"]["rerank"] = json!({
+            "model": config.model,
+            "max_documents": config.max_documents.get(),
+        });
     }
 
     pub(crate) fn storage(&mut self, enabled: bool) {
-        if enabled {
-            self.graphit["services"]["s3_credentials"] = storage_metadata();
-        }
+        self.openid["graphit"]["services"]["storage"] = json!(enabled);
     }
 
     pub fn router(mut self) -> Router {
@@ -85,155 +82,129 @@ impl Discovery {
                 .expect("constant grant list")
                 .push(json!(broker_control::DEVICE_GRANT_TYPE));
         }
-        Router::new()
-            .route(
-                "/.well-known/graphit-broker",
-                get(move || {
-                    let document = self.graphit.clone();
-                    async move { Json(document) }
-                }),
-            )
-            .route(
-                "/.well-known/openid-configuration",
-                get(move || {
-                    let document = self.openid.clone();
-                    async move { Json(document) }
-                }),
-            )
+        Router::new().route(
+            "/.well-known/openid-configuration",
+            get(move || {
+                let document = self.openid.clone();
+                async move { Json(document) }
+            }),
+        )
     }
-}
-
-fn storage_metadata() -> Value {
-    json!({"protocol":"graphit-s3-credentials-v3", "path":"/v1/s3/credentials"})
-}
-
-fn embeddings_metadata(config: &broker_presence::EmbeddingsHttpConfig) -> Value {
-    json!({"protocol":"graphit-embeddings-v1", "path":"/v1/embeddings",
-        "revision":config.revision,"model":config.model,"model_revision":config.model_revision,"recipe":config.recipe,"dimensions":config.dimensions.get(),
-        "max_batch":config.max_batch.get(),"max_input_bytes":config.max_input_bytes.get()})
-}
-fn rerank_metadata(config: &broker_presence::RerankHttpConfig) -> Value {
-    json!({"protocol":"graphit-rerank-v1","path":"/v1/rerank","revision":config.revision,"model":config.model,"model_revision":config.model_revision,"recipe":config.recipe,"max_documents":config.max_documents.get()})
-}
-pub(crate) fn services_discovery_router(
-    issuer: &str,
-    embeddings: Option<&broker_presence::EmbeddingsHttpConfig>,
-    rerank: Option<&broker_presence::RerankHttpConfig>,
-    storage_enabled: bool,
-) -> Router {
-    if embeddings.is_none() && rerank.is_none() && !storage_enabled {
-        return Router::new();
-    }
-    let mut document = json!({"version":"1","issuer":issuer,"services":{}});
-    if storage_enabled {
-        document["services"]["s3_credentials"] = storage_metadata();
-    }
-    if let Some(config) = embeddings {
-        document["services"]["embeddings"] = embeddings_metadata(config);
-    }
-    if let Some(config) = rerank {
-        document["services"]["rerank"] = rerank_metadata(config);
-    }
-    Router::new().route(
-        "/.well-known/graphit-broker",
-        get(move || {
-            let document = document.clone();
-            async move { Json(document) }
-        }),
-    )
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
 
-    pub(crate) async fn http_document(router: Router) -> (reqwest::StatusCode, Option<Value>) {
+    async fn document(discovery: Discovery) -> Value {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
-            axum::serve(listener, router)
-                .with_graceful_shutdown(async {
-                    let _ = stopped.await;
-                })
-                .await
-                .unwrap();
+            axum::serve(listener, discovery.router()).await.unwrap();
         });
-        let response = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(2))
-            .build()
-            .unwrap()
-            .get(format!("http://{address}/.well-known/graphit-broker"))
-            .send()
+        let response = reqwest::get(format!("http://{address}/.well-known/openid-configuration"))
             .await
             .unwrap();
-        let status = response.status();
-        let document = if status.is_success() {
-            Some(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap())
-        } else {
-            None
-        };
-        stop.send(()).unwrap();
-        server.await.unwrap();
-        (status, document)
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let document = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        server.abort();
+        document
     }
 
     #[tokio::test]
-    async fn oidc_discovery_http_preserves_authentication_and_storage_selection() {
-        for enabled in [false, true] {
-            let mut discovery = Discovery::new(
-                "https://broker.example",
-                "broker-api",
-                "graphit-cli",
-                "/oauth/callback",
-                &[],
-                false,
-            );
-            discovery.storage(enabled);
-            let (status, document) = http_document(discovery.router()).await;
-            assert_eq!(status, reqwest::StatusCode::OK);
-            let document = document.unwrap();
-            assert_eq!(document["authentication"]["type"], "oidc");
-            assert_eq!(
-                document.pointer("/services/s3_credentials").is_some(),
-                enabled
-            );
-            if enabled {
-                assert_eq!(document["services"]["s3_credentials"], storage_metadata());
-            }
-        }
+    async fn the_graphit_member_carries_the_client_settings_and_enabled_services() {
+        let mut discovery = Discovery::new(
+            "https://broker.example",
+            "broker-api",
+            "graphit-code",
+            "/callback",
+            &["https://mcp.example/mcp".into()],
+            false,
+        );
+        let plain = document(Discovery::new(
+            "https://broker.example",
+            "broker-api",
+            "graphit-code",
+            "/callback",
+            &[],
+            false,
+        ))
+        .await;
+        assert_eq!(
+            plain["graphit"],
+            json!({"client_id":"graphit-code","audience":"broker-api","redirect_path":"/callback",
+                "resources":[],"services":{"storage":false}})
+        );
+        discovery.storage(true);
+        let document = document(discovery).await;
+        assert_eq!(document["issuer"], "https://broker.example");
+        assert_eq!(
+            document["scopes_supported"],
+            json!(["openid", "profile", "email", "offline_access"])
+        );
+        assert_eq!(
+            document["graphit"],
+            json!({"client_id":"graphit-code","audience":"broker-api","redirect_path":"/callback",
+                "resources":["https://mcp.example/mcp"],"services":{"storage":true}})
+        );
     }
 
-    #[test]
-    fn storage_is_advertised_only_when_the_server_enables_its_credential_route() {
-        let make = || {
-            Discovery::new(
-                "https://broker.example",
-                "broker-api",
-                "graphit-cli",
-                "/oauth/callback",
-                &[],
-                false,
-            )
+    #[tokio::test]
+    async fn model_services_advertise_their_identity_and_limits() {
+        use std::num::NonZeroUsize;
+        let n = |value| NonZeroUsize::new(value).unwrap();
+        let embeddings = broker_presence::EmbeddingsHttpConfig {
+            model: "embeddinggemma-2".into(),
+            model_revision: "r1".into(),
+            recipe: "gemma-retrieval".into(),
+            dimensions: n(768),
+            max_batch: n(64),
+            max_input_bytes: n(8192),
+            request_body_bytes: n(1),
+            response_body_bytes: n(1),
+            request_timeout: std::time::Duration::from_secs(1),
+            local_audience: "broker-api".into(),
+            required_scopes: Vec::new(),
+            cache_limits: broker_control::EmbeddingCacheLimits {
+                dimensions: n(768),
+                max_entries: n(64),
+                vector_json_bytes: n(1),
+                metadata_bytes: n(1),
+            },
         };
-        let mut disabled = make();
-        disabled.storage(false);
-        assert!(
-            disabled
-                .graphit
-                .pointer("/services/s3_credentials")
-                .is_none()
+        let rerank = broker_presence::RerankHttpConfig {
+            model: "bge-reranker-v2-m3".into(),
+            model_revision: "r1".into(),
+            recipe: "rerank".into(),
+            max_documents: n(100),
+            max_document_bytes: n(1),
+            request_body_bytes: n(1),
+            response_body_bytes: n(1),
+            request_timeout: std::time::Duration::from_secs(1),
+            local_audience: "broker-api".into(),
+            required_scopes: Vec::new(),
+            cache_ttl: std::time::Duration::from_secs(1),
+            cache_entries: 1,
+        };
+        let mut discovery = Discovery::new(
+            "https://broker.example",
+            "broker-api",
+            "graphit-code",
+            "/callback",
+            &[],
+            false,
         );
-        let mut enabled = make();
-        enabled.storage(true);
+        discovery.embeddings(&embeddings);
+        discovery.rerank(&rerank);
         assert_eq!(
-            enabled.graphit["services"]["s3_credentials"],
-            storage_metadata()
-        );
-        assert!(
-            enabled.graphit["services"]["s3_credentials"]
-                .get("authorization_revision")
-                .is_none()
+            document(discovery).await["graphit"]["services"],
+            json!({
+                "storage": false,
+                "embeddings": {"model": "embeddinggemma-2",
+                    "space_id": "9764a330bf9106bd5ac7911874dad4430bd01fbdc24914a76757ff61bf9abae3",
+                    "dimensions": 768, "max_batch": 64, "max_input_bytes": 8192},
+                "rerank": {"model": "bge-reranker-v2-m3", "max_documents": 100},
+            })
         );
     }
 }

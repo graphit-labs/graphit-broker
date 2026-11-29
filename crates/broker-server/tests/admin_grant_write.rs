@@ -34,7 +34,6 @@ async fn request(
     factor: &Factor<'_>,
     method: Method,
     route: &str,
-    versions: &[&str],
     body: Option<&Value>,
 ) -> Response {
     let mut request = h
@@ -50,9 +49,6 @@ async fn request(
     for csrf in &factor.csrf {
         request = request.header("x-csrf-token", *csrf);
     }
-    for version in versions {
-        request = request.header("if-match", *version);
-    }
     if let Some(body) = body {
         request = request
             .header("content-type", "application/json")
@@ -66,11 +62,10 @@ async fn success(response: Response, status: u16) -> (Value, i64) {
     assert_eq!(response.headers()["pragma"], "no-cache");
     assert_eq!(response.headers()["x-request-id"], "grant-write-proof");
     assert!(!response.headers().contains_key("set-cookie"));
-    let etag = response.headers()["etag"].to_str().unwrap().to_owned();
+    assert!(!response.headers().contains_key("etag"));
     let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
     let revision = body["revision"].as_i64().unwrap();
     assert!(revision > 0);
-    assert_eq!(etag, format!("\"{revision}\""));
     assert_eq!(body["v"], 1);
     assert!(body["rules"].is_array());
     assert!(body["updated_at"].as_str().unwrap().ends_with('Z'));
@@ -149,14 +144,12 @@ async fn broker_admin_grant_write_http_contract() {
     ];
     for (index, factor) in factors.iter().enumerate() {
         let id = format!("factor-{index}");
-        let version = current.to_string();
         let (body, next) = success(
             request(
                 &h,
                 factor,
                 Method::POST,
                 "grants",
-                &[&version],
                 Some(&grant(&format!(" {id} "))),
             )
             .await,
@@ -181,14 +174,12 @@ async fn broker_admin_grant_write_http_contract() {
         let mut replacement = grant("ignored/body/id");
         replacement["name"] = json!("Replacement");
         replacement["projects"] = json!([]);
-        let version = format!("W/\"{current}\"");
         let (body, next) = success(
             request(
                 &h,
                 factor,
                 Method::PUT,
                 &format!("grants/{id}"),
-                &[&version],
                 Some(&replacement),
             )
             .await,
@@ -205,17 +196,8 @@ async fn broker_admin_grant_write_http_contract() {
             .unwrap();
         assert_eq!(row["name"], "Replacement");
         assert!(row.get("projects").is_none());
-        let version = format!("\"{current}\"");
         let (body, next) = success(
-            request(
-                &h,
-                factor,
-                Method::DELETE,
-                &format!("grants/{id}"),
-                &[&version],
-                None,
-            )
-            .await,
+            request(&h, factor, Method::DELETE, &format!("grants/{id}"), None).await,
             200,
         )
         .await;
@@ -237,56 +219,6 @@ async fn broker_admin_grant_write_http_contract() {
         .await;
     }
     let bearer = &factors[1];
-    for version in [
-        Some("0"),
-        Some("bad"),
-        Some("\"1"),
-        Some("18446744073709551616"),
-    ] {
-        let versions = version.into_iter().collect::<Vec<_>>();
-        denied(
-            request(
-                &h,
-                bearer,
-                Method::POST,
-                "grants",
-                &versions,
-                Some(&grant("precondition")),
-            )
-            .await,
-            428,
-            "precondition_required",
-        )
-        .await;
-    }
-    denied(
-        request(
-            &h,
-            bearer,
-            Method::POST,
-            "grants",
-            &["1", "1"],
-            Some(&grant("duplicate-header")),
-        )
-        .await,
-        428,
-        "precondition_required",
-    )
-    .await;
-    denied(
-        request(
-            &h,
-            bearer,
-            Method::POST,
-            "grants",
-            &["18446744073709551615"],
-            Some(&grant("stale-max")),
-        )
-        .await,
-        409,
-        "revision_conflict",
-    )
-    .await;
     assert_eq!(revision(&mut h).await, current);
     for csrf_values in [vec![], vec!["bad"], vec![csrf.as_str(), csrf.as_str()]] {
         let factor = Factor {
@@ -295,15 +227,7 @@ async fn broker_admin_grant_write_http_contract() {
             csrf: csrf_values,
         };
         denied(
-            request(
-                &h,
-                &factor,
-                Method::POST,
-                "grants",
-                &[&current.to_string()],
-                Some(&grant("csrf")),
-            )
-            .await,
+            request(&h, &factor, Method::POST, "grants", Some(&grant("csrf"))).await,
             403,
             "csrf_failed",
         )
@@ -320,7 +244,6 @@ async fn broker_admin_grant_write_http_contract() {
             &invalid_cookie,
             Method::POST,
             "grants",
-            &[&current.to_string()],
             Some(&grant("cookie-precedence")),
         )
         .await,
@@ -339,38 +262,24 @@ async fn broker_admin_grant_write_http_contract() {
     ] {
         invalid["id"] = json!("bad");
         denied(
-            request(
-                &h,
-                bearer,
-                Method::POST,
-                "grants",
-                &[&current.to_string()],
-                Some(&invalid),
-            )
-            .await,
+            request(&h, bearer, Method::POST, "grants", Some(&invalid)).await,
             400,
             "invalid_grant",
         )
         .await;
         assert_eq!(revision(&mut h).await, current);
     }
-    let version = current.to_string();
-    let versions = [version.as_str()];
     let body_a = grant("concurrent-a");
     let body_b = grant("concurrent-b");
     let (a, b) = tokio::join!(
-        request(&h, bearer, Method::POST, "grants", &versions, Some(&body_a)),
-        request(&h, bearer, Method::POST, "grants", &versions, Some(&body_b))
+        request(&h, bearer, Method::POST, "grants", Some(&body_a)),
+        request(&h, bearer, Method::POST, "grants", Some(&body_b))
     );
-    if a.status() == 201 {
-        let (_, next) = success(a, 201).await;
-        current = next;
-        denied(b, 409, "revision_conflict").await;
-    } else {
-        denied(a, 409, "revision_conflict").await;
-        let (_, next) = success(b, 201).await;
-        current = next;
-    }
+    // Without preconditions the last write wins: both writes apply.
+    let (_, first) = success(a, 201).await;
+    let (_, second) = success(b, 201).await;
+    current = first.max(second);
+    assert_eq!(current, first.min(second) + 1);
     assert_eq!(revision(&mut h).await, current);
     denied(
         request(
@@ -378,7 +287,6 @@ async fn broker_admin_grant_write_http_contract() {
             bearer,
             Method::PUT,
             "grants/absent",
-            &[&current.to_string()],
             Some(&grant("ignored")),
         )
         .await,
@@ -387,15 +295,7 @@ async fn broker_admin_grant_write_http_contract() {
     )
     .await;
     denied(
-        request(
-            &h,
-            bearer,
-            Method::DELETE,
-            "grants/absent",
-            &[&current.to_string()],
-            None,
-        )
-        .await,
+        request(&h, bearer, Method::DELETE, "grants/absent", None).await,
         400,
         "grant_write_failed",
     )
@@ -404,7 +304,6 @@ async fn broker_admin_grant_write_http_contract() {
         .client
         .post(format!("http://{}/admin/api/v1/grants", h.addr))
         .bearer_auth(jwt.as_str())
-        .header("if-match", current.to_string())
         .header("content-type", "application/json")
         .body(r#"{"id":"a","id":"b"}"#)
         .send()
@@ -413,13 +312,11 @@ async fn broker_admin_grant_write_http_contract() {
     denied(failed, 400, "invalid_grant").await;
     h.action(SystemAction::GrantsRead).await;
     let response = h.request("grants", Method::GET, None, Some(&jwt)).await;
-    let etag = response.headers()["etag"].to_str().unwrap().to_owned();
+    assert!(!response.headers().contains_key("etag"));
     let read = document(response).await;
     assert_eq!(read["revision"], current);
-    assert_eq!(etag, format!("\"{current}\""));
     let head = h.request("grants", Method::HEAD, None, Some(&jwt)).await;
     assert_eq!(head.status(), 200);
-    assert_eq!(head.headers()["etag"], etag);
     assert!(head.bytes().await.unwrap().is_empty());
     denied(
         request(
@@ -427,7 +324,6 @@ async fn broker_admin_grant_write_http_contract() {
             bearer,
             Method::POST,
             "grants",
-            &[&current.to_string()],
             Some(&grant("now-denied")),
         )
         .await,

@@ -22,6 +22,7 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1", "jso
 headers = "=0.4.2"
 minijinja = { version = "=2.24.0", default-features = false, features = ["builtins", "serde"] }
 sha2 = "=0.11.0"
+hex = { version = "=0.4.3", default-features = false, features = ["alloc"] }
 form_urlencoded = "=1.2.2"
 percent-encoding = "=2.3.2"
 serde = { version = "=1.0.229", features = ["derive"] }

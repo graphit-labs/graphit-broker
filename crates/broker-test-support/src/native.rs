@@ -13,7 +13,7 @@ pub fn command(binary: impl AsRef<Path>) -> Command {
     command.kill_on_drop(true);
     command
 }
-/// Spawn with `--config` and wait until `/readyz` answers 2xx.
+/// Spawn with `--config` and wait until `/healthz` answers 2xx.
 pub async fn start(binary: impl AsRef<Path>, config: &Path, address: SocketAddr) -> Child {
     let mut child = command(binary)
         .arg("--config")
@@ -27,7 +27,7 @@ pub async fn start(binary: impl AsRef<Path>, config: &Path, address: SocketAddr)
     loop {
         if tokio::time::timeout_at(
             end.into(),
-            client.get(format!("http://{address}/readyz")).send(),
+            client.get(format!("http://{address}/healthz")).send(),
         )
         .await
         .expect("native Broker readiness request deadline")

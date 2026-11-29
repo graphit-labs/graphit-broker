@@ -27,7 +27,6 @@ use std::{
 use support::{deadline, n};
 use zeroize::Zeroizing;
 
-const GRAPHIT: &str = "/.well-known/graphit-broker";
 const OPENID: &str = "/.well-known/openid-configuration";
 const SCOPES: [&str; 4] = ["openid", "profile", "email", "offline_access"];
 const REDIRECT: &str = "http://127.0.0.1:49159/cb";
@@ -190,24 +189,11 @@ async fn document(client: &reqwest::Client, origin: &str, path: &str) -> Value {
     assert!(head.bytes().await.unwrap().is_empty());
     serde_json::from_slice(&bytes).unwrap()
 }
-fn storage_service() -> Value {
-    json!({"s3_credentials":{"protocol":"graphit-s3-credentials-v3","path":"/v1/s3/credentials"}})
-}
-
-fn metadata(
-    graphit: &Value,
-    openid: &Value,
-    issuer: &str,
-    resources: &Value,
-    dcr: bool,
-    device: bool,
-) {
+fn metadata(openid: &Value, issuer: &str, resources: &Value, dcr: bool, device: bool) {
     assert_eq!(
-        graphit,
-        &json!({"version":"1","issuer":issuer,"authentication":{
-        "type":"oidc","issuer":issuer,"client_id":"discovery-cli","scopes":SCOPES,
-        "audiences":[AUDIENCE],"access_token_audience":AUDIENCE,"redirect_uri_path":"/discovery/callback",
-        "mcp_resources":resources},"services":storage_service()})
+        openid["graphit"],
+        json!({"client_id":"discovery-cli","audience":AUDIENCE,"redirect_path":"/discovery/callback",
+            "resources":resources,"services":{"storage":true}})
     );
     let base = issuer.trim_end_matches('/');
     assert_eq!(openid["issuer"], issuer);
@@ -328,10 +314,8 @@ async fn discovery_native_journey_and_static_reads_without_database() {
     engine.close().await;
     let child = start(root.path(), &config, addr).await;
     let client = client();
-    // Consumer order is deliberate: neither document substitutes for the other.
-    let graphit = document(&client, &origin, GRAPHIT).await;
     let openid = document(&client, &origin, OPENID).await;
-    metadata(&graphit, &openid, &issuer, &resources, true, true);
+    metadata(&openid, &issuer, &resources, true, true);
     let registered = client.post(openid["registration_endpoint"].as_str().unwrap())
         .header("content-type", "application/json")
         .body(serde_json::to_vec(&json!({"redirect_uris":[REDIRECT],"scope":SCOPES.join(" "),"token_endpoint_auth_method":"none"})).unwrap())
@@ -454,7 +438,6 @@ async fn discovery_native_journey_and_static_reads_without_database() {
     f.store.close().await.unwrap();
     f.admin.close().await.unwrap();
     f.fixture.shutdown().unwrap();
-    assert_eq!(document(&client, &origin, GRAPHIT).await, graphit);
     assert_eq!(document(&client, &origin, OPENID).await, openid);
     assert_eq!(
         document(&client, &origin, "/v1/oidc/keys").await,
@@ -492,9 +475,8 @@ async fn discovery_native_capability_profiles() {
         config["oidc"]["accepted_resources"] = resources.clone();
         let child = start(root.path(), &config, addr).await;
         if enabled {
-            let graphit = document(&client, &origin, GRAPHIT).await;
             let openid = document(&client, &origin, OPENID).await;
-            metadata(&graphit, &openid, &issuer, &resources, dcr, false);
+            metadata(&openid, &issuer, &resources, dcr, false);
             if !dcr {
                 assert_eq!(
                     client
@@ -556,15 +538,14 @@ async fn discovery_native_capability_profiles() {
                     .any(|(k, v)| k == "error" && v == "invalid_target")
             );
         } else {
-            let graphit = document(&client, &origin, GRAPHIT).await;
-            assert_eq!(
-                graphit,
-                json!({"version":"1","issuer":origin,"services":storage_service()})
-            );
-            for method in [reqwest::Method::GET, reqwest::Method::HEAD] {
+            for (method, path) in [
+                (reqwest::Method::GET, OPENID),
+                (reqwest::Method::HEAD, OPENID),
+                (reqwest::Method::GET, "/.well-known/graphit-broker"),
+            ] {
                 assert_eq!(
                     client
-                        .request(method, format!("{origin}{OPENID}"))
+                        .request(method, format!("{origin}{path}"))
                         .send()
                         .await
                         .unwrap()

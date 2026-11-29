@@ -9,11 +9,6 @@ presence:
     grants_json_bytes: 65536
     body_bytes: 65536
     request_timeout: 3s
-  read:
-    required_scopes: []
-    grants_json_bytes: 65536
-    inventory_json_bytes: 65536
-    request_timeout: 3s
   realtime:
     required_scopes: []
     grants_json_bytes: 65536

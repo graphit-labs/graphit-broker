@@ -135,21 +135,6 @@ impl InstanceInventory {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RegistrationChange {
-    Created,
-    Updated,
-    Unchanged,
-}
-/// A committed registration.
-#[derive(Debug, Eq, PartialEq)]
-pub struct RegistrationResult {
-    pub change: RegistrationChange,
-    pub instance_id: String,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

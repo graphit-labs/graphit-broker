@@ -3,8 +3,8 @@
 mod wire;
 
 use broker_models::{
-    EmbeddingBackend, Error, GoogleFamily, GraphitService, HttpClient, HttpOptions, InputType,
-    RemoteEmbeddings, RemoteRerank, RerankBackend,
+    EmbeddingBackend, Error, GoogleFamily, HttpClient, HttpOptions, InputType, RemoteEmbeddings,
+    RemoteRerank, RerankBackend,
 };
 use http::HeaderMap;
 use serde_json::json;
@@ -27,14 +27,6 @@ fn client() -> HttpClient {
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
-fn service() -> GraphitService {
-    GraphitService {
-        model_revision: "fixture-r1".into(),
-        recipe: "native-rerank-v1".into(),
-        service_revision: "upstream-service-v7".into(),
-        max_documents: 2,
-    }
-}
 fn remote(origin: &str, protocol: &str) -> RemoteRerank {
     RemoteRerank {
         client: client(),
@@ -48,7 +40,7 @@ fn remote(origin: &str, protocol: &str) -> RemoteRerank {
 }
 fn native(origin: &str, protocol: &str) -> RerankBackend {
     if protocol == "graphit-rerank-v1" {
-        return RerankBackend::graphit(remote(origin, protocol), service()).unwrap();
+        return RerankBackend::graphit(remote(origin, protocol), 2).unwrap();
     }
     RerankBackend::remote(remote(origin, protocol)).unwrap()
 }
@@ -80,8 +72,6 @@ fn embeddings(origin: &str, protocol: &str) -> RemoteEmbeddings {
 fn docs() -> Vec<String> {
     vec!["a".into(), "b".into(), "c".into()]
 }
-const IDENTITY: &str = r#"{"revision":"upstream-service-v7","model":"fixture-model","model_revision":"fixture-r1","recipe":"native-rerank-v1"}"#;
-
 #[tokio::test]
 async fn remote_families_batch_then_rank_global_top_n_and_ties() {
     for protocol in [
@@ -103,7 +93,7 @@ async fn remote_families_batch_then_rank_global_top_n_and_ties() {
         let mut second = json!({envelope:[{"index":0,"relevance_score":0.9}]});
         if protocol == "graphit-rerank-v1" {
             for response in [&mut first, &mut second] {
-                response["graphit"] = serde_json::from_str(IDENTITY).unwrap();
+                response["model"] = json!("fixture-model");
             }
         }
         let tcp = fixture(vec![reply(first), reply(second)]).await;
@@ -141,41 +131,25 @@ async fn remote_families_batch_then_rank_global_top_n_and_ties() {
 }
 
 #[tokio::test]
-async fn graphit_identity_must_match_each_field_and_bounds_batches() {
-    for field in ["revision", "model", "model_revision", "recipe"] {
+async fn graphit_answers_must_name_the_model_and_bound_batches() {
+    for model in [None, Some("different-upstream")] {
         let mut body = json!({"results":[{"index":0,"relevance_score":0.8}]});
-        body["graphit"] = serde_json::from_str(IDENTITY).unwrap();
-        body["graphit"][field] = json!("different-upstream");
+        if let Some(model) = model {
+            body["model"] = json!(model);
+        }
         let tcp = fixture(vec![reply(body)]).await;
         let backend = native(&tcp.origin, "graphit-rerank-v1");
         let result = backend
             .rerank("query".into(), vec!["a".into()], 1, deadline())
             .await;
-        assert_eq!(result, Err(Error::Shape), "{field}");
+        assert_eq!(result, Err(Error::Shape), "{model:?}");
         assert_eq!(tcp.server.await.unwrap().len(), 1);
     }
-    let mut body = json!({"results":[{"index":0,"relevance_score":0.8}]});
-    body["graphit"] = serde_json::from_str(IDENTITY).unwrap();
+    let body = json!({"results":[{"index":0,"relevance_score":0.8}],"model":"fixture-model"});
     let tcp = fixture(vec![reply(body.clone()), reply(body)]).await;
-    let one = GraphitService {
-        max_documents: 1,
-        ..service()
-    };
-    let backend =
-        RerankBackend::graphit(remote(&tcp.origin, "graphit-rerank-v1"), one.clone()).unwrap();
-    let original = backend.effective_identity().to_owned();
-    for variant in 0..4 {
-        let mut changed = one.clone();
-        match variant {
-            0 => changed.model_revision.push('2'),
-            1 => changed.recipe.push('2'),
-            2 => changed.service_revision.push('2'),
-            _ => changed.max_documents = 2,
-        }
-        let changed =
-            RerankBackend::graphit(remote(&tcp.origin, "graphit-rerank-v1"), changed).unwrap();
-        assert_ne!(changed.effective_identity(), original);
-    }
+    let backend = RerankBackend::graphit(remote(&tcp.origin, "graphit-rerank-v1"), 1).unwrap();
+    let changed = RerankBackend::graphit(remote(&tcp.origin, "graphit-rerank-v1"), 2).unwrap();
+    assert_ne!(changed.effective_identity(), backend.effective_identity());
     let result = backend
         .rerank("query".into(), vec!["a".into(), "b".into()], 2, deadline())
         .await

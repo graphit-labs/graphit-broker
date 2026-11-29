@@ -60,48 +60,27 @@ impl Reply {
         };
         assert_eq!(self.challenge.as_deref(), challenge);
     }
-    fn credentials(self, scope: &StorageScope, revision: i64) -> Value {
+    fn credentials(self, revision: i64) -> Value {
         assert_eq!(self.status, StatusCode::OK);
         assert!(self.challenge.is_none());
-        let object = self.data.as_object().unwrap();
-        let mut fields = vec![
-            "access_key_id",
-            "secret_access_key",
-            "session_token",
-            "expires_at",
-            "bucket",
-            "region",
-            "endpoint",
-            "conditional_delete",
-            "copy_if_not_exists",
-            "prefixes",
-            "authorization_revision",
-            "scope",
-            "project_id",
-            "module",
-        ];
-        if scope.installation_id().is_some() {
-            fields.push("installation_id");
-        }
-        let actual = object
-            .keys()
-            .map(String::as_str)
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(actual, fields.into_iter().collect());
+        let mut golden = self.data.clone();
         for key in [
             "access_key_id",
             "secret_access_key",
             "session_token",
             "expires_at",
-            "bucket",
-            "region",
             "endpoint",
         ] {
-            assert!(!self.data[key].as_str().unwrap().is_empty());
+            assert!(!golden[key].as_str().unwrap().is_empty());
+            golden[key] = json!(key);
         }
-        assert_eq!(self.data["authorization_revision"], revision.to_string());
-        assert_eq!(self.data["conditional_delete"], true);
-        assert_eq!(self.data["copy_if_not_exists"], "if_none_match");
+        assert_eq!(
+            golden,
+            json!({"access_key_id":"access_key_id","secret_access_key":"secret_access_key",
+                "session_token":"session_token","expires_at":"expires_at","bucket":"private-bucket",
+                "region":"us-east-1","endpoint":"endpoint","prefix":"tenant","conditional_delete":true,
+                "copy_if_not_exists":false,"revision":revision})
+        );
         let expires =
             chrono::DateTime::parse_from_rfc3339(self.data["expires_at"].as_str().unwrap())
                 .unwrap()
@@ -110,25 +89,6 @@ impl Reply {
             expires > i64::try_from(seconds() + 850).unwrap(),
             "issuer TTL is independent of bearer expiry"
         );
-        assert_eq!(self.data["bucket"], "private-bucket");
-        assert_eq!(self.data["region"], "us-east-1");
-        assert_eq!(self.data["prefixes"], json!(["tenant"]));
-        assert_eq!(self.data["module"], scope.module().as_str());
-        assert_eq!(self.data["project_id"], scope.project_id().unwrap_or(""));
-        if let Some(installation) = scope.installation_id() {
-            assert_eq!(self.data["scope"], "user");
-            assert_eq!(self.data["installation_id"], installation);
-        } else {
-            assert!(object.get("installation_id").is_none());
-            assert_eq!(
-                self.data["scope"],
-                if scope.project_id().is_some() {
-                    "project"
-                } else {
-                    "hub"
-                }
-            );
-        }
         self.data
     }
 }
@@ -182,7 +142,7 @@ async fn post(address: SocketAddr, auth: &[&str], body: Body) -> Reply {
                         | StatusCode::FORBIDDEN
                         | StatusCode::NOT_FOUND
                         | StatusCode::PAYLOAD_TOO_LARGE
-                        | StatusCode::GATEWAY_TIMEOUT
+                        | StatusCode::SERVICE_UNAVAILABLE
                 )
                 && error.is_incomplete_message(),
             "unexpected HTTP driver result"
@@ -348,7 +308,7 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
                 .to_vec();
             let keys = post(server.address, &[authorization.as_str()], body(scope))
                 .await
-                .credentials(scope, f.revision());
+                .credentials(f.revision());
             let client = objects(&keys);
             let object = ObjectPath::from(format!("tenant/{}/probe-{kind}-{index}", roots[0]));
             client
@@ -386,7 +346,7 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
     );
     let read_only = post(server.address, &[&bearer], body(&task_scope))
         .await
-        .credentials(&task_scope, f.revision());
+        .credentials(f.revision());
     let reader = objects(&read_only);
     assert_eq!(
         reader.get(&object).await.unwrap().bytes().await.unwrap(),
@@ -450,7 +410,7 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
     let short = Zeroizing::new(format!("Bearer {}", short.as_str()));
     let short_keys = post(server.address, &[&short], body(&task_scope))
         .await
-        .credentials(&task_scope, f.revision());
+        .credentials(f.revision());
     let until = UNIX_EPOCH + Duration::from_secs(expires) + Duration::from_millis(80);
     tokio::time::sleep(until.duration_since(SystemTime::now()).unwrap_or_default()).await;
     post(server.address, &[&short], body(&task_scope))
@@ -624,7 +584,7 @@ async fn sqlite_storage_credentials_auth_before_body_and_finite_errors() {
     .await;
     post(deadline.address, &[&bearer], pending())
         .await
-        .error(504, "deadline");
+        .error(503, "deadline");
     deadline.stop().await;
     f.store.close().await.unwrap();
     let disabled = Server::start(

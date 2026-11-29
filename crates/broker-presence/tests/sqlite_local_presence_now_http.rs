@@ -12,8 +12,7 @@ use axum::{
 use broker_control::{InstanceInventory, InstanceProjectVersions};
 use broker_now_wire::NowSnapshotData;
 use broker_presence::{
-    InventoryListConfig, InventoryPublishConfig, InventoryReadConfig, RealtimeHttpConfig,
-    RealtimeHub, inventory_router, realtime_router,
+    InventoryPublishConfig, RealtimeHttpConfig, RealtimeHub, inventory_router, realtime_router,
 };
 use fixture::{Fixture, n, now};
 use futures_util::{SinkExt, StreamExt};
@@ -85,10 +84,12 @@ async fn exchange(
         .headers()
         .get(header::WWW_AUTHENTICATE)
         .is_some_and(|v| v == "Bearer");
-    assert_eq!(
-        reply.headers().get(header::CONTENT_TYPE).unwrap(),
-        "application/json"
-    );
+    if status != StatusCode::NO_CONTENT {
+        assert_eq!(
+            reply.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+    }
     let bytes = reply.into_body().collect().await.unwrap().to_bytes();
     let json = if bytes.is_empty() {
         Value::Null
@@ -179,15 +180,6 @@ async fn serve(f: &Fixture, heartbeat: Duration) -> (Server, std::sync::Arc<Real
             body_bytes: n(8192),
             request_timeout: timeout,
         },
-        InventoryReadConfig {
-            required_scopes: scopes(),
-            request_timeout: timeout,
-        },
-        Some(InventoryListConfig {
-            required_scopes: scopes(),
-            query_bytes: n(8192),
-            request_timeout: timeout,
-        }),
     )
     .unwrap()
     .merge(
@@ -299,98 +291,13 @@ async fn sqlite_local_presence_http_inventory_and_current_authority() {
         Some(&input(&[A, B])),
     )
     .await;
-    assert_eq!(created.status, StatusCode::CREATED);
-    assert_eq!(created.json["change"], "created");
-    assert_eq!(created.json.as_object().unwrap().len(), 4);
-    assert_eq!(
-        exchange(
-            server.address,
-            "PUT",
-            path,
-            &[&alice],
-            Some(&input(&[A, B]))
-        )
-        .await
-        .json["change"],
-        "unchanged"
-    );
-    let read = exchange(server.address, "GET", path, &[&alice], None).await;
-    assert_eq!(read.status, StatusCode::OK);
-    assert_eq!(read.json["projects"].as_array().unwrap().len(), 2);
-    assert_eq!(read.json.as_object().unwrap().len(), 4);
-    let head = exchange(server.address, "HEAD", path, &[&alice], None).await;
-    assert_eq!(head.status, StatusCode::OK);
-    assert!(head.json.is_null());
+    assert_eq!(created.status, StatusCode::NO_CONTENT);
+    assert!(created.json.is_null());
     assert_error(
-        &exchange(server.address, "GET", path, &[&bot], None).await,
-        StatusCode::CONFLICT,
-        "owner_conflict",
+        &exchange(server.address, "PUT", path, &[&bot], Some(&input(&[A]))).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
     );
-    assert_error(
-        &exchange(
-            server.address,
-            "GET",
-            "/v1/instances/missing/inventory",
-            &[&alice],
-            None,
-        )
-        .await,
-        StatusCode::NOT_FOUND,
-        "not_found",
-    );
-    exchange(
-        server.address,
-        "PUT",
-        "/v1/instances/z/inventory",
-        &[&alice],
-        Some(&input(&[A])),
-    )
-    .await;
-    let first = exchange(
-        server.address,
-        "GET",
-        "/v1/instances?limit=1",
-        &[&bot],
-        None,
-    )
-    .await;
-    assert_eq!(first.status, StatusCode::OK);
-    assert_eq!(first.json["next_after"], "station");
-    assert_eq!(
-        first.json["items"][0]["projects"],
-        json!([{"project_id":A,"versions":["main","release.1"]}])
-    );
-    let next = exchange(
-        server.address,
-        "GET",
-        "/v1/instances?limit=1&after=station",
-        &[&bot],
-        None,
-    )
-    .await;
-    assert_eq!(next.json["items"][0]["instance_id"], "z");
-    assert!(next.json["next_after"].is_null());
-    for query in [
-        "limit=0",
-        "limit=101",
-        "limit=1&limit=1",
-        "unknown=x",
-        "after=%FF",
-        "after=%ZZ",
-    ] {
-        assert_error(
-            &exchange(
-                server.address,
-                "GET",
-                &format!("/v1/instances?{query}"),
-                &[&alice],
-                None,
-            )
-            .await,
-            StatusCode::BAD_REQUEST,
-            "INVALID_QUERY",
-        );
-    }
     assert_error(
         &exchange(
             server.address,
@@ -421,7 +328,14 @@ async fn sqlite_local_presence_http_inventory_and_current_authority() {
     )
     .unwrap();
     assert_error(
-        &exchange(server.address, "GET", path, &[&alice], None).await,
+        &exchange(
+            server.address,
+            "PUT",
+            path,
+            &[&alice],
+            Some(&input(&[A, B])),
+        )
+        .await,
         StatusCode::UNAUTHORIZED,
         "unauthenticated",
     );
@@ -581,8 +495,7 @@ async fn sqlite_local_now_masks_supersession_and_invalidation() {
     .unwrap();
     db.execute("UPDATE resource_acl_state SET revision=revision+1", [])
         .unwrap();
-    // A heartbeat never replays; the next publication carries the new mask.
-    send(&mut reader, json!({"op":"heartbeat"})).await;
+    // The next publication carries the new mask.
     publish(&mut writer, A, "main", "1000002").await;
     assert_mask(&nonempty(&mut reader).await["instances"][0]["now"], 2);
     let mut replacement = publisher(&server, &f.access).await;
@@ -722,10 +635,10 @@ async fn sqlite_local_now_expiry_and_closed_store_end_live_state() {
     let (mut live_reader, view) = subscriber(&server, &f.access).await;
     assert_eq!(view["instances"].as_array().unwrap().len(), 1);
     f.store.close().await.unwrap();
-    send(&mut live_reader, json!({"op":"heartbeat"})).await;
-    closed(&mut live_reader, "closed", 1000).await;
+    // The refused publication leaves the view; the subscriber's replay meets the closed store.
     publish(&mut writer, A, "main", "1000001").await;
     closed(&mut writer, "closed", 1000).await;
+    closed(&mut live_reader, "closed", 1000).await;
     runtime.close().await;
     server.stop().await;
 }

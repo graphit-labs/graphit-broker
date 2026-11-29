@@ -15,7 +15,7 @@ pub use local::{
     Task,
 };
 pub use manifest::{Manifest, ManifestLimits};
-pub use rerank::{GraphitService, RemoteRerank, RerankBackend, RerankResult};
+pub use rerank::{RemoteRerank, RerankBackend, RerankResult};
 
 use std::{fmt, future::Future, time::Instant};
 

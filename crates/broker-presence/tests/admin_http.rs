@@ -119,8 +119,10 @@ async fn the_api_authorizes_every_request_by_current_role(backend: Backend) {
     )
     .await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(code(&reply), "admin_unauthorized");
-    assert_eq!(reply.body["request_id"], "req-1");
+    assert_eq!(
+        reply.body,
+        json!({"error":{"code":"admin_unauthorized","message":"Administrative authentication required"}})
+    );
     assert_eq!(reply.headers["x-request-id"], "req-1");
     let reply = call(&base, Method::GET, "/admin/api/v1/session", &admin, None).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -208,7 +210,7 @@ async fn the_api_authorizes_every_request_by_current_role(backend: Backend) {
     let reply = call(&base, Method::GET, "/admin/api/v1/grants", &carol, None).await;
     assert_eq!(reply.status, StatusCode::OK);
 
-    // Grants: ETag revisions and If-Match.
+    // Grants: the last write wins and returns the resulting document.
     let grant = json!({"id":"read","name":"Read","access":"authenticated","capabilities":["task:read"],"projects":["*"]});
     let reply = call(
         &base,
@@ -219,39 +221,19 @@ async fn the_api_authorizes_every_request_by_current_role(backend: Backend) {
     )
     .await;
     assert_eq!(reply.status, StatusCode::CREATED);
-    let etag = reply.headers[header::ETAG].to_str().unwrap().to_owned();
-    assert_eq!(etag, format!("\"{}\"", reply.body["revision"]));
+    assert!(reply.headers.get(header::ETAG).is_none());
+    let created = reply.body["revision"].as_i64().unwrap();
     let stale = [admin[0], ("if-match", "\"1\"")];
     let reply = call(
         &base,
         Method::PUT,
         "/admin/api/v1/grants/read",
         &stale,
-        Some(grant.clone()),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::CONFLICT);
-    assert_eq!(code(&reply), "revision_conflict");
-    let bad = [admin[0], ("if-match", "abc")];
-    let reply = call(
-        &base,
-        Method::PUT,
-        "/admin/api/v1/grants/read",
-        &bad,
-        Some(grant.clone()),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::PRECONDITION_REQUIRED);
-    let current = [admin[0], ("if-match", etag.as_str())];
-    let reply = call(
-        &base,
-        Method::PUT,
-        "/admin/api/v1/grants/read",
-        &current,
         Some(grant),
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["revision"], created + 1);
     let reply = call(&base, Method::GET, "/admin/api/v1/config", &admin, None).await;
     assert_eq!(reply.body["yaml"], "server: {}");
     let reply = call(&base, Method::GET, "/admin/api/v1/projects", &carol, None).await;

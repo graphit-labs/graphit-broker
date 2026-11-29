@@ -287,7 +287,6 @@ struct PresenceView {
     enabled: bool,
     authentication: PresenceAuthenticationView,
     publish: PublishView,
-    read: ReadView,
     realtime: RealtimeView,
     heartbeat_timeout: Time,
     broadcast_capacity: NonZeroUsize,
@@ -296,23 +295,12 @@ struct PresenceView {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum PresenceAuthenticationView {
     BrokerJwt {},
-    LocalOpaque { audience: String, list: ListView },
+    LocalOpaque { audience: String },
 }
 #[derive(Serialize)]
 struct PublishView {
     required_scopes: Vec<String>,
     body_bytes: NonZeroUsize,
-    request_timeout: Time,
-}
-#[derive(Serialize)]
-struct ReadView {
-    required_scopes: Vec<String>,
-    request_timeout: Time,
-}
-#[derive(Serialize)]
-struct ListView {
-    required_scopes: Vec<String>,
-    query_bytes: NonZeroUsize,
     request_timeout: Time,
 }
 #[derive(Serialize)]
@@ -622,14 +610,9 @@ impl Deployment {
                 PreparedPresenceAuthentication::BrokerJwt => {
                     PresenceAuthenticationView::BrokerJwt {}
                 }
-                PreparedPresenceAuthentication::LocalOpaque { audience, list } => {
+                PreparedPresenceAuthentication::LocalOpaque { audience } => {
                     PresenceAuthenticationView::LocalOpaque {
                         audience: audience.clone(),
-                        list: ListView {
-                            required_scopes: list.required_scopes.clone(),
-                            query_bytes: list.query_bytes,
-                            request_timeout: Time(list.request_timeout),
-                        },
                     }
                 }
             },
@@ -637,10 +620,6 @@ impl Deployment {
                 required_scopes: p.publish.required_scopes.clone(),
                 body_bytes: p.publish.body_bytes,
                 request_timeout: Time(p.publish.request_timeout),
-            },
-            read: ReadView {
-                required_scopes: p.read.required_scopes.clone(),
-                request_timeout: Time(p.read.request_timeout),
             },
             realtime: RealtimeView {
                 required_scopes: p.realtime.required_scopes.clone(),

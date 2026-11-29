@@ -32,7 +32,8 @@ impl ErrorKind {
 }
 
 /// A failure with a stable machine `code` and a human `message`. Neither ever carries SQL,
-/// driver text, credentials or caller input. `status` overrides the kind's default status.
+/// driver text, credentials or caller input. `status` overrides the kind's status only where
+/// HTTP itself requires another (413 for an oversized body, 405 for an unserved method).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Error {
     pub kind: ErrorKind,
@@ -80,7 +81,6 @@ impl Error {
     /// The operation ran out of time before any commit was sent; nothing was written.
     pub fn deadline() -> Self {
         Self::unavailable("deadline", "operation deadline exceeded")
-            .with_status(StatusCode::GATEWAY_TIMEOUT)
     }
     /// A commit was sent but its result is unknown; do not replay automatically.
     pub fn outcome_uncertain() -> Self {
@@ -234,11 +234,7 @@ mod tests {
             (Error::storage(), 503),
             (Error::outcome_uncertain(), 503),
             (Error::internal("x", ""), 500),
-            (Error::deadline(), 504),
-            (
-                Error::unavailable("upstream_credentials", "").with_status(StatusCode::BAD_GATEWAY),
-                502,
-            ),
+            (Error::deadline(), 503),
             (
                 Error::invalid("body_too_large", "").with_status(StatusCode::PAYLOAD_TOO_LARGE),
                 413,

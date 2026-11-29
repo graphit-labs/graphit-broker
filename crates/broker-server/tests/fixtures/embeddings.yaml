@@ -1,7 +1,6 @@
 services:
   embeddings:
     enabled: true
-    revision: embedding-space-v1
     dimensions: 1536
     max_batch: 256
     max_input_bytes: 1048576

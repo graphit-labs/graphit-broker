@@ -450,7 +450,6 @@ fn issued(
         region: cfg.region.clone(),
         endpoint: cfg.s3_endpoint.clone(),
         conditional_delete: cfg.conditional_delete,
-        copy_if_not_exists: crate::StorageCopyIfNotExists::Multipart,
         base_prefix: cfg.base_prefix.clone(),
         project_id: grant.scope.project_id().unwrap_or_default().into(),
         revision: grant.revision,

@@ -37,7 +37,6 @@ use transport::{Reply, Server};
 const PATH: &str = "/v1/embeddings";
 fn config() -> EmbeddingsHttpConfig {
     EmbeddingsHttpConfig {
-        revision: "fixture-v1".into(),
         model: "fixture-model".into(),
         model_revision: "fixture-model-r1".into(),
         recipe: "retrieval-v1".into(),
@@ -236,7 +235,8 @@ async fn send(server: &Server, auth: &[(&str, &str)], body: &str) -> Reply {
 fn error(reply: &Reply, status: u16, code: &str) {
     assert_eq!(reply.status.as_u16(), status, "{}", reply.json());
     assert_eq!(reply.json()["error"]["code"], code);
-    assert!(reply.json()["request_id"].is_string());
+    let keys: Vec<_> = reply.json().as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["error"]);
     assert!(reply.json().get("data").is_none());
     let text = String::from_utf8_lossy(&reply.body);
     for canary in [
@@ -256,7 +256,7 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
     let issuer = ingress::fixture::Fixture::new().await;
     grants(&f, "global", "");
     let peer = Peer::new("openai", false).await;
-    for variant in 0..11 {
+    for variant in (0..11).filter(|variant| *variant != 5) {
         peer.state.width.store(2, Ordering::SeqCst);
         let mut remote = peer.configuration("openai-compatible", HeaderMap::new());
         let mut http = config();
@@ -269,7 +269,6 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
             2 => remote.protocol = "openai-embeddings-v1".into(),
             3 => remote.endpoint = format!("{}/alternative", peer.origin),
             4 => remote.model = "another-fixture-model".into(),
-            5 => http.revision = "fixture-v2".into(),
             6 => remote.request_dimensions = None,
             9 => http.model_revision = "fixture-model-r2".into(),
             10 => http.recipe = "retrieval-v2".into(),
@@ -313,13 +312,13 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
         backend.stop();
     }
     peer.state.width.store(2, Ordering::SeqCst);
-    assert_eq!(peer.hits(), 10);
+    assert_eq!(peer.hits(), 9);
     assert_eq!(
         f.db()
             .query_row("SELECT count(*) FROM embedding_cache", [], |row| row
                 .get::<_, i64>(0))
             .unwrap(),
-        10
+        9
     );
     let backend = peer.backend("openai-compatible", HeaderMap::new());
     let server = Server::router(
@@ -348,7 +347,7 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
     f.db()
         .execute("UPDATE embedding_cache SET embedding_json='corrupt'", [])
         .unwrap();
-    error(&send(&server, &[], body).await, 502, "upstream_failed");
+    error(&send(&server, &[], body).await, 503, "upstream_failed");
     assert_eq!(peer.hits() - before, 3);
     server.close().await;
     backend.stop();
@@ -446,7 +445,7 @@ async fn real_opaque_proof_expiry_during_later_batch_cannot_publish_earlier_vect
         r#"{"input":["a","b","c"]}"#,
     )
     .await;
-    error(&reply, 401, "unauthorized");
+    error(&reply, 401, "unauthenticated");
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(peer.hits(), 2);
     assert_eq!(
@@ -501,7 +500,7 @@ async fn four_families_cache_only_valid_complete_items_and_retry_only_unique_mis
         .unwrap();
         let server = Server::router(router).await;
         let body = r#"{"input":["a","b","a","c"],"input_type":" QUERY "}"#;
-        error(&send(&server, &[], body).await, 502, "upstream_failed");
+        error(&send(&server, &[], body).await, 503, "upstream_failed");
         assert_eq!(peer.hits(), 1, "family={family}");
         assert_eq!(
             f.db()
@@ -513,21 +512,27 @@ async fn four_families_cache_only_valid_complete_items_and_retry_only_unique_mis
         let reply = send(&server, &[], body).await;
         assert_eq!(reply.status.as_u16(), 200, "{}", reply.json());
         assert_eq!(reply.headers["x-graphit-cache"], "MISS");
-        assert_eq!(reply.headers["x-graphit-embedding-revision"], "fixture-v1");
-        assert_eq!(reply.headers["x-graphit-embedding-dimensions"], "2");
-        let json = reply.json();
-        assert_eq!(json["object"], "list");
-        assert_eq!(
-            json["graphit"],
-            json!({"revision":"fixture-v1","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","dimensions":2})
+        assert_eq!(reply.headers["x-graphit-space-id"], config().space_id());
+        assert!(
+            reply
+                .headers
+                .keys()
+                .all(|name| !name.as_str().starts_with("x-graphit-embedding"))
         );
-        assert_eq!(json["data"].as_array().unwrap().len(), 4);
-        assert!(json.get("model").is_none());
-        assert!(json.get("usage").is_some());
-        for (index, row) in json["data"].as_array().unwrap().iter().enumerate() {
-            assert_eq!(row["index"], index);
-            assert_eq!(row["embedding"], json!([0.25, 0.75]));
-        }
+        let mut json = reply.json();
+        assert!(json.as_object_mut().unwrap().remove("usage").is_some());
+        let row = json!({"object":"embedding","embedding":[0.25,0.75]});
+        let rows: Vec<_> = (0..4)
+            .map(|index| {
+                let mut row = row.clone();
+                row["index"] = json!(index);
+                row
+            })
+            .collect();
+        assert_eq!(
+            json,
+            json!({"object":"list","data":rows,"model":"fixture-model"})
+        );
         assert_eq!(peer.hits(), 2);
         let hit = send(&server, &[], body).await;
         assert_eq!(hit.status.as_u16(), 200);
@@ -649,7 +654,7 @@ async fn genuine_ingresses_reauthorize_hits_and_reject_invalid_credentials_befor
         ],
     ] {
         let reply = send(&server, &headers, "malformed").await;
-        error(&reply, 401, "unauthorized");
+        error(&reply, 401, "unauthenticated");
         assert_eq!(reply.headers["www-authenticate"], "Bearer");
     }
     error(
@@ -670,7 +675,7 @@ async fn genuine_ingresses_reauthorize_hits_and_reject_invalid_credentials_befor
         )
         .await,
         401,
-        "unauthorized",
+        "unauthenticated",
     );
     assert_eq!(peer.hits(), 1);
     server.close().await;
@@ -725,14 +730,14 @@ async fn bounded_input_and_closed_disabled_errors_do_not_infer() {
     }
     error(
         &send(&server, &[], &json!({"input":"x".repeat(65)}).to_string()).await,
-        413,
+        400,
         "request_too_large",
     );
     assert_eq!(peer.hits(), 0);
     backend.stop();
     error(
         &send(&server, &[], r#"{"input":"a"}"#).await,
-        502,
+        503,
         "upstream_failed",
     );
     assert_eq!(peer.hits(), 0);
@@ -836,7 +841,7 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
         let started = Instant::now();
         let reply = send(&server, &headers, r#"{"input":"acl-lock-miss"}"#).await;
         assert_eq!(reply.status.as_u16(), 401);
-        assert_eq!(reply.json()["error"]["code"], "unauthorized");
+        assert_eq!(reply.json()["error"]["code"], "unauthenticated");
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "proof cutoff must precede the request Original"

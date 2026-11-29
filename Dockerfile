@@ -21,7 +21,7 @@ COPY --chown=graphit:graphit --chmod=0755 docker-entrypoint.sh /usr/local/bin/do
 
 ENV GRAPHIT_GLOBAL_DIR=/home/graphit/.graphit \
     GRAPHIT_BROKER_CONFIG=/home/graphit/.graphit/broker/config.yaml \
-    GRAPHIT_BROKER_HEALTHCHECK_URL=http://127.0.0.1:8080/readyz
+    GRAPHIT_BROKER_HEALTHCHECK_URL=http://127.0.0.1:8080/healthz
 
 WORKDIR /home/graphit/.graphit/broker
 USER graphit:graphit

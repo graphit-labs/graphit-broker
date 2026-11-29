@@ -129,7 +129,7 @@ async fn broker_admin_projects_http_contract() {
     for (action, routes) in [
         (SystemAction::RolesRead, &["roles", "role-assignments"][..]),
         (SystemAction::UsersRead, &["local-users"][..]),
-        (SystemAction::GrantsRead, &["principals", "grants"][..]),
+        (SystemAction::GrantsRead, &["grants"][..]),
         (SystemAction::ConfigurationRead, &["config"][..]),
     ] {
         h.action(action).await;
@@ -214,25 +214,13 @@ async fn broker_admin_user_read_http_contract() {
         assert!(!users.to_string().contains(key));
     }
     head(&h, "local-users", cookie.secret()).await;
-    denied(
-        h.request("principals", Method::GET, Some(cookie.secret()), None)
-            .await,
-        403,
-        "admin_forbidden",
-    )
-    .await;
     h.action(SystemAction::GrantsRead).await;
-    let principals = h.get("principals", cookie.secret()).await;
     assert_eq!(
-        principals["principals"][0],
-        json!({"type":"anonymous","id":"anonymous"})
+        h.request("principals", Method::GET, Some(cookie.secret()), None)
+            .await
+            .status(),
+        404
     );
-    assert_eq!(
-        principals["principals"][1],
-        json!({"type":"authenticated","id":"authenticated"})
-    );
-    assert_eq!(principals["principals"][2]["id"], "alice-subject");
-    head(&h, "principals", cookie.secret()).await;
     denied(
         h.request("local-users", Method::GET, Some(cookie.secret()), None)
             .await,
@@ -251,9 +239,8 @@ async fn broker_admin_grant_read_http_contract() {
     let response = h
         .request("grants", Method::GET, Some(cookie.secret()), None)
         .await;
-    let etag = response.headers()["etag"].to_str().unwrap().to_owned();
+    assert!(!response.headers().contains_key("etag"));
     let value = document(response).await;
-    assert_eq!(etag, format!("\"{}\"", value["revision"].as_i64().unwrap()));
     assert_eq!(value["rules"], json!([]));
     h.f.admin
         .execute("UPDATE public.resource_acl_state SET revision=9223372036854775807 WHERE id=1")
@@ -262,7 +249,6 @@ async fn broker_admin_grant_read_http_contract() {
     let response = h
         .request("grants", Method::GET, Some(cookie.secret()), None)
         .await;
-    assert_eq!(response.headers()["etag"], "\"9223372036854775807\"");
     assert_eq!(
         document(response).await["revision"].as_i64(),
         Some(i64::MAX)
@@ -491,7 +477,6 @@ async fn broker_admin_projects_configuration_contract() {
         "roles",
         "role-assignments",
         "local-users",
-        "principals",
         "grants",
         "config",
     ] {
@@ -548,7 +533,7 @@ async fn broker_admin_federated_read_http_contract() {
         (SystemAction::ProjectsRead, &["projects"][..]),
         (SystemAction::RolesRead, &["roles", "role-assignments"][..]),
         (SystemAction::UsersRead, &["local-users"][..]),
-        (SystemAction::GrantsRead, &["principals", "grants"][..]),
+        (SystemAction::GrantsRead, &["grants"][..]),
         (SystemAction::ConfigurationRead, &["config"][..]),
     ] {
         h.action(action).await;

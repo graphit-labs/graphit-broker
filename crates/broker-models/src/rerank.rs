@@ -46,15 +46,6 @@ impl RemoteRerank {
     }
 }
 
-/// Another Graphit Broker's `/v1/rerank`, whose answers must carry this exact identity.
-#[derive(Clone, Debug)]
-pub struct GraphitService {
-    pub model_revision: String,
-    pub recipe: String,
-    pub service_revision: String,
-    pub max_documents: usize,
-}
-
 #[derive(Clone, Copy)]
 enum Api {
     Cohere,
@@ -64,7 +55,8 @@ enum Api {
 
 enum Inner {
     Remote(Box<RemoteRerank>, Api),
-    Graphit(Box<RemoteRerank>, GraphitService),
+    /// Another Graphit Broker's `/v1/rerank` and its document limit; answers name its model.
+    Graphit(Box<RemoteRerank>, usize),
     Embedding(Box<RemoteEmbeddings>, Protocol),
     Local(Arc<LocalModel>),
 }
@@ -118,23 +110,20 @@ impl RerankBackend {
             id,
         ))
     }
-    pub fn graphit(mut config: RemoteRerank, service: GraphitService) -> Result<Self, Error> {
+    pub fn graphit(mut config: RemoteRerank, max_documents: usize) -> Result<Self, Error> {
         config.validate()?;
-        if service.max_documents == 0 {
+        if max_documents == 0 {
             return Err(Error::Invalid);
         }
         let id = identity(&[
             b"graphit-rerank-v1",
             config.endpoint.as_bytes(),
             config.model.as_bytes(),
-            service.model_revision.as_bytes(),
-            service.recipe.as_bytes(),
-            service.service_revision.as_bytes(),
-            &service.max_documents.to_le_bytes(),
+            &max_documents.to_le_bytes(),
         ]);
         let model = config.model.clone();
         Ok(Self::new(
-            Inner::Graphit(Box::new(config), service),
+            Inner::Graphit(Box::new(config), max_documents),
             "graphit-rerank-v1".into(),
             model,
             id,
@@ -252,7 +241,7 @@ impl RerankBackend {
                 remote_scores(
                     config,
                     Some(*api),
-                    None,
+                    false,
                     &query,
                     &documents,
                     chunk,
@@ -260,18 +249,9 @@ impl RerankBackend {
                 )
                 .await
             }
-            Inner::Graphit(config, service) => {
-                let chunk = config.max_batch.min(service.max_documents);
-                remote_scores(
-                    config,
-                    None,
-                    Some(service),
-                    &query,
-                    &documents,
-                    chunk,
-                    deadline,
-                )
-                .await
+            Inner::Graphit(config, max_documents) => {
+                let chunk = config.max_batch.min(*max_documents);
+                remote_scores(config, None, true, &query, &documents, chunk, deadline).await
             }
             Inner::Embedding(config, protocol) => {
                 let query =
@@ -366,14 +346,7 @@ struct Response<'a> {
     results: Option<&'a RawValue>,
     #[serde(borrow)]
     data: Option<&'a RawValue>,
-    graphit: Option<Identity>,
-}
-#[derive(Deserialize)]
-struct Identity {
-    revision: String,
-    model: String,
-    model_revision: String,
-    recipe: String,
+    model: Option<String>,
 }
 #[derive(Deserialize)]
 struct Row {
@@ -386,7 +359,7 @@ struct Row {
 async fn remote_scores(
     config: &RemoteRerank,
     api: Option<Api>,
-    graphit: Option<&GraphitService>,
+    graphit: bool,
     query: &str,
     documents: &[String],
     chunk: usize,
@@ -423,15 +396,8 @@ async fn remote_scores(
         )
         .await?;
         let response: Response<'_> = serde_json::from_slice(&bytes).map_err(|_| Error::Shape)?;
-        if let Some(service) = graphit {
-            let id = response.graphit.as_ref().ok_or(Error::Shape)?;
-            if id.revision != service.service_revision
-                || id.model != config.model
-                || id.model_revision != service.model_revision
-                || id.recipe != service.recipe
-            {
-                return Err(Error::Shape);
-            }
+        if graphit && response.model.as_deref() != Some(config.model.as_str()) {
+            return Err(Error::Shape);
         }
         let rows = match api {
             Some(Api::Voyage) => response.data,

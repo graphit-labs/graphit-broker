@@ -9,7 +9,6 @@ use crate::{
     identity::safe_identity_segment,
     resource_grants,
 };
-use axum::http::StatusCode;
 use serde::Deserialize;
 use std::{collections::BTreeSet, fmt};
 use validation::{normalized, validate_snapshot};
@@ -80,35 +79,6 @@ pub(crate) fn invalid_grant() -> Error {
 fn write_failed() -> Error {
     Error::invalid("grant_write_failed", "Resource grant write failed")
 }
-fn precondition_required() -> Error {
-    Error::invalid(
-        "precondition_required",
-        "A positive policy revision is required",
-    )
-    .with_status(StatusCode::PRECONDITION_REQUIRED)
-}
-
-/// An absent `If-Match` means last write wins; a present one must name a positive revision.
-pub fn parse_grant_if_match(value: Option<&str>) -> Result<Option<u64>, Error> {
-    let Some(value) = value.map(str::trim) else {
-        return Ok(None);
-    };
-    let value = value.strip_prefix("W/").unwrap_or(value);
-    let value = match value.strip_prefix('"') {
-        Some(value) => value.strip_suffix('"').ok_or_else(precondition_required)?,
-        None => value,
-    };
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(precondition_required());
-    }
-    value
-        .parse()
-        .ok()
-        .filter(|revision| *revision > 0)
-        .map(Some)
-        .ok_or_else(precondition_required)
-}
-
 static LOCK_STATE: Sql = Sql::new("SELECT revision FROM resource_acl_state WHERE id=1 FOR UPDATE");
 static INSERT: Sql = Sql::new(
     "INSERT INTO resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at) \
@@ -140,12 +110,10 @@ static CHILDREN: [(Sql, Sql); 4] = [
 ];
 
 impl Control {
-    /// Applies one grant write and returns the resulting rules. With `expected`, the write
-    /// fails with `revision_conflict` unless the current revision matches.
+    /// Applies one grant write and returns the resulting rules; the last write wins.
     pub async fn write_grant(
         &self,
         request: AdminGrantRequest<'_>,
-        expected: Option<u64>,
         routes: &AdminGrantRoutes,
     ) -> Result<ResourceGrantSnapshot, Error> {
         let mut tx = self.db().write(self.deadline()).await?;
@@ -156,12 +124,6 @@ impl Control {
             .int(0)?;
         if revision < 1 {
             return Err(db::corrupt(()));
-        }
-        if expected.is_some_and(|expected| u64::try_from(revision).ok() != Some(expected)) {
-            return Err(Error::conflict(
-                "revision_conflict",
-                "Policy revision changed",
-            ));
         }
         let now = now()?;
         match request {

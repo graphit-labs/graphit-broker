@@ -43,9 +43,8 @@ pub struct HubCatalogProject {
 }
 #[derive(Serialize)]
 pub struct HubCatalogPage {
-    pub v: u8,
-    pub subject: String,
     pub projects: Vec<HubCatalogProject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
 #[derive(Deserialize)]
@@ -220,8 +219,6 @@ impl HubCatalogReader {
                             after,
                         });
                         return Ok(HubCatalogPage {
-                            v: 1,
-                            subject: resolved.subject().into(),
                             projects,
                             next_cursor: cursor.map(|c| {
                                 URL_SAFE_NO_PAD.encode(
@@ -240,8 +237,6 @@ impl HubCatalogReader {
         }
         checked(resolved)?;
         Ok(HubCatalogPage {
-            v: 1,
-            subject: resolved.subject().into(),
             projects,
             next_cursor: None,
         })

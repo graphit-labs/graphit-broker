@@ -7,9 +7,8 @@ use broker_control::{
     OidcTokenExchangePolicy, PoolConfig,
 };
 use broker_presence::{
-    AdminCookieHttpConfig, BrokerProjectAuthorizationHttpConfig, InventoryListConfig,
-    InventoryPublishConfig, InventoryReadConfig, OidcRegistrationHttpConfig, OidcTokenHttpConfig,
-    RealtimeHttpConfig,
+    AdminCookieHttpConfig, BrokerProjectAuthorizationHttpConfig, InventoryPublishConfig,
+    OidcRegistrationHttpConfig, OidcTokenHttpConfig, RealtimeHttpConfig,
 };
 use broker_security::{CredentialDigester, DigestLimits, LocalMfaProtector, LocalPasswordHasher};
 use broker_storage::{
@@ -154,7 +153,6 @@ struct Presence {
     enabled: bool,
     authentication: Option<PresenceAuthentication>,
     publish: Option<PresencePublish>,
-    read: Option<PresenceRead>,
     realtime: Option<PresenceRealtime>,
     heartbeat_timeout: Option<Budget>,
     broadcast_capacity: Option<NonZeroUsize>,
@@ -166,7 +164,6 @@ enum PresenceAuthentication {
     LocalOpaque {
         audience: String,
         identity_json_bytes: NonZeroUsize,
-        list: PresenceList,
     },
 }
 #[derive(Deserialize)]
@@ -179,14 +176,6 @@ struct PresencePublish {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PresenceRead {
-    required_scopes: Vec<String>,
-    grants_json_bytes: NonZeroUsize,
-    inventory_json_bytes: NonZeroUsize,
-    request_timeout: Budget,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PresenceRealtime {
     required_scopes: Vec<String>,
     grants_json_bytes: NonZeroUsize,
@@ -195,26 +184,13 @@ struct PresenceRealtime {
     outbound_bytes: NonZeroUsize,
     operation_timeout: Budget,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PresenceList {
-    required_scopes: Vec<String>,
-    grants_json_bytes: NonZeroUsize,
-    inventory_json_bytes: NonZeroUsize,
-    query_bytes: NonZeroUsize,
-    request_timeout: Budget,
-}
 pub(crate) enum PreparedPresenceAuthentication {
     BrokerJwt,
-    LocalOpaque {
-        audience: String,
-        list: InventoryListConfig,
-    },
+    LocalOpaque { audience: String },
 }
 pub(crate) struct PreparedPresence {
     pub authentication: PreparedPresenceAuthentication,
     pub publish: InventoryPublishConfig,
-    pub read: InventoryReadConfig,
     pub realtime: RealtimeHttpConfig,
     pub heartbeat_timeout: Duration,
     pub broadcast_capacity: NonZeroUsize,
@@ -240,7 +216,6 @@ impl Presence {
         let authentication = self.authentication.ok_or_else(required)?;
         let native = matches!(authentication, PresenceAuthentication::BrokerJwt {});
         let publish = self.publish.ok_or_else(required)?;
-        let read = self.read.ok_or_else(required)?;
         let realtime = self.realtime.ok_or_else(required)?;
         let heartbeat_timeout = self.heartbeat_timeout.ok_or_else(required)?.0;
         let broadcast_capacity = self.broadcast_capacity.ok_or_else(required)?;
@@ -253,17 +228,11 @@ impl Presence {
         {
             return Err(ServerError::Configuration);
         }
-        for scopes in [
-            &publish.required_scopes,
-            &read.required_scopes,
-            &realtime.required_scopes,
-        ] {
+        for scopes in [&publish.required_scopes, &realtime.required_scopes] {
             presence_scopes(scopes, native)?;
         }
         for cap in [
             publish.grants_json_bytes,
-            read.grants_json_bytes,
-            read.inventory_json_bytes,
             realtime.grants_json_bytes,
             realtime.inventory_json_bytes,
         ] {
@@ -281,22 +250,12 @@ impl Presence {
             PresenceAuthentication::LocalOpaque {
                 audience,
                 identity_json_bytes,
-                list,
             } => {
                 if audience.trim().is_empty() {
                     return Err(ServerError::Configuration);
                 }
                 presence_sql_cap(identity_json_bytes)?;
-                presence_sql_cap(list.grants_json_bytes)?;
-                presence_sql_cap(list.inventory_json_bytes)?;
-                presence_scopes(&list.required_scopes, false)?;
-                isize::try_from(list.query_bytes.get()).map_err(|_| ServerError::Configuration)?;
-                let list = InventoryListConfig {
-                    required_scopes: list.required_scopes,
-                    query_bytes: list.query_bytes,
-                    request_timeout: list.request_timeout.0,
-                };
-                PreparedPresenceAuthentication::LocalOpaque { audience, list }
+                PreparedPresenceAuthentication::LocalOpaque { audience }
             }
         };
         Ok(PreparedPresence {
@@ -305,10 +264,6 @@ impl Presence {
                 required_scopes: publish.required_scopes,
                 body_bytes: publish.body_bytes,
                 request_timeout: publish.request_timeout.0,
-            },
-            read: InventoryReadConfig {
-                required_scopes: read.required_scopes,
-                request_timeout: read.request_timeout.0,
             },
             realtime: RealtimeHttpConfig {
                 required_scopes: realtime.required_scopes,
@@ -1345,10 +1300,6 @@ pub(crate) async fn shutdown_models(
     embedding.and(rerank).map_err(|_| ServerError::Shutdown)
 }
 impl Server {
-    pub(crate) fn public_url(&self) -> &str {
-        &self.public_url
-    }
-
     pub(crate) fn read_timeout(&self) -> Duration {
         self.read_timeout.0
     }
@@ -1874,67 +1825,6 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn prepared_storage_config_controls_the_real_http_service_announcement() {
-        use crate::discovery::{services_discovery_router, tests::http_document};
-        use serde_json::{Value, json};
-        use std::io::Write;
-        for enabled in [false, true] {
-            let root = tempfile::tempdir().unwrap();
-            let yaml = include_str!("../tests/fixtures/broker-server.yaml");
-            let mut value: Value = serde_saphyr::from_str(yaml).unwrap();
-            let sqlite = include_str!("../tests/fixtures/sqlite-database.yaml");
-            value["database"] =
-                serde_saphyr::from_str::<Value>(sqlite).unwrap()["database"].clone();
-            value["auth"]["pepper"] = json!("ephemeral-discovery-fixture-pepper-32bytes");
-            value["storage"]["enabled"] = json!(enabled);
-            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-            for (path, bytes) in [
-                (
-                    root.path().join("signing.pk8"),
-                    zeroize::Zeroizing::new(key.serialize_der()),
-                ),
-                (
-                    root.path().join("broker.json"),
-                    zeroize::Zeroizing::new(serde_json::to_vec(&value).unwrap()),
-                ),
-            ] {
-                let mut options = std::fs::OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
-                }
-                options.open(path).unwrap().write_all(&bytes).unwrap();
-            }
-            let prepared = crate::load_config(&root.path().join("broker.json"))
-                .await
-                .unwrap();
-            assert_eq!(prepared.storage.enabled, enabled);
-            assert_eq!(prepared.credentials.is_some(), enabled);
-            let (status, document) = http_document(services_discovery_router(
-                prepared.server.public_url(),
-                None,
-                None,
-                prepared.storage.enabled && prepared.credentials.is_some(),
-            ))
-            .await;
-            if enabled {
-                assert_eq!(status, reqwest::StatusCode::OK);
-                let document = document.unwrap();
-                assert_eq!(
-                    document["services"]["s3_credentials"],
-                    json!({"protocol":"graphit-s3-credentials-v3", "path":"/v1/s3/credentials"})
-                );
-                assert!(document.get("authentication").is_none());
-            } else {
-                assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
-                assert!(document.is_none());
-            }
-        }
-    }
-
     #[test]
     fn environment_expands_inside_parsed_values_only() {
         let yaml = include_str!("../tests/fixtures/broker-server.yaml");

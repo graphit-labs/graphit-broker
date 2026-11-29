@@ -17,7 +17,7 @@ use broker_control::{
     AdminAccess, AdminCookie, AdminCredential, AdminGrantInput, AdminGrantRequest,
     AdminGrantRoutes, AdminReadKind, AdminReadRequest, AdminServiceCredentialInput, AdminSession,
     AdminUserInput, Control, Error, ErrorKind, LocalPasswordEngine, SystemAction, SystemPermission,
-    admin_errors as users, grants_document, new_admin_request_id, parse_grant_if_match,
+    admin_errors as users, grants_document, new_admin_request_id,
 };
 use headers::{Cookie, Header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -103,7 +103,6 @@ pub fn admin_router(
             "/admin/api/v1/role-assignments",
             get(read_assignments).post(assign).delete(unassign),
         )
-        .route("/admin/api/v1/principals", get(read_principals))
         .route("/admin/api/v1/config", get(read_configuration))
         .route("/admin/api/v1/grants", get(read_grants).post(create_grant))
         .route(
@@ -133,7 +132,8 @@ pub fn admin_router(
     if config.cookie.is_some() {
         router = router.route("/admin/auth/logout", post(logout));
     }
-    Ok(router.with_state(Arc::new(AdminState {
+    let limit = axum::extract::DefaultBodyLimit::max(config.body_bytes.get());
+    Ok(router.layer(limit).with_state(Arc::new(AdminState {
         control: Arc::new(control.with_timeout(config.request_timeout)),
         engine,
         access: config.access(),
@@ -173,14 +173,18 @@ pub(crate) fn response(status: StatusCode, bytes: Vec<u8>, id: &str) -> Response
     response
 }
 pub(crate) fn error_body(status: StatusCode, code: &str, message: &str, id: &str) -> Response {
-    let value = serde_json::json!({"error":{"code":code,"message":message},"request_id":id});
-    response(status, value.to_string().into_bytes(), id)
+    let value = serde_json::json!({"error":{"code":code,"message":message}});
+    let response = response(status, value.to_string().into_bytes(), id);
+    if status == StatusCode::UNAUTHORIZED {
+        return crate::http::challenge(response, "Bearer");
+    }
+    response
 }
 /// Generic failures keep the administrative codes; feature errors keep their own.
 pub(crate) fn failure(error: &Error, id: &str) -> Response {
     let (status, code, message) = match (error.kind, error.code) {
         (_, "deadline") => (
-            StatusCode::GATEWAY_TIMEOUT,
+            StatusCode::SERVICE_UNAVAILABLE,
             "administration_unavailable",
             "Administrative request deadline exceeded",
         ),
@@ -317,13 +321,8 @@ impl AdminState {
         Ok(bytes)
     }
 }
-/// A JSON body within the body limit; anything else is `invalid`.
-async fn body<T: DeserializeOwned>(
-    state: &AdminState,
-    mut request: Request,
-    invalid: fn() -> Error,
-) -> Result<T, Error> {
-    axum::extract::DefaultBodyLimit::max(state.config.body_bytes.get()).apply(&mut request);
+/// A JSON body within the router's body limit; anything else is `invalid`.
+async fn body<T: DeserializeOwned>(request: Request, invalid: fn() -> Error) -> Result<T, Error> {
     Json::<T>::from_request(request, &())
         .await
         .map(|Json(value)| value)
@@ -375,7 +374,6 @@ async fn read(state: &AdminState, headers: &HeaderMap, kind: AdminReadKind) -> R
         AdminReadKind::Roles => AdminReadRequest::Roles,
         AdminReadKind::Assignments => AdminReadRequest::Assignments,
         AdminReadKind::Users => AdminReadRequest::Users,
-        AdminReadKind::Principals => AdminReadRequest::Principals,
         AdminReadKind::Grants => AdminReadRequest::Grants,
         AdminReadKind::Configuration => AdminReadRequest::Configuration {
             yaml: &state.config.configuration_yaml,
@@ -388,16 +386,9 @@ async fn read(state: &AdminState, headers: &HeaderMap, kind: AdminReadKind) -> R
             .control
             .admin_read(request, &session, state.config.response_json_bytes.get())
             .await?;
-        let mut response = ok(StatusCode::OK, document.body);
-        if let Some(revision) = document.revision {
-            response.headers_mut().insert(header::ETAG, etag(revision)?);
-        }
-        Ok(response)
+        Ok(ok(StatusCode::OK, document.body))
     })
     .await
-}
-fn etag(revision: i64) -> Result<HeaderValue, Error> {
-    HeaderValue::from_str(&format!("\"{revision}\"")).map_err(|_| AdminReadKind::Grants.failed())
 }
 macro_rules! reads {
     ($($name:ident => $kind:ident),+ $(,)?) => {$(
@@ -411,7 +402,6 @@ reads! {
     read_roles => Roles,
     read_assignments => Assignments,
     read_users => Users,
-    read_principals => Principals,
     read_grants => Grants,
     read_configuration => Configuration,
 }
@@ -449,7 +439,7 @@ async fn set_role(
     respond(&state, &headers, async {
         let name = path(name, invalid_role)?;
         state.writer(&headers, SystemAction::RolesWrite).await?;
-        let input: RoleInput = body(&state, request, invalid_role).await?;
+        let input: RoleInput = body(request, invalid_role).await?;
         state.control.set_role(&name, &input.permissions).await?;
         Ok(no_content())
     })
@@ -472,7 +462,7 @@ async fn assign(State(state): State<Arc<AdminState>>, request: Request) -> Respo
     let headers = request.headers().clone();
     respond(&state, &headers, async {
         state.writer(&headers, SystemAction::RolesWrite).await?;
-        let input: AssignmentInput = body(&state, request, assignment_failed).await?;
+        let input: AssignmentInput = body(request, assignment_failed).await?;
         state
             .control
             .assign_role(&input.subject, &input.role)
@@ -485,7 +475,7 @@ async fn unassign(State(state): State<Arc<AdminState>>, request: Request) -> Res
     let headers = request.headers().clone();
     respond(&state, &headers, async {
         state.writer(&headers, SystemAction::RolesWrite).await?;
-        let input: AssignmentInput = body(&state, request, assignment_failed).await?;
+        let input: AssignmentInput = body(request, assignment_failed).await?;
         state
             .control
             .revoke_role(&input.subject, &input.role)
@@ -498,7 +488,7 @@ async fn unassign(State(state): State<Arc<AdminState>>, request: Request) -> Res
 fn invalid_grant() -> Error {
     Error::invalid("invalid_grant", "Invalid resource grant")
 }
-/// One grant write; the response is the resulting grants document with its ETag.
+/// One grant write, last write wins; the response is the resulting grants document.
 async fn grant_write(
     state: &AdminState,
     headers: &HeaderMap,
@@ -506,13 +496,6 @@ async fn grant_write(
     write: impl Future<Output = Result<AdminGrantRequestOwned, Error>>,
 ) -> Response {
     respond(state, headers, async {
-        // An absent If-Match means last write wins; a repeated or unreadable one is invalid.
-        let mut values = headers.get_all(header::IF_MATCH).iter();
-        let expected = parse_grant_if_match(match (values.next(), values.next()) {
-            (None, _) => None,
-            (Some(value), None) => Some(value.to_str().unwrap_or("")),
-            _ => Some(""),
-        })?;
         state.writer(headers, SystemAction::GrantsWrite).await?;
         let owned = write.await?;
         let request = match &owned {
@@ -522,14 +505,10 @@ async fn grant_write(
         };
         let snapshot = state
             .control
-            .write_grant(request, expected, &state.config.routes)
+            .write_grant(request, &state.config.routes)
             .await?;
         let document = grants_document(&snapshot, state.config.response_json_bytes.get())?;
-        let mut response = ok(status, document.body);
-        response
-            .headers_mut()
-            .insert(header::ETAG, etag(snapshot.revision())?);
-        Ok(response)
+        Ok(ok(status, document.body))
     })
     .await
 }
@@ -542,7 +521,7 @@ async fn create_grant(State(state): State<Arc<AdminState>>, request: Request) ->
     let headers = request.headers().clone();
     let write = async {
         Ok(AdminGrantRequestOwned::Create(
-            body(&state, request, invalid_grant).await?,
+            body(request, invalid_grant).await?,
         ))
     };
     grant_write(&state, &headers, StatusCode::CREATED, write).await
@@ -557,7 +536,7 @@ async fn update_grant(
         let id = path(id, invalid_grant)?;
         Ok(AdminGrantRequestOwned::Update(
             id,
-            body(&state, request, invalid_grant).await?,
+            body(request, invalid_grant).await?,
         ))
     };
     grant_write(&state, &headers, StatusCode::OK, write).await
@@ -593,7 +572,7 @@ async fn create_user(State(state): State<Arc<AdminState>>, request: Request) -> 
     let headers = request.headers().clone();
     respond(&state, &headers, async {
         state.writer(&headers, SystemAction::UsersWrite).await?;
-        let input: AdminUserInput = body(&state, request, users::user_create_failed).await?;
+        let input: AdminUserInput = body(request, users::user_create_failed).await?;
         state.control.check_local_user_write(None, &input).await?;
         let hash = state
             .password_hash(&input, users::user_create_failed)
@@ -615,7 +594,7 @@ async fn update_user(
     respond(&state, &headers, async {
         let username = path(username, users::user_update_failed)?;
         state.writer(&headers, SystemAction::UsersWrite).await?;
-        let input: AdminUserInput = body(&state, request, users::user_update_failed).await?;
+        let input: AdminUserInput = body(request, users::user_update_failed).await?;
         state
             .control
             .check_local_user_write(Some(&username), &input)
@@ -683,8 +662,7 @@ async fn issue_credential(
     respond(&state, &headers, async {
         let username = path(username, users::invalid_credential)?;
         state.writer(&headers, SystemAction::UsersWrite).await?;
-        let input: AdminServiceCredentialInput =
-            body(&state, request, users::invalid_credential).await?;
+        let input: AdminServiceCredentialInput = body(request, users::invalid_credential).await?;
         let issued = state
             .control
             .issue_service_credential(

@@ -106,14 +106,6 @@ async fn register(addr: SocketAddr, token: &str, id: &str, projects: &[&str]) ->
         .body(json!({"projects":projects.iter().map(|p|json!({"project_id":p,"versions":["main","branch/ação"]})).collect::<Vec<_>>()} ).to_string())
         .send().await.unwrap()
 }
-async fn own(addr: SocketAddr, token: &str, id: &str) -> reqwest::Response {
-    reqwest::Client::new()
-        .get(format!("http://{addr}/v1/instances/{id}/inventory"))
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-}
 async fn socket(addr: SocketAddr, token: &str) -> Result<Socket, WsError> {
     let mut request = format!("ws://{addr}/v1/realtime")
         .into_client_request()
@@ -206,10 +198,7 @@ fn snapshot() -> NowSnapshotData {
 async fn publisher(addr: SocketAddr, token: &str, id: &str) -> Socket {
     let mut s = socket(addr, token).await.unwrap();
     send(&mut s,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
-    assert_eq!(
-        receive(&mut s).await,
-        json!({"type":"welcome","heartbeat_timeout_ns":"30000000000"})
-    );
+    assert_eq!(receive(&mut s).await, json!({"type":"welcome"}));
     s
 }
 async fn subscriber(addr: SocketAddr, token: &str, id: &str) -> (Socket, Value) {
@@ -219,10 +208,7 @@ async fn subscriber(addr: SocketAddr, token: &str, id: &str) -> (Socket, Value) 
         json!({"op":"subscribe","project_id":A,"instance_id":id}),
     )
     .await;
-    assert_eq!(
-        receive(&mut s).await,
-        json!({"type":"welcome","heartbeat_timeout_ns":"30000000000"})
-    );
+    assert_eq!(receive(&mut s).await, json!({"type":"welcome"}));
     let v = receive(&mut s).await;
     (s, v)
 }
@@ -451,25 +437,10 @@ async fn broker_presence_server_http_ws_contract() {
                 .status(),
             403
         );
-        assert_eq!(own(addr, token, "missing-project").await.status(), 404);
         policy(&mut f).await;
-        assert_eq!(register(addr, token, id, &[A, B]).await.status(), 201);
-        let response = own(addr, token, id).await;
-        assert_eq!(response.status(), 200);
-        let data = value(response).await;
-        assert_eq!(data["instance_id"], id);
-        assert_eq!(data["projects"].as_array().unwrap().len(), 2);
-        assert!(data.get("owner").is_none());
-        assert_eq!(
-            client
-                .head(format!("http://{addr}/v1/instances/{id}/inventory"))
-                .bearer_auth(token)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            200
-        );
+        let registered = register(addr, token, id, &[A, B]).await;
+        assert_eq!(registered.status(), 204);
+        assert!(registered.bytes().await.unwrap().is_empty());
         assert_eq!(
             register(addr, foreign, "cross-format", &[A]).await.status(),
             401
@@ -479,45 +450,34 @@ async fn broker_presence_server_http_ws_contract() {
         };
         assert_eq!(reply.status(), 401);
         if opaque_mode {
-            assert_eq!(own(addr, token, "native-station").await.status(), 409);
+            assert_eq!(
+                register(addr, token, "native-station", &[A]).await.status(),
+                409
+            );
             assert_eq!(
                 register(addr, SERVICE, "service-station", &[A])
                     .await
                     .status(),
-                201
+                204
             );
-            assert_eq!(own(addr, token, "service-station").await.status(), 409);
-            assert_eq!(own(addr, SERVICE, "service-station").await.status(), 200);
-            let list = client
-                .get(format!("http://{addr}/v1/instances?project_id={A}"))
-                .bearer_auth(token)
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(list.status(), 200);
-            let list = value(list).await;
-            for station in ["opaque-station", "service-station"] {
-                assert!(
-                    list["items"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|item| item["instance_id"] == station)
-                );
-            }
+            assert_eq!(
+                register(addr, token, "service-station", &[A])
+                    .await
+                    .status(),
+                409
+            );
         }
         let mut publication = publisher(addr, token, id).await;
         let (mut subscription, view) = subscriber(addr, token, id).await;
         assert_view(&view, id);
         send(&mut publication,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
         assert_view(&receive(&mut subscription).await, id);
-        // The next publication carries new masks; a heartbeat re-authorizes without a replay.
+        // The next publication carries new masks.
         for bits in [5, 0, 7] {
             mask_policy(&mut f, bits).await;
             send(&mut publication,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
             assert_mask(&receive(&mut subscription).await, id, bits);
         }
-        send(&mut subscription, json!({"op":"heartbeat"})).await;
         publication.close(None).await.unwrap();
         closed(&mut publication).await;
         let removal = receive(&mut subscription).await;
@@ -541,21 +501,22 @@ async fn broker_presence_server_http_ws_contract() {
         .await;
         subscription.close(None).await.unwrap();
         closed(&mut subscription).await;
-        assert_eq!(register(addr, token, id, &[A, B]).await.status(), 200);
+        assert_eq!(register(addr, token, id, &[A, B]).await.status(), 204);
         publication = publisher(addr, token, id).await;
         let (new_subscription, restored_view) = subscriber(addr, token, id).await;
         subscription = new_subscription;
         assert_view(&restored_view, id);
         clear(&mut f).await;
-        assert_eq!(own(addr, token, id).await.status(), 403);
-        send(&mut subscription, json!({"op":"heartbeat"})).await;
+        assert_eq!(register(addr, token, id, &[A, B]).await.status(), 403);
+        // The refused publication leaves the view; the subscriber's replay is refused too.
+        send(&mut publication,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
+        denied(&mut publication, "forbidden", "grant revoke publisher").await;
         denied(
             &mut subscription,
             "forbidden",
             &format!("grant revoke opaque={opaque_mode}"),
         )
         .await;
-        publication.close(None).await.unwrap();
         policy(&mut f).await;
         let mut live = publisher(addr, token, id).await;
         let (mut reader, view) = subscriber(addr, token, id).await;
@@ -565,7 +526,7 @@ async fn broker_presence_server_http_ws_contract() {
                 .execute("UPDATE public.local_users SET enabled=0 WHERE username='alice'")
                 .await
                 .unwrap();
-            assert_eq!(own(addr, token, id).await.status(), 401);
+            assert_eq!(register(addr, token, id, &[A, B]).await.status(), 401);
             send(&mut live,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
             denied(&mut live, "unauthenticated", "disabled opaque publisher").await;
             // Publisher removal signals a current-SQL replay; do not send DATA
@@ -589,7 +550,12 @@ async fn broker_presence_server_http_ws_contract() {
                 .execute("DELETE FROM public.local_tokens WHERE token_id='server-service'")
                 .await
                 .unwrap();
-            assert_eq!(own(addr, SERVICE, "service-station").await.status(), 401);
+            assert_eq!(
+                register(addr, SERVICE, "service-station", &[A])
+                    .await
+                    .status(),
+                401
+            );
             send(&mut service,json!({"op":"publish","instance_id":"service-station","project_id":A,"version":"main","snapshot":snapshot()})).await;
             denied(&mut service, "unauthenticated", "revoked opaque service").await;
         }
@@ -600,7 +566,6 @@ async fn broker_presence_server_http_ws_contract() {
         let rebound = TcpListener::bind(addr).await.unwrap();
         drop(rebound);
         let restarted = native::start(BROKER, &path, addr).await;
-        assert_eq!(own(addr, token, id).await.status(), 200);
         let (mut empty, view) = subscriber(addr, token, id).await;
         assert_eq!(view["instances"], json!([]));
         empty.close(None).await.unwrap();
@@ -612,8 +577,7 @@ async fn broker_presence_server_http_ws_contract() {
     let child = native::start(BROKER, &path, addr).await;
     assert_eq!(register(addr, ACCESS, "empty", &[]).await.status(), 403);
     grant(&mut f, "any", &["presence:publish", "presence:read"], &[]).await;
-    assert_eq!(register(addr, ACCESS, "empty", &[]).await.status(), 201);
-    assert_eq!(own(addr, ACCESS, "empty").await.status(), 200);
+    assert_eq!(register(addr, ACCESS, "empty", &[]).await.status(), 204);
     assert_eq!(
         client
             .get(format!("http://{addr}/admin/api/v1/session"))
@@ -634,7 +598,7 @@ async fn broker_presence_server_http_ws_contract() {
             .await
             .unwrap()
             .status(),
-        200
+        204
     );
     native::stop(child, true).await;
     // A bind failure must exit after cleaning the newly created realtime owner.
@@ -653,7 +617,7 @@ async fn broker_presence_server_http_ws_contract() {
     for section in ["", "presence:\n  enabled: false\n"] {
         write(root.path(), &format!("{base}{section}"));
         let child = native::start(BROKER, &path, addr).await;
-        assert_eq!(own(addr, ACCESS, "empty").await.status(), 404);
+        assert_eq!(register(addr, ACCESS, "empty", &[]).await.status(), 404);
         let Err(WsError::Http(reply)) = socket(addr, ACCESS).await else {
             panic!("disabled WS route must be absent")
         };

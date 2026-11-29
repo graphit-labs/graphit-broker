@@ -1,13 +1,13 @@
 //! Broker-wide instruction drafts and the authenticated sync projection.
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, FromRequest, Request, State},
-    http::{HeaderMap, StatusCode},
+    extract::{DefaultBodyLimit, Request, State},
+    http::HeaderMap,
     response::{IntoResponse, Response},
     routing::get,
 };
 use broker_control::{
-    Accept, AdminAccess, AdminCredential, AdminSession, Control, Error, ErrorKind, SystemAction,
+    Accept, AdminAccess, AdminCredential, AdminSession, Control, Error, SystemAction,
     SystemPermission,
 };
 use serde::{Deserialize, Serialize};
@@ -20,47 +20,19 @@ use std::{
 
 const MAX_BYTES: usize = 512 * 1024;
 
-/// A `{"error":{"code"}}` failure of these routes.
-struct HttpFailure {
-    status: StatusCode,
-    code: &'static str,
+fn unavailable() -> Error {
+    Error::unavailable(
+        "instructions_unavailable",
+        "the instructions are unavailable",
+    )
 }
-impl HttpFailure {
-    const fn new(status: StatusCode, code: &'static str) -> Self {
-        Self { status, code }
-    }
-    const fn unauthenticated() -> Self {
-        Self::new(StatusCode::UNAUTHORIZED, "unauthenticated")
-    }
-}
-impl IntoResponse for HttpFailure {
-    fn into_response(self) -> Response {
-        let message = match self.status {
-            StatusCode::UNAUTHORIZED => "authentication required",
-            StatusCode::FORBIDDEN => "access denied",
-            _ => "the instructions are unavailable",
-        };
-        let mut error = Error::new(ErrorKind::Invalid, self.code, message);
-        error.status = Some(self.status);
-        error.into_response()
-    }
-}
-/// Generic authentication failures as these routes report them.
-fn failed(error: Error) -> HttpFailure {
-    match (error.kind, error.code) {
-        (_, "deadline") => HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"),
-        (ErrorKind::Unauthenticated, _) => HttpFailure::unauthenticated(),
-        (_, "insufficient_scope") => HttpFailure::new(StatusCode::FORBIDDEN, "insufficient_scope"),
-        (_, "forbidden") => HttpFailure::new(StatusCode::FORBIDDEN, "instructions_forbidden"),
-        (_, "csrf_failed") => HttpFailure::new(StatusCode::FORBIDDEN, "csrf_failed"),
-        _ => unavailable(),
-    }
+fn forbidden() -> Error {
+    Error::forbidden("instructions_forbidden", "access denied")
 }
 
+/// The stored drafts. Unknown members, such as the `revision` older Brokers wrote, are ignored.
 #[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Document {
-    revision: u64,
     templates: BTreeMap<String, Draft>,
 }
 
@@ -79,26 +51,26 @@ fn valid_name(name: &str) -> bool {
         && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
-fn validate(document: &Document) -> Result<(), HttpFailure> {
+fn validate(document: &Document) -> Result<(), Error> {
     let mut syntax = minijinja::Environment::new();
     for (name, draft) in &document.templates {
         if !valid_name(name) || draft.markdown.contains('\0') {
-            return Err(HttpFailure::new(
-                StatusCode::BAD_REQUEST,
+            return Err(Error::invalid(
                 "invalid_instruction_template",
+                "invalid instruction template path",
             ));
         }
         if draft.enabled && syntax.add_template(name, &draft.markdown).is_err() {
-            return Err(HttpFailure::new(
-                StatusCode::BAD_REQUEST,
+            return Err(Error::invalid(
                 "invalid_instruction_syntax",
+                "invalid instruction template syntax",
             ));
         }
     }
     Ok(())
 }
 
-fn deadline(timeout: std::time::Duration) -> Result<std::time::Instant, HttpFailure> {
+fn deadline(timeout: std::time::Duration) -> Result<std::time::Instant, Error> {
     std::time::Instant::now()
         .checked_add(timeout)
         .ok_or_else(unavailable)
@@ -117,11 +89,7 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.persist(path)?;
     Ok(())
 }
-fn unavailable() -> HttpFailure {
-    HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "instructions_unavailable")
-}
-
-fn load(path: &Path) -> Result<Document, HttpFailure> {
+fn load(path: &Path) -> Result<Document, Error> {
     use std::io::Read;
     let document = match std::fs::File::open(path) {
         Ok(file) => {
@@ -141,18 +109,14 @@ fn load(path: &Path) -> Result<Document, HttpFailure> {
     Ok(document)
 }
 
-/// Writes the whole document atomically; the last write wins and bumps the revision.
-fn save(path: &Path, mut next: Document) -> Result<Document, HttpFailure> {
+/// Writes the whole document atomically; the last write wins.
+fn save(path: &Path, next: Document) -> Result<Document, Error> {
     validate(&next)?;
-    next.revision = load(path)?
-        .revision
-        .checked_add(1)
-        .ok_or_else(unavailable)?;
     let bytes = serde_json::to_vec(&next).map_err(|_| unavailable())?;
     if bytes.len() > MAX_BYTES {
-        return Err(HttpFailure::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(Error::invalid(
             "instruction_document_too_large",
+            "the instruction document is too large",
         ));
     }
     replace(path, &bytes).map_err(|_| unavailable())?;
@@ -186,22 +150,19 @@ pub fn instruction_overrides_router(
         .with_state(Arc::new(Shared { control, config }))
 }
 
-async fn read_document(state: &Shared, end: std::time::Instant) -> Result<Document, HttpFailure> {
+async fn read_document(state: &Shared, end: std::time::Instant) -> Result<Document, Error> {
     let file = state.config.file.clone();
     tokio::time::timeout_at(end.into(), tokio::task::spawn_blocking(move || load(&file)))
         .await
-        .map_err(|_| HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"))?
+        .map_err(|_| Error::deadline())?
         .map_err(|_| unavailable())?
 }
 
-async fn sync(
-    State(state): State<Arc<Shared>>,
-    headers: HeaderMap,
-) -> Result<Response, HttpFailure> {
+async fn sync(State(state): State<Arc<Shared>>, headers: HeaderMap) -> Result<Response, Error> {
     let bearer = crate::http::optional_bearer(&headers)
         .ok()
         .flatten()
-        .ok_or_else(HttpFailure::unauthenticated)?;
+        .ok_or_else(Error::unauthorized)?;
     let end = deadline(state.config.timeout)?;
     let accept = Accept {
         native: true,
@@ -212,25 +173,27 @@ async fn sync(
         state.config.timeout,
         state.control.authenticate(bearer.token(), &accept),
     )
-    .await
-    .map_err(failed)?;
+    .await?;
     let document = read_document(&state, end).await?;
+    Ok(Json(sync_document(document)).into_response())
+}
+
+/// The sync projection: `{"templates":{name: markdown}}` for the enabled drafts.
+fn sync_document(document: Document) -> serde_json::Value {
     let templates = document
         .templates
         .into_iter()
         .filter_map(|(name, draft)| draft.enabled.then_some((name, draft.markdown)))
         .collect::<BTreeMap<_, _>>();
-    Ok(Json(serde_json::json!({"version":1,"templates":templates})).into_response())
+    serde_json::json!({"templates":templates})
 }
 
 async fn admin_session(
     state: &Shared,
     headers: &HeaderMap,
     write: bool,
-) -> Result<(AdminSession, std::time::Instant), HttpFailure> {
-    let raw = crate::admin::cookie_credential(headers)
-        .map_err(|_| HttpFailure::unauthenticated())?
-        .ok_or_else(HttpFailure::unauthenticated)?;
+) -> Result<(AdminSession, std::time::Instant), Error> {
+    let raw = crate::admin::cookie_credential(headers)?.ok_or_else(Error::unauthorized)?;
     let end = deadline(state.config.timeout)?;
     let access = AdminAccess {
         cookies: true,
@@ -243,21 +206,19 @@ async fn admin_session(
             .admin_session(AdminCredential::Cookie(&raw), &access),
     )
     .await
-    .map_err(failed)?;
+    .map_err(|error| match error.code {
+        "forbidden" => forbidden(),
+        _ => error,
+    })?;
     let admin = session.permissions.contains(&SystemPermission::All)
         || session.roles.iter().any(|role| role == "admin");
     let allowed = admin
         || (!write && session.allows(SystemPermission::Action(SystemAction::ConfigurationRead)));
     if !allowed {
-        return Err(HttpFailure::new(
-            StatusCode::FORBIDDEN,
-            "instructions_forbidden",
-        ));
+        return Err(forbidden());
     }
     if write {
-        session
-            .check_csrf(crate::admin::csrf_header(headers))
-            .map_err(failed)?;
+        session.check_csrf(crate::admin::csrf_header(headers))?;
     }
     Ok((session, end))
 }
@@ -265,28 +226,49 @@ async fn admin_session(
 async fn admin_read(
     State(state): State<Arc<Shared>>,
     headers: HeaderMap,
-) -> Result<Json<Document>, HttpFailure> {
+) -> Result<Json<Document>, Error> {
     let (_, end) = admin_session(&state, &headers, false).await?;
     Ok(Json(read_document(&state, end).await?))
 }
 async fn admin_write(
     State(state): State<Arc<Shared>>,
-    mut request: Request,
-) -> Result<Json<Document>, HttpFailure> {
+    request: Request,
+) -> Result<Json<Document>, Error> {
     let (_, end) = admin_session(&state, request.headers(), true).await?;
-    DefaultBodyLimit::max(MAX_BYTES).apply(&mut request);
-    let Json(input) =
-        tokio::time::timeout_at(end.into(), Json::<Document>::from_request(request, &state))
-            .await
-            .map_err(|_| HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"))?
-            .map_err(|error| HttpFailure::new(error.status(), "invalid_instruction_document"))?;
+    let input = tokio::time::timeout_at(end.into(), crate::http::json_body::<Document>(request))
+        .await
+        .map_err(|_| Error::deadline())??;
     let file = state.config.file.clone();
     tokio::task::spawn_blocking(move || {
         if std::time::Instant::now() >= end {
-            return Err(HttpFailure::new(StatusCode::GATEWAY_TIMEOUT, "deadline"));
+            return Err(Error::deadline());
         }
         save(&file, input).map(Json)
     })
     .await
     .map_err(|_| unavailable())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_returns_the_enabled_templates_and_old_files_still_load() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            file.path(),
+            r#"{"revision":3,"templates":{"a.md":{"markdown":"A","enabled":true},"b.md":{"markdown":"B","enabled":false}}}"#,
+        )
+        .unwrap();
+        let document = load(file.path()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&document).unwrap(),
+            serde_json::json!({"templates":{"a.md":{"markdown":"A","enabled":true},"b.md":{"markdown":"B","enabled":false}}})
+        );
+        assert_eq!(
+            sync_document(document),
+            serde_json::json!({"templates":{"a.md":"A"}})
+        );
+    }
 }

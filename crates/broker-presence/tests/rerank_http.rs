@@ -5,7 +5,7 @@ mod ingress;
 #[allow(dead_code, reason = "shared persisted identity fixture")]
 mod opaque;
 use axum::{Json, Router, extract::State, routing::post};
-use broker_models::{GraphitService, HttpClient, HttpOptions, RemoteRerank, RerankBackend};
+use broker_models::{HttpClient, HttpOptions, RemoteRerank, RerankBackend};
 use broker_presence::{RerankHttpConfig, disabled_rerank_router, rerank_router};
 use broker_test_support::oidc as transport;
 use opaque::{Fixture, n};
@@ -22,7 +22,6 @@ use transport::{Reply, Server};
 const BODY: &str = r#"{"query":"q","documents":["a","b"]}"#;
 fn config() -> RerankHttpConfig {
     RerankHttpConfig {
-        revision: "rerank-v1".into(),
         model: "fixture-model".into(),
         model_revision: "fixture-model-r1".into(),
         recipe: "retrieval-v1".into(),
@@ -70,12 +69,12 @@ async fn upstream(State(s): State<Arc<PeerState>>, Json(body): Json<Value>) -> J
     }
     if s.malformed.swap(false, Ordering::SeqCst) {
         return Json(
-            json!({"graphit":{"revision":"upstream-service-v7","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1"},"results":[{"index":0,"relevance_score":1.0},{"index":0,"relevance_score":0.2}]}),
+            json!({"model":"fixture-model","results":[{"index":0,"relevance_score":1.0},{"index":0,"relevance_score":0.2}]}),
         );
     }
     let count = body["documents"].as_array().unwrap().len();
     Json(
-        json!({"graphit":{"revision":"upstream-service-v7","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1"},"results":(0..count).map(|index|json!({"index":index,"relevance_score":1.0-index as f64*0.1})).collect::<Vec<_>>()}),
+        json!({"model":"fixture-model","results":(0..count).map(|index|json!({"index":index,"relevance_score":1.0-index as f64*0.1})).collect::<Vec<_>>()}),
     )
 }
 impl Peer {
@@ -126,13 +125,7 @@ impl Peer {
             max_batch: 3,
             max_input_bytes: 512,
         };
-        let service = GraphitService {
-            model_revision: "fixture-model-r1".into(),
-            recipe: "retrieval-v1".into(),
-            service_revision: "upstream-service-v7".into(),
-            max_documents: 3,
-        };
-        Arc::new(RerankBackend::graphit(remote, service).unwrap())
+        Arc::new(RerankBackend::graphit(remote, 3).unwrap())
     }
     fn hits(&self) -> usize {
         self.state.hits.load(Ordering::SeqCst)
@@ -181,19 +174,24 @@ async fn current_sql_private_cache_and_strict_http_boundaries() {
     error(
         &send(&s, Some("Basic invalid"), BODY).await,
         401,
-        "unauthorized",
+        "unauthenticated",
     );
     let human = format!("Bearer {}", f.access);
     let service = format!("Bearer {}", f.service);
     let first = send(&s, Some(&human), BODY).await;
     assert_eq!(first.status.as_u16(), 200, "{}", first.json());
     assert_eq!(first.headers["x-graphit-cache"], "MISS");
-    assert_eq!(first.headers["x-graphit-rerank-revision"], "rerank-v1");
-    assert_eq!(
-        first.json()["graphit"],
-        json!({"revision":"rerank-v1","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1"})
+    assert!(
+        first
+            .headers
+            .keys()
+            .all(|name| !name.as_str().starts_with("x-graphit-rerank"))
     );
-    assert_eq!(first.json()["results"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        first.json(),
+        json!({"results":[{"index":0,"relevance_score":1.0},{"index":1,"relevance_score":0.9}],
+            "model":"fixture-model"})
+    );
     assert_eq!(
         send(&s, Some(&human), BODY).await.headers["x-graphit-cache"],
         "HIT"
@@ -248,7 +246,7 @@ async fn current_sql_private_cache_and_strict_http_boundaries() {
     error(
         &send(&s, Some(&human), &"x".repeat(513)).await,
         413,
-        "request_too_large",
+        "body_too_large",
     );
     f.db()
         // The policy cache is keyed on the revision, so bump it to force a current read.
@@ -328,7 +326,7 @@ async fn in_flight_remote_revocation_prevents_result_and_cache() {
             &reply,
             if identity { 401 } else { 403 },
             if identity {
-                "unauthorized"
+                "unauthenticated"
             } else {
                 "forbidden"
             },
@@ -376,7 +374,7 @@ async fn malformed_upstream_is_not_cached_and_top_n_null_zero_are_preserved() {
     )
     .await;
     p.state.malformed.store(true, Ordering::SeqCst);
-    error(&send(&s, None, BODY).await, 502, "upstream_failed");
+    error(&send(&s, None, BODY).await, 503, "upstream_failed");
     assert_eq!(
         send(&s, None, BODY).await.headers["x-graphit-cache"],
         "MISS"
@@ -440,7 +438,7 @@ async fn initial_authentication_expiry_http_drop_and_backend_stop_do_not_publish
         .await
         .unwrap()
         .unwrap();
-    error(&expired, 401, "unauthorized");
+    error(&expired, 401, "unauthenticated");
     p.state.hold.store(false, Ordering::SeqCst);
     p.state.release.notify_one();
     f.db()
@@ -484,7 +482,7 @@ async fn initial_authentication_expiry_http_drop_and_backend_stop_do_not_publish
         .await
         .unwrap();
     backend.stop();
-    error(&pending.await.unwrap(), 502, "upstream_failed");
+    error(&pending.await.unwrap(), 503, "upstream_failed");
     p.state.release.notify_one();
     assert_eq!(p.hits(), 5);
     drop(service);

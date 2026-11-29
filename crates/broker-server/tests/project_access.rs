@@ -135,12 +135,9 @@ async fn grant(f: &mut OidcFixture, id: &str, principal: &str, project: &str, ca
         .await
         .unwrap();
 }
-async fn allowed(response: reqwest::Response, subject: &str, module: &str, action: &str) {
-    assert_eq!(response.status(), 200);
-    assert_eq!(
-        value(response).await,
-        json!({"subject":{"issuer":ISSUER,"subject":subject},"project_id":PROJECT,"module":module,"action":action})
-    );
+async fn allowed(response: reqwest::Response) {
+    assert_eq!(response.status(), 204);
+    assert!(response.bytes().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -196,7 +193,7 @@ async fn broker_project_access_http_contract() {
     write(root.path(), &format!("{base}{project}"));
     let child = native::start(BROKER, &path, addr).await;
     let client = reqwest::Client::new();
-    for route in ["/healthz", "/readyz", "/v1/oidc/keys"] {
+    for route in ["/healthz", "/v1/oidc/keys"] {
         assert_eq!(
             client
                 .get(format!("http://{addr}{route}"))
@@ -267,13 +264,7 @@ async fn broker_project_access_http_contract() {
     .await;
 
     grant(&mut f, "hub-project", &principal, PROJECT, &["hub".into()]).await;
-    allowed(
-        authorize(addr, &access, PROJECT, "hub", "read").await,
-        &subject,
-        "hub",
-        "read",
-    )
-    .await;
+    allowed(authorize(addr, &access, PROJECT, "hub", "read").await).await;
     error(
         authorize(addr, &access, OTHER, "hub", "read").await,
         403,
@@ -307,13 +298,7 @@ async fn broker_project_access_http_contract() {
                 &[format!("{module}:{action}")],
             )
             .await;
-            allowed(
-                authorize(addr, &access, PROJECT, module, action).await,
-                &subject,
-                module,
-                action,
-            )
-            .await;
+            allowed(authorize(addr, &access, PROJECT, module, action).await).await;
             error(
                 authorize(
                     addr,
@@ -339,13 +324,7 @@ async fn broker_project_access_http_contract() {
     let readonly: Vec<_> = MODULES.iter().map(|m| format!("{m}:read")).collect();
     grant(&mut f, "readonly", &principal, PROJECT, &readonly).await;
     for module in MODULES {
-        allowed(
-            authorize(addr, &access, PROJECT, module, "read").await,
-            &subject,
-            module,
-            "read",
-        )
-        .await;
+        allowed(authorize(addr, &access, PROJECT, module, "read").await).await;
         error(
             authorize(addr, &access, PROJECT, module, "write").await,
             403,
@@ -374,13 +353,7 @@ async fn broker_project_access_http_contract() {
             .await
             .unwrap();
     });
-    allowed(
-        authorize(consumer, &access, PROJECT, "memory", "read").await,
-        &subject,
-        "memory",
-        "read",
-    )
-    .await;
+    allowed(authorize(consumer, &access, PROJECT, "memory", "read").await).await;
     clear(&mut f).await;
     for endpoint in [addr, consumer] {
         error(
@@ -445,13 +418,7 @@ async fn broker_project_access_http_contract() {
     verifier.verify(&access, &[]).unwrap();
     grant(&mut f, "restored", &principal, PROJECT, &readonly).await;
     for endpoint in [addr, consumer] {
-        allowed(
-            authorize(endpoint, &access, PROJECT, "memory", "read").await,
-            &subject,
-            "memory",
-            "read",
-        )
-        .await;
+        allowed(authorize(endpoint, &access, PROJECT, "memory", "read").await).await;
     }
     clear(&mut f).await;
     grant(
@@ -525,7 +492,7 @@ async fn broker_project_access_http_contract() {
                 .await
                 .unwrap(),
             400,
-            "invalid_request",
+            "invalid_json",
         )
         .await;
     }
