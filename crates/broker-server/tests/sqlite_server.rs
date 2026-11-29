@@ -500,6 +500,12 @@ async fn sqlite_binary_op_storage_and_native_presence() {
             .unwrap();
         }
     }
+    // Grant writers move the revision on; the compiled policy is reused until they do.
+    db.execute(
+        "UPDATE resource_acl_state SET revision=revision+1 WHERE id=1",
+        [],
+    )
+    .unwrap();
 
     for expected in ["MISS", "HIT"] {
         let response = client

@@ -851,7 +851,13 @@ async fn broker_oidc_introspection_sql_outcomes() {
             .await
             .unwrap()
             .unwrap();
-        inactive(inspect(&client, &origin, a, Some(b)).await).await;
+        // Every writer revoked the whole family, the authority's own token included.
+        expect_error(
+            inspect(&client, &origin, a, Some(b)).await,
+            401,
+            "invalid_token",
+        )
+        .await;
         let unused: Option<i64> = sqlx_core::query_scalar::query_scalar(
             "SELECT last_used_at FROM public.local_tokens WHERE token_id=$1",
         )

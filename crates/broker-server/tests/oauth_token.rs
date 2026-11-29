@@ -659,7 +659,7 @@ async fn registration_locked_pid(c: &mut sqlx_postgres::PgConnection) -> i32 {
     let end = deadline();
     loop {
         c.execute("SELECT pg_stat_clear_snapshot()").await.unwrap();
-        let pid:Option<i32>=sqlx_core::query_scalar::query_scalar("SELECT pid FROM pg_stat_activity WHERE usename='exchange_owner' AND wait_event_type='Lock' AND query LIKE 'INSERT INTO public.oauth_dynamic_clients%' LIMIT 1").fetch_optional(&mut *c).await.unwrap();
+        let pid:Option<i32>=sqlx_core::query_scalar::query_scalar("SELECT pid FROM pg_stat_activity WHERE usename='exchange_owner' AND wait_event_type='Lock' AND query LIKE 'INSERT INTO oauth_dynamic_clients%' LIMIT 1").fetch_optional(&mut *c).await.unwrap();
         if let Some(pid) = pid {
             return pid;
         }

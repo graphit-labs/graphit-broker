@@ -393,7 +393,7 @@ async fn broker_oidc_browser_callback_http_contract() {
 async fn auth_request_lock(admin: &mut sqlx_postgres::PgConnection) -> i32 {
     let end = deadline();
     loop {
-        let pid:Option<i32>=sqlx_core::query_scalar::query_scalar("SELECT pid FROM pg_stat_activity WHERE usename='exchange_owner' AND wait_event_type='Lock' AND query LIKE '%public.oidc_auth_requests%' LIMIT 1").fetch_optional(&mut *admin).await.unwrap();
+        let pid:Option<i32>=sqlx_core::query_scalar::query_scalar("SELECT pid FROM pg_stat_activity WHERE usename='exchange_owner' AND wait_event_type='Lock' AND query LIKE '%oidc_auth_requests%' LIMIT 1").fetch_optional(&mut *admin).await.unwrap();
         if let Some(pid) = pid {
             return pid;
         }

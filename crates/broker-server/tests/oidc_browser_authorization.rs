@@ -984,7 +984,7 @@ async fn broker_oidc_browser_authorization_captcha_and_rates() {
 async fn locked_backend(f: &mut OidcFixture, table: &str) -> i32 {
     let end = std::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let pid:Option<i32>=sqlx_core::query_scalar::query_scalar("SELECT pid FROM pg_stat_activity WHERE usename='exchange_owner' AND wait_event_type='Lock' AND query LIKE $1 LIMIT 1").bind(format!("%FROM public.{table}%")).fetch_optional(&mut f.admin).await.unwrap();
+        let pid:Option<i32>=sqlx_core::query_scalar::query_scalar("SELECT pid FROM pg_stat_activity WHERE usename='exchange_owner' AND wait_event_type='Lock' AND query LIKE $1 LIMIT 1").bind(format!("%FROM {table}%")).fetch_optional(&mut f.admin).await.unwrap();
         if let Some(pid) = pid {
             return pid;
         }
