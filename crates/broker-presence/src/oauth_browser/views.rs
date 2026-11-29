@@ -202,6 +202,19 @@ fn control(error: ControlError) -> (StatusCode, &'static str, Option<Duration>) 
         ),
     }
 }
+fn failed(error: &broker_control::Error) -> (StatusCode, &'static str, Option<Duration>) {
+    match error.code {
+        "invalid_request" | "invalid_client" | "invalid_redirect" | "invalid_scope"
+        | "invalid_target" | "login_required" => (
+            StatusCode::BAD_REQUEST,
+            "This sign-in request is invalid or expired. Restart sign-in from your application.",
+            None,
+        ),
+        "deadline" => control(ControlError::Deadline),
+        "outcome_uncertain" => control(ControlError::OutcomeUncertain),
+        _ => control(ControlError::Unavailable),
+    }
+}
 fn auth(error: &LoginError) -> (StatusCode, &'static str, Option<Duration>) {
     match error {
         LoginError::Failed(e) => control(ControlError::from(e.clone())),
@@ -239,6 +252,7 @@ fn detail(error: &Error) -> (StatusCode, &'static str, Option<Duration>) {
         ),
         Error::Control(e)
         | Error::Authorization(broker_control::OidcAuthorizationError::Control(e)) => control(*e),
+        Error::Failed(e) => failed(e),
         Error::Login(e) => auth(e),
         Error::Authorization(
             broker_control::OidcAuthorizationError::InvalidRequest

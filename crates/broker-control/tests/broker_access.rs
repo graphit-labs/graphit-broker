@@ -4,7 +4,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, crypto::sign, encode, jwk::Jw
 use serde_json::{Value, json};
 use std::{
     num::NonZeroUsize,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const ISSUER: &str = "https://broker.example.test";
@@ -49,9 +49,6 @@ fn now() -> u64 {
         .unwrap()
         .as_secs()
 }
-fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
-}
 fn claims() -> Value {
     let time = now();
     json!({"iss":ISSUER,"sub":"broker-subject","aud":[API,RESOURCE],"iat":time-1,"exp":time+600,
@@ -71,7 +68,7 @@ fn verifier(signer: &Signer) -> BrokerAccessVerifier {
 }
 fn invalid(verifier: &BrokerAccessVerifier, token: &str) {
     assert_eq!(
-        verifier.verify(token, &[], deadline()).unwrap_err(),
+        verifier.verify(token, &[]).unwrap_err(),
         BrokerAccessError::InvalidToken
     );
 }
@@ -92,14 +89,12 @@ fn optional_resource_preserves_api_audience_and_access_checks() {
         let mut value = claims();
         value["aud"] = audience;
         let token = signer.token(&value);
-        let proof = optional.verify(&token, &[], deadline()).unwrap();
-        assert_eq!(proof.issuer(), ISSUER);
-        assert_eq!(proof.subject(), "broker-subject");
+        let proof = optional.verify(&token, &[]).unwrap();
+        assert_eq!(proof.issuer, ISSUER);
+        assert_eq!(proof.subject, "broker-subject");
         invalid(&required, &token);
     }
-    optional
-        .verify(&signer.token(&claims()), &[], deadline())
-        .unwrap();
+    optional.verify(&signer.token(&claims()), &[]).unwrap();
     for audience in [
         json!(RESOURCE),
         json!([RESOURCE]),
@@ -135,22 +130,14 @@ fn optional_resource_preserves_api_audience_and_access_checks() {
     expired["iat"] = json!(now() - 60);
     expired["exp"] = json!(now() - 1);
     assert_eq!(
-        optional
-            .verify(&signer.token(&expired), &[], deadline())
-            .unwrap_err(),
+        optional.verify(&signer.token(&expired), &[]).unwrap_err(),
         BrokerAccessError::Expired
     );
     assert_eq!(
         optional
-            .verify(&signer.token(&claims()), &["missing".into()], deadline())
+            .verify(&signer.token(&claims()), &["missing".into()])
             .unwrap_err(),
         BrokerAccessError::InsufficientScope
-    );
-    assert_eq!(
-        optional
-            .verify(&signer.token(&claims()), &[], Instant::now())
-            .unwrap_err(),
-        BrokerAccessError::Deadline
     );
     for resource in ["", " \t"] {
         assert_eq!(
@@ -172,28 +159,21 @@ fn signed_identity_attributes_and_explicit_scopes() {
     let signer = Signer::new(KID);
     let verifier = verifier(&signer);
     let proof = verifier
-        .verify(
-            &signer.token(&claims()),
-            &["project:read".into()],
-            deadline(),
-        )
+        .verify(&signer.token(&claims()), &["project:read".into()])
         .unwrap();
-    assert_eq!(proof.issuer(), ISSUER);
-    assert_eq!(proof.subject(), "broker-subject");
-    assert_eq!(proof.client_id(), "approved-client");
-    assert_eq!(proof.username(), Some("alice"));
-    assert_eq!(proof.organization(), Some("engineering"));
-    assert_eq!(proof.teams(), ["platform"]);
-    assert_eq!(proof.scopes(), ["project:read", "project:write"]);
-    assert!(proof.expires_at() > SystemTime::now());
-    proof.check().unwrap();
-    assert_eq!(format!("{proof:?}"), "VerifiedBrokerAccess([REDACTED])");
+    assert_eq!(proof.issuer, ISSUER);
+    assert_eq!(proof.subject, "broker-subject");
+    assert_eq!(proof.client_id, "approved-client");
+    assert_eq!(proof.username.as_deref(), Some("alice"));
+    assert_eq!(proof.organization.as_deref(), Some("engineering"));
+    assert_eq!(proof.teams, ["platform"]);
+    assert_eq!(proof.scopes, ["project:read", "project:write"]);
+    assert!(proof.expires_at > SystemTime::now());
+    assert_eq!(format!("{proof:?}"), "NativeClaims([REDACTED])");
     assert_eq!(format!("{verifier:?}"), "BrokerAccessVerifier([REDACTED])");
     let mut value = claims();
     value["client_id"] = json!("another-issuer-approved-client");
-    verifier
-        .verify(&signer.token(&value), &[], deadline())
-        .unwrap();
+    verifier.verify(&signer.token(&value), &[]).unwrap();
 }
 
 #[test]
@@ -204,32 +184,24 @@ fn optional_attributes_and_broker_header_purpose() {
     for field in ["preferred_username", "organization", "groups"] {
         value.as_object_mut().unwrap().remove(field);
     }
-    let proof = verifier
-        .verify(&signer.token(&value), &[], deadline())
-        .unwrap();
-    assert_eq!(proof.username(), None);
-    assert_eq!(proof.organization(), None);
-    assert!(proof.teams().is_empty());
+    let proof = verifier.verify(&signer.token(&value), &[]).unwrap();
+    assert_eq!(proof.username.as_deref(), None);
+    assert_eq!(proof.organization.as_deref(), None);
+    assert!(proof.teams.is_empty());
     value["preferred_username"] = Value::Null;
     value["organization"] = Value::Null;
-    verifier
-        .verify(&signer.token(&value), &[], deadline())
-        .unwrap();
+    verifier.verify(&signer.token(&value), &[]).unwrap();
     value["preferred_username"] = json!("");
     value["organization"] = json!("");
-    let proof = verifier
-        .verify(&signer.token(&value), &[], deadline())
-        .unwrap();
-    assert_eq!(proof.username(), None);
-    assert_eq!(proof.organization(), Some(""));
+    let proof = verifier.verify(&signer.token(&value), &[]).unwrap();
+    assert_eq!(proof.username.as_deref(), None);
+    assert_eq!(proof.organization.as_deref(), Some(""));
     let payload = value.to_string();
     for header in [
         r#"{"alg":"EdDSA","kid":"key-one"}"#,
         r#"{"alg":"EdDSA","kid":"key-one","typ":"JWT"}"#,
     ] {
-        verifier
-            .verify(&signer.raw(header, &payload), &[], deadline())
-            .unwrap();
+        verifier.verify(&signer.raw(header, &payload), &[]).unwrap();
     }
 }
 
@@ -282,11 +254,9 @@ fn issuer_subject_audience_resource_and_required_claims() {
     .unwrap();
     let mut value = claims();
     value["aud"] = json!(API);
-    one.verify(&signer.token(&value), &[], deadline()).unwrap();
+    one.verify(&signer.token(&value), &[]).unwrap();
     value["aud"] = json!([API, RESOURCE, "extra-audience"]);
-    verifier
-        .verify(&signer.token(&value), &[], deadline())
-        .unwrap();
+    verifier.verify(&signer.token(&value), &[]).unwrap();
 }
 
 #[test]
@@ -442,9 +412,7 @@ fn times_have_zero_leeway_and_checked_expiry() {
     let verifier = verifier(&signer);
     let mut value = claims();
     value["nbf"] = json!(now() - 1);
-    verifier
-        .verify(&signer.token(&value), &[], deadline())
-        .unwrap();
+    verifier.verify(&signer.token(&value), &[]).unwrap();
     value["nbf"] = json!(now() + 60);
     invalid(&verifier, &signer.token(&value));
     value = claims();
@@ -453,9 +421,7 @@ fn times_have_zero_leeway_and_checked_expiry() {
     value = claims();
     value["exp"] = value["iat"].clone();
     assert_eq!(
-        verifier
-            .verify(&signer.token(&value), &[], deadline())
-            .unwrap_err(),
+        verifier.verify(&signer.token(&value), &[]).unwrap_err(),
         BrokerAccessError::Expired
     );
     value = claims();
@@ -465,46 +431,34 @@ fn times_have_zero_leeway_and_checked_expiry() {
     value["iat"] = json!(now() - 20);
     value["exp"] = json!(now() - 1);
     assert_eq!(
-        verifier
-            .verify(&signer.token(&value), &[], deadline())
-            .unwrap_err(),
+        verifier.verify(&signer.token(&value), &[]).unwrap_err(),
         BrokerAccessError::Expired
     );
     value["exp"] = json!(now());
     assert_eq!(
-        verifier
-            .verify(&signer.token(&value), &[], deadline())
-            .unwrap_err(),
+        verifier.verify(&signer.token(&value), &[]).unwrap_err(),
         BrokerAccessError::Expired
     );
 }
 
 #[test]
-fn local_proof_expires_and_original_deadline_is_not_renewed() {
+fn a_token_is_refused_once_it_expires() {
     let signer = Signer::new(KID);
     let verifier = verifier(&signer);
-    let token = signer.token(&claims());
-    assert_eq!(
-        verifier.verify(&token, &[], Instant::now()).unwrap_err(),
-        BrokerAccessError::Deadline
-    );
-    let proof = verifier
-        .verify(&token, &[], Instant::now() + Duration::from_millis(30))
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(proof.check().unwrap_err(), BrokerAccessError::Deadline);
     let mut value = claims();
     value["exp"] = json!(now() + 2);
-    let proof = verifier
-        .verify(&signer.token(&value), &[], deadline())
-        .unwrap();
+    let token = signer.token(&value);
+    let proof = verifier.verify(&token, &[]).unwrap();
     let wait = proof
-        .expires_at()
+        .expires_at
         .duration_since(SystemTime::now())
         .unwrap_or_default()
         + Duration::from_millis(30);
     std::thread::sleep(wait);
-    assert_eq!(proof.check().unwrap_err(), BrokerAccessError::Expired);
+    assert_eq!(
+        verifier.verify(&token, &[]).unwrap_err(),
+        BrokerAccessError::Expired
+    );
 }
 
 #[test]
@@ -515,13 +469,13 @@ fn scopes_are_explicit_literal_and_do_not_imply_read_from_write() {
     value["scope"] = json!("project:write");
     assert_eq!(
         verifier
-            .verify(&signer.token(&value), &["project:read".into()], deadline())
+            .verify(&signer.token(&value), &["project:read".into()])
             .unwrap_err(),
         BrokerAccessError::InsufficientScope
     );
     assert_eq!(
         verifier
-            .verify(&signer.token(&value), &["PROJECT:write".into()], deadline())
+            .verify(&signer.token(&value), &["PROJECT:write".into()])
             .unwrap_err(),
         BrokerAccessError::InsufficientScope
     );
@@ -530,18 +484,15 @@ fn scopes_are_explicit_literal_and_do_not_imply_read_from_write() {
         .verify(
             &signer.token(&value),
             &["project:read".into(), "project:write".into()],
-            deadline(),
         )
         .unwrap();
     value["scope"] = json!("");
-    let proof = verifier
-        .verify(&signer.token(&value), &[], deadline())
-        .unwrap();
-    assert!(proof.scopes().is_empty());
+    let proof = verifier.verify(&signer.token(&value), &[]).unwrap();
+    assert!(proof.scopes.is_empty());
     for required in ["", " ", "project:read project:write"] {
         assert_eq!(
             verifier
-                .verify(&signer.token(&value), &[required.into()], deadline())
+                .verify(&signer.token(&value), &[required.into()])
                 .unwrap_err(),
             BrokerAccessError::InvalidConfiguration
         );
@@ -560,7 +511,7 @@ fn exact_raw_limit_and_explicit_configuration() {
         NonZeroUsize::new(token.len()).unwrap(),
     )
     .unwrap();
-    exact.verify(&token, &[], deadline()).unwrap();
+    exact.verify(&token, &[]).unwrap();
     let short = BrokerAccessVerifier::new(
         ISSUER,
         API,
@@ -663,7 +614,7 @@ fn entire_trusted_key_snapshot_is_strict_and_rotation_explicit() {
         NonZeroUsize::new(8192).unwrap(),
     )
     .unwrap()
-    .verify(&signer.token(&claims()), &[], deadline())
+    .verify(&signer.token(&claims()), &[])
     .unwrap();
     let next = Signer::new("key-next");
     let before = verifier(&signer);
@@ -678,15 +629,9 @@ fn entire_trusted_key_snapshot_is_strict_and_rotation_explicit() {
         NonZeroUsize::new(8192).unwrap(),
     )
     .unwrap();
-    during
-        .verify(&signer.token(&claims()), &[], deadline())
-        .unwrap();
-    during
-        .verify(&next.token(&claims()), &[], deadline())
-        .unwrap();
+    during.verify(&signer.token(&claims()), &[]).unwrap();
+    during.verify(&next.token(&claims()), &[]).unwrap();
     let after = verifier(&next);
     invalid(&after, &signer.token(&claims()));
-    after
-        .verify(&next.token(&claims()), &[], deadline())
-        .unwrap();
+    after.verify(&next.token(&claims()), &[]).unwrap();
 }

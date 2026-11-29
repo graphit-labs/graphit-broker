@@ -7,7 +7,7 @@
 //! must echo.
 use crate::{
     Accept, CompletedLocalLogin, Control, FlowPurpose, Principal, SystemAction, SystemPermission,
-    VerifiedUpstreamLogin,
+    UpstreamLogin,
     db::{self, Row, Sql, Tx},
     error::Error,
     flow::now,
@@ -441,17 +441,16 @@ impl Control {
     /// Issues an admin cookie session after an upstream browser login for administration.
     pub async fn issue_upstream_admin_cookie(
         &self,
-        login: &VerifiedUpstreamLogin,
+        login: &UpstreamLogin,
         ttl: Duration,
     ) -> Result<AdminCookie, Error> {
-        let upstream = self.upstream().ok_or_else(Error::unauthorized)?;
+        self.upstream().ok_or_else(Error::unauthorized)?;
         if login.purpose() != FlowPurpose::Admin {
             return Err(Error::unauthorized());
         }
-        login.check(upstream).map_err(|error| match error {
-            crate::ControlError::Deadline => Error::deadline(),
-            _ => Error::unauthorized(),
-        })?;
+        if login.expired() {
+            return Err(Error::unauthorized());
+        }
         let claims = match (login.role_selector(), login.claim_roles()) {
             (Some(selector), Some(roles)) => Some((selector.to_owned(), roles.to_vec())),
             (None, None) => None,

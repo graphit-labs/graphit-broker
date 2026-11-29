@@ -1,17 +1,17 @@
-//! A private SQLite store with LOCAL users, OIDC policy and a signing key, plus an
-//! in-process token endpoint for the HTTP suites.
+//! The OpenID Provider on one backend: a control with OIDC settings, a local user `alice`
+//! and a dynamic client, plus an in-process HTTP client for the route suites.
+use crate::backend::{Backend, Harness};
 pub use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use broker_control::{
-    AuthorizedOidcAuthorization, BrokerAccessIssuer, BrowserOidcAuthorization, ControlError,
-    FlowLimits, LocalAuthPolicy, LocalAuthStep, LocalPasswordEngine,
-    OidcAuthorizationConfiguration, OidcAuthorizationError as AuthError, OidcAuthorizationInput,
-    OidcAuthorizationLimits, OidcAuthorizationPolicy, OidcRefreshInput,
-    OidcTokenExchangeError as Error, OidcTokenExchangeInput, OidcTokenExchangePolicy,
-    PreparedOidcLogin, SqliteControlConfig, SqliteControlStore,
+    BrokerAccessIssuer, BrowserOidcAuthorization, Control, DeviceAuthorizationPolicy, Error,
+    LocalAuthStep, LocalPasswordEngine, Oidc, OidcAuthorizationCode,
+    OidcAuthorizationConfiguration, OidcAuthorizationInput, OidcAuthorizationLimits,
+    OidcAuthorizationPolicy, OidcRefreshInput, OidcTokenExchangeInput, OidcTokenExchangePolicy,
+    PreparedOidcLogin,
+    db::{Db, Sql, Value as SqlValue},
 };
 pub use broker_security::{
-    CredentialDigester, DigestLimits, LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher,
-    TokenKind,
+    CredentialDigester, DigestLimits, LocalAuthBinding, LocalPasswordHasher, TokenKind,
 };
 pub use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 pub use rusqlite::{Connection, params};
@@ -30,6 +30,7 @@ pub const AUDIENCE: &str = "graphit-broker";
 pub const RESOURCE: &str = "https://broker.example/v1";
 pub const VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
 pub const DYNAMIC: &str = "-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA";
+const KID: &str = "sqlite-oidc-key";
 pub fn n(v: usize) -> NonZeroUsize {
     NonZeroUsize::new(v).unwrap()
 }
@@ -51,35 +52,27 @@ pub fn digester() -> CredentialDigester {
     )
     .unwrap()
 }
-pub fn config(path: &std::path::Path) -> SqliteControlConfig {
-    SqliteControlConfig::new(
-        path.into(),
-        Duration::from_secs(10),
-        Duration::from_secs(30),
-        Duration::from_secs(10),
-        FlowLimits {
-            provider_bytes: n(128),
-            request_bytes: n(1024),
-            continuation_bytes: n(4096),
+/// The CLI client `graphit-cli`, dynamic registration on, one accepted resource.
+pub fn authorization() -> OidcAuthorizationPolicy {
+    authorization_with(true, 8192, 8192)
+}
+pub fn authorization_with(
+    dynamic: bool,
+    json: usize,
+    parameters: usize,
+) -> OidcAuthorizationPolicy {
+    OidcAuthorizationPolicy::new(
+        OidcAuthorizationConfiguration {
+            cli_client_id: "graphit-cli".into(),
+            cli_redirect_path: "/oauth/callback".into(),
+            api_audience: AUDIENCE.into(),
+            accepted_resources: vec![RESOURCE.into()],
+            dynamic_registration: dynamic,
+            authorization_ttl: Duration::from_secs(60),
         },
+        OidcAuthorizationLimits::new(n(json), n(parameters)).unwrap(),
     )
     .unwrap()
-}
-pub fn authorization() -> Arc<OidcAuthorizationPolicy> {
-    Arc::new(
-        OidcAuthorizationPolicy::new(
-            OidcAuthorizationConfiguration {
-                cli_client_id: "graphit-cli".into(),
-                cli_redirect_path: "/oauth/callback".into(),
-                api_audience: AUDIENCE.into(),
-                accepted_resources: vec![RESOURCE.into()],
-                dynamic_registration: true,
-                authorization_ttl: Duration::from_secs(60),
-            },
-            OidcAuthorizationLimits::new(n(8192), n(8192)).unwrap(),
-        )
-        .unwrap(),
-    )
 }
 pub fn request(dynamic: bool, offline: bool) -> OidcAuthorizationInput<'static> {
     OidcAuthorizationInput {
@@ -104,7 +97,6 @@ pub fn request(dynamic: bool, offline: bool) -> OidcAuthorizationInput<'static> 
         prompts: &[],
     }
 }
-
 pub fn claims(issuer: &BrokerAccessIssuer, raw: &str, audience: &str) -> Value {
     let mut v = Validation::new(Algorithm::EdDSA);
     v.leeway = 0;
@@ -143,44 +135,112 @@ pub fn refresh(raw: &str, dynamic: bool) -> OidcRefreshInput<'_> {
         authorization: None,
     }
 }
-pub struct Fixture {
-    pub _temp: tempfile::TempDir,
-    pub path: PathBuf,
-    pub store: Arc<SqliteControlStore>,
-    pub db: Connection,
-    pub engine: Arc<LocalPasswordEngine>,
-    pub authorization: Arc<OidcAuthorizationPolicy>,
-    pub policy: Arc<OidcTokenExchangePolicy>,
-    pub issuer: Arc<BrokerAccessIssuer>,
+/// A statement built at run time; leaked so it lives as long as its cached rewrite.
+pub fn sql(text: &str) -> &'static Sql {
+    Box::leak(Box::new(Sql::new(Box::leak(
+        text.to_owned().into_boxed_str(),
+    ))))
 }
-impl Fixture {
-    pub async fn add_user(&self, user: &str, subject: &str) {
-        let hash = self.engine.hash(PASSWORD, end()).await.unwrap();
-        self.db.execute("INSERT INTO local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES(?1,?2,'human',?3,?1,'','org','[]',1,0,1,?4,?4)",params![user,subject,hash.as_str(),utc()]).unwrap();
+/// The settings of the fixture's provider: 10-minute access, 1-day refresh, device grant on.
+pub struct Settings {
+    pub authorization: OidcAuthorizationPolicy,
+    pub access: Duration,
+    pub refresh: Duration,
+    /// Offer the device grant (10-minute codes, 5-second polls).
+    pub device: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            authorization: authorization(),
+            access: Duration::from_secs(600),
+            refresh: Duration::from_secs(86400),
+            device: true,
+        }
     }
-    pub fn verifier(&self) -> Arc<broker_control::BrokerAccessVerifier> {
-        Arc::new(
-            broker_control::BrokerAccessVerifier::new(
-                ISSUER,
-                AUDIENCE,
-                None,
-                self.issuer.jwks(),
-                n(8192),
+}
+
+fn verifier(issuer: &BrokerAccessIssuer) -> Arc<broker_control::BrokerAccessVerifier> {
+    Arc::new(
+        broker_control::BrokerAccessVerifier::new(ISSUER, AUDIENCE, None, issuer.jwks(), n(8192))
+            .unwrap(),
+    )
+}
+/// A control over `db` serving the provider signed with `key`.
+fn provider(
+    db: &Db,
+    key: &[u8],
+    settings: Settings,
+    upstream: Option<Arc<broker_control::UpstreamBearerVerifier>>,
+) -> Control {
+    let issuer = BrokerAccessIssuer::new(ISSUER, AUDIENCE, KID, key).unwrap();
+    Control::new(
+        db.clone(),
+        Arc::new(digester()),
+        Some(verifier(&issuer)),
+        Duration::from_secs(30),
+    )
+    .with_upstream(upstream)
+    .with_oidc(Oidc {
+        authorization: settings.authorization,
+        tokens: OidcTokenExchangePolicy::new(settings.access, settings.refresh).unwrap(),
+        issuer,
+        device: settings.device.then(|| {
+            DeviceAuthorizationPolicy::new(
+                Duration::from_secs(600),
+                Duration::from_secs(5),
+                Duration::from_secs(600),
+            )
+            .unwrap()
+        }),
+    })
+    .unwrap()
+}
+
+/// `control` serving `authorization`, signing with a throwaway key: for suites that create
+/// and complete authorization requests against a server's database.
+pub fn authorizations(control: Control, authorization: OidcAuthorizationPolicy) -> Control {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
+        .unwrap()
+        .serialize_der();
+    let audience = authorization.api_audience().to_owned();
+    control
+        .with_oidc(Oidc {
+            authorization,
+            tokens: OidcTokenExchangePolicy::new(
+                Duration::from_secs(600),
+                Duration::from_secs(86400),
             )
             .unwrap(),
-        )
-    }
+            issuer: BrokerAccessIssuer::new(ISSUER, &audience, KID, &key).unwrap(),
+            device: None,
+        })
+        .unwrap()
+}
 
+pub struct Fixture {
+    pub harness: Harness,
+    pub db: Db,
+    pub control: Arc<Control>,
+    pub engine: Arc<LocalPasswordEngine>,
+    /// A copy of the provider's signing key, for decoding issued tokens.
+    pub issuer: BrokerAccessIssuer,
+    key: Vec<u8>,
+}
+impl Fixture {
+    /// SQLite, the default settings.
     pub async fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("private/broker.db");
-        let store = Arc::new(
-            SqliteControlStore::open(config(&path), digester(), end())
-                .await
-                .unwrap(),
-        );
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        Self::on(Backend::Sqlite).await
+    }
+    pub async fn on(backend: Backend) -> Self {
+        Self::with(backend, Settings::default()).await
+    }
+    pub async fn with(backend: Backend, settings: Settings) -> Self {
+        let harness = backend.start().await;
+        let db = harness.open().await.unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
+            .unwrap()
+            .serialize_der();
         let engine = LocalPasswordEngine::new(
             LocalPasswordHasher::new(Zeroizing::new(vec![43; 32].into_boxed_slice())).unwrap(),
             n(1),
@@ -188,27 +248,59 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let hash = engine.hash(PASSWORD, end()).await.unwrap();
-        db.execute("INSERT INTO local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES('alice','alice-subject','human',?1,'Alice','alice@example.invalid','org','[\"engineering\",\" engineering \",\"\"]',1,0,1,?2,?2)",params![hash.as_str(),utc()]).unwrap();
-        db.execute("INSERT INTO oauth_dynamic_clients(client_id,client_name,redirect_uris_json,scopes_json,application_type,created_at) VALUES(?1,'Client','[\"https://client.example/cb\"]','[\"arbitrary-registered-scope\"]','web',?2)",params![DYNAMIC,utc()]).unwrap();
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-        let issuer = Arc::new(
-            BrokerAccessIssuer::new(ISSUER, AUDIENCE, "sqlite-oidc-key", &key.serialize_der())
-                .unwrap(),
-        );
-        Self {
-            _temp: temp,
-            path,
-            store,
+        let control = Arc::new(provider(&db, &key, settings, None));
+        let f = Self {
+            harness,
             db,
+            control,
             engine: Arc::new(engine),
-            authorization: authorization(),
-            policy: Arc::new(
-                OidcTokenExchangePolicy::new(Duration::from_secs(600), Duration::from_secs(86400))
-                    .unwrap(),
-            ),
-            issuer,
+            issuer: BrokerAccessIssuer::new(ISSUER, AUDIENCE, KID, &key).unwrap(),
+            key,
+        };
+        let hash = f.engine.hash(PASSWORD, end()).await.unwrap();
+        f.exec("INSERT INTO local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES('alice','alice-subject','human',$1,'Alice','alice@example.invalid','org','[\"engineering\",\" engineering \",\"\"]',1,0,1,$2,$2)", &[hash.as_str().into(), utc().into()]).await;
+        f.exec("INSERT INTO oauth_dynamic_clients(client_id,client_name,redirect_uris_json,scopes_json,application_type,created_at) VALUES($1,'Client','[\"https://client.example/cb\"]','[\"arbitrary-registered-scope\"]','web',$2)", &[DYNAMIC.into(), utc().into()]).await;
+        f
+    }
+    /// Another control over the same database and key with `settings` and `upstream` trust.
+    pub fn control_with(
+        &self,
+        settings: Settings,
+        upstream: Option<Arc<broker_control::UpstreamBearerVerifier>>,
+    ) -> Control {
+        provider(&self.db, &self.key, settings, upstream)
+    }
+    pub fn verifier(&self) -> Arc<broker_control::BrokerAccessVerifier> {
+        verifier(&self.issuer)
+    }
+    pub async fn exec(&self, text: &str, params: &[SqlValue]) -> u64 {
+        let mut tx = self.db.write(end()).await.unwrap();
+        let changed = tx.exec(sql(text), params).await.unwrap();
+        tx.commit().await.unwrap();
+        changed
+    }
+    /// The first column of the first row.
+    pub async fn scalar(&self, text: &str, params: &[SqlValue]) -> SqlValue {
+        let mut tx = self.db.read(end()).await.unwrap();
+        let row = tx.one(sql(text), params).await.unwrap().unwrap();
+        tx.commit().await.unwrap();
+        row.into_values().remove(0)
+    }
+    pub async fn count(&self, text: &str, params: &[SqlValue]) -> i64 {
+        match self.scalar(text, params).await {
+            SqlValue::Int(n) => n,
+            other => panic!("not a count: {other:?}"),
         }
+    }
+    /// A raw connection to the SQLite file, for suites that corrupt rows.
+    pub fn sqlite(&self) -> Connection {
+        let db = Connection::open(self.harness.sqlite_path()).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        db
+    }
+    pub async fn add_user(&self, user: &str, subject: &str) {
+        let hash = self.engine.hash(PASSWORD, end()).await.unwrap();
+        self.exec("INSERT INTO local_users(username,subject,identity_kind,password_hash,name,email,organization,teams_json,enabled,password_change_required,revision,created_at,updated_at) VALUES($1,$2,'human',$3,$1,'','org','[]',1,0,1,$4,$4)", &[user.into(), subject.into(), hash.as_str().into(), utc().into()]).await;
     }
     pub async fn prepared(&self, raw: &str) -> PreparedOidcLogin {
         self.prepared_for(raw, "alice").await
@@ -217,7 +309,7 @@ impl Fixture {
         let login = crate::control::local_login_with(self.engine.clone(), false);
         let LocalAuthStep::Complete(login) = login
             .password(
-                &self.store.control(None),
+                &self.control,
                 user,
                 PASSWORD,
                 None,
@@ -230,7 +322,7 @@ impl Fixture {
         };
         PreparedOidcLogin::try_from(login).unwrap()
     }
-    pub async fn code(&self, dynamic: bool, offline: bool) -> AuthorizedOidcAuthorization {
+    pub async fn code(&self, dynamic: bool, offline: bool) -> OidcAuthorizationCode {
         self.code_for(dynamic, offline, "alice").await
     }
     pub async fn code_for(
@@ -238,64 +330,40 @@ impl Fixture {
         dynamic: bool,
         offline: bool,
         user: &str,
-    ) -> AuthorizedOidcAuthorization {
-        let service = self
-            .store
-            .browser_oidc_authorizations(self.authorization.clone());
-        let pending = service
-            .create(request(dynamic, offline), end())
+    ) -> OidcAuthorizationCode {
+        let pending = self
+            .control
+            .create_oidc_authorization(request(dynamic, offline))
             .await
             .unwrap();
         let login = self.prepared_for(pending.request(), user).await;
-        service
-            .complete(pending.request(), login, end())
+        self.control
+            .complete_oidc_authorization(pending.request(), login)
             .await
             .unwrap()
     }
-    pub fn tokens(&self) -> i64 {
-        self.db
-            .query_row("SELECT count(*) FROM local_tokens", [], |r| r.get(0))
-            .unwrap()
+    pub async fn tokens(&self) -> i64 {
+        self.count("SELECT count(*) FROM local_tokens", &[]).await
     }
-
-    pub fn code_exists(&self, raw: &str) -> bool {
+    pub async fn code_exists(&self, raw: &str) -> bool {
         let hash = digester()
             .token(TokenKind::OidcAuthorizationCode, raw.as_bytes())
             .unwrap()
             .to_sql_hex();
-        self.db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM oidc_auth_requests WHERE code_hash=?1)",
-                [hash],
-                |r| r.get(0),
-            )
-            .unwrap()
-    }
-    pub fn producer(&self) -> broker_control::SqliteOidcTokenExchange<'_> {
-        self.store
-            .oidc_token_exchange(
-                self.authorization.clone(),
-                self.policy.clone(),
-                self.issuer.clone(),
-            )
-            .unwrap()
-    }
-    pub fn rotator(&self) -> broker_control::SqliteOidcRefresh<'_> {
-        self.store
-            .oidc_refresh(
-                self.authorization.clone(),
-                self.policy.clone(),
-                self.issuer.clone(),
-            )
-            .unwrap()
+        self.count(
+            "SELECT count(*) FROM oidc_auth_requests WHERE code_hash=$1",
+            &[hash.into()],
+        )
+        .await
+            == 1
     }
     pub async fn close(self) {
         self.engine.close().await;
-        self.store.shutdown(end()).await.unwrap();
+        self.db.close(end()).await.unwrap();
     }
 }
 
-pub use broker_presence::{OidcTokenHttpConfig, sqlite_local_oidc_token_router};
+pub use broker_presence::{OidcTokenHttpConfig, oidc_token_router};
 pub use http_body_util::{BodyExt, Full};
 pub use hyper::{
     Request, StatusCode,
@@ -314,15 +382,12 @@ pub struct Server {
     pub join: JoinHandle<std::io::Result<()>>,
 }
 impl Server {
+    /// The token endpoint over the fixture's control.
     pub async fn new(f: &Fixture, timeout: Duration) -> Self {
-        let router = sqlite_local_oidc_token_router(
-            f.store.clone(),
-            f.issuer.clone(),
-            f.authorization.clone(),
-            f.policy.clone(),
+        let router = oidc_token_router(
+            f.control.clone(),
             OidcTokenHttpConfig::new(timeout, n(8192)).unwrap(),
-        )
-        .unwrap();
+        );
         Self::router(router).await
     }
     pub async fn router(router: axum::Router) -> Self {

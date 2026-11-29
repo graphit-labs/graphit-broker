@@ -12,9 +12,8 @@ use axum::{
     routing::post,
 };
 use broker_control::{
-    Control, ControlError, EmbeddingCacheEntry, EmbeddingCacheError, EmbeddingCacheKey,
-    EmbeddingCacheLimits, EmbeddingCacheProvenance, Error, ErrorKind, ModelAdmission, ModelKind,
-    PostgresControlStore, SqliteControlStore, new_admin_request_id,
+    Control, EmbeddingCacheEntry, EmbeddingCacheKey, EmbeddingCacheLimits,
+    EmbeddingCacheProvenance, Error, ErrorKind, ModelAdmission, ModelKind, new_admin_request_id,
 };
 use graphit_core::file_lock::Cancellation;
 use serde::Serialize;
@@ -70,37 +69,16 @@ impl InputType {
         }
     }
 }
-enum Store {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
 struct EmbeddingsState {
     control: Arc<Control>,
-    store: Store,
     config: EmbeddingsHttpConfig,
     backend: Arc<EmbeddingBackend>,
     revision_header: HeaderValue,
     dimensions_header: HeaderValue,
 }
-pub fn postgres_embeddings_router(
+/// `POST /v1/embeddings`, with the embedding cache in the control's database.
+pub fn embeddings_router(
     control: Arc<Control>,
-    store: Arc<PostgresControlStore>,
-    config: EmbeddingsHttpConfig,
-    backend: Arc<EmbeddingBackend>,
-) -> Result<Router, EmbeddingsError> {
-    router(control, Store::Postgres(store), config, backend)
-}
-pub fn sqlite_embeddings_router(
-    control: Arc<Control>,
-    store: Arc<SqliteControlStore>,
-    config: EmbeddingsHttpConfig,
-    backend: Arc<EmbeddingBackend>,
-) -> Result<Router, EmbeddingsError> {
-    router(control, Store::Sqlite(store), config, backend)
-}
-fn router(
-    control: Arc<Control>,
-    store: Store,
     config: EmbeddingsHttpConfig,
     backend: Arc<EmbeddingBackend>,
 ) -> Result<Router, EmbeddingsError> {
@@ -147,27 +125,17 @@ fn router(
         HeaderValue::from_str(&config.revision).map_err(|_| EmbeddingsError::Configuration)?;
     let dimensions_header = HeaderValue::from_str(&config.dimensions.to_string())
         .map_err(|_| EmbeddingsError::Configuration)?;
+    config
+        .cache_limits
+        .validate()
+        .map_err(|_| EmbeddingsError::Configuration)?;
     let state = EmbeddingsState {
-        control,
-        store,
+        control: Arc::new(control.with_timeout(config.request_timeout)),
         config,
         backend,
         revision_header,
         dimensions_header,
     };
-    // Validate borrowed views without touching SQL or initializing another provider.
-    match &state.store {
-        Store::Postgres(store) => {
-            store
-                .embedding_cache(state.config.cache_limits)
-                .map_err(|_| EmbeddingsError::Configuration)?;
-        }
-        Store::Sqlite(store) => {
-            store
-                .embedding_cache(state.config.cache_limits)
-                .map_err(|_| EmbeddingsError::Configuration)?;
-        }
-    }
     Ok(Router::new()
         .route("/v1/embeddings", post(handle))
         .with_state(Arc::new(state)))
@@ -361,22 +329,13 @@ async fn pipeline(
         };
         order.push(index);
     }
-    let cached = match &state.store {
-        Store::Postgres(store) => {
-            store
-                .embedding_cache(state.config.cache_limits)
-                .map_err(|_| WireError::Upstream)?
-                .read(&keys, proof.deadline())
-                .await
-        }
-        Store::Sqlite(store) => {
-            store
-                .embedding_cache(state.config.cache_limits)
-                .map_err(|_| WireError::Upstream)?
-                .read(&keys, proof.deadline())
-                .await
-        }
-    };
+    let cached = until(
+        proof.deadline(),
+        state
+            .control
+            .read_embeddings(state.config.cache_limits, &keys),
+    )
+    .await;
     // Preserve a non-temporal SQL/COMMIT failure before checking later proof expiry.
     let mut vectors = cache_result(cached, &mut proof, cancel)?;
     let mut misses = Vec::new();
@@ -440,22 +399,13 @@ async fn pipeline(
                         .expect("validated vector retained"),
                 })
                 .collect();
-            let written = match &state.store {
-                Store::Postgres(store) => {
-                    store
-                        .embedding_cache(state.config.cache_limits)
-                        .map_err(|_| WireError::Upstream)?
-                        .insert(&entries, proof.deadline())
-                        .await
-                }
-                Store::Sqlite(store) => {
-                    store
-                        .embedding_cache(state.config.cache_limits)
-                        .map_err(|_| WireError::Upstream)?
-                        .insert(&entries, proof.deadline())
-                        .await
-                }
-            };
+            let written = until(
+                proof.deadline(),
+                state
+                    .control
+                    .insert_embeddings(state.config.cache_limits, &entries),
+            )
+            .await;
             if let Err(error) = cache_result(written, &mut proof, cancel) {
                 return Err(first_failure.as_ref().map_or(error, failure_wire));
             }
@@ -531,8 +481,17 @@ fn failure_wire(failure: &provider::Failure) -> WireError {
         _ => WireError::Upstream,
     }
 }
+/// A cache operation never outlives the caller's authentication.
+async fn until<T>(
+    deadline: std::time::Instant,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    tokio::time::timeout_at(deadline.into(), work)
+        .await
+        .unwrap_or_else(|_| Err(Error::deadline()))
+}
 fn cache_result<T>(
-    result: Result<T, EmbeddingCacheError>,
+    result: Result<T, Error>,
     proof: &mut ModelAdmission,
     cancel: &Cancellation,
 ) -> Result<T, WireError> {
@@ -541,7 +500,7 @@ fn cache_result<T>(
             check(proof, cancel)?;
             Ok(value)
         }
-        Err(EmbeddingCacheError::Control(ControlError::Deadline)) => {
+        Err(error) if error.code == "deadline" => {
             check(proof, cancel)?;
             Err(WireError::Upstream)
         }

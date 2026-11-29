@@ -84,24 +84,20 @@ async fn create_pending(
     mode: &str,
     state: &str,
 ) -> PendingOidcAuthorization {
-    f.store
-        .browser_oidc_authorizations(&f.policy)
-        .create(
-            OidcAuthorizationInput {
-                client_id: client,
-                redirect_uri: redirect,
-                response_type: "code",
-                scope: "openid profile email offline_access",
-                state,
-                nonce: "literal nonce",
-                code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
-                code_challenge_method: "S256",
-                response_mode: Some(mode),
-                resources: &[RESOURCE],
-                prompts: &[],
-            },
-            deadline(),
-        )
+    f.control
+        .create_oidc_authorization(OidcAuthorizationInput {
+            client_id: client,
+            redirect_uri: redirect,
+            response_type: "code",
+            scope: "openid profile email offline_access",
+            state,
+            nonce: "literal nonce",
+            code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
+            code_challenge_method: "S256",
+            response_mode: Some(mode),
+            resources: &[RESOURCE],
+            prompts: &[],
+        })
         .await
         .unwrap()
 }
@@ -686,7 +682,7 @@ async fn stop_native(child: tokio::process::Child, root: &Path, phase: &str) {
 
 struct BrowserRp {
     store: std::sync::Arc<broker_control::PostgresControlStore>,
-    policy: std::sync::Arc<broker_control::OidcAuthorizationPolicy>,
+    control: std::sync::Arc<broker_control::Control>,
     verifier: std::sync::Arc<UpstreamBearerVerifier>,
     issuer: std::sync::Arc<BrowserIssuer>,
     signer: broker_control::BrokerAccessIssuer,
@@ -701,24 +697,20 @@ struct BrowserRp {
 async fn rp_issue(state: &BrowserRp, literal_state: &str) -> IssuedUpstreamAuthorization {
     let original = deadline();
     let pending = state
-        .store
-        .browser_oidc_authorizations(&state.policy)
-        .create(
-            OidcAuthorizationInput {
-                client_id: &state.client,
-                redirect_uri: &state.redirect,
-                response_type: "code",
-                scope: "openid profile email offline_access",
-                state: literal_state,
-                nonce: "literal nonce",
-                code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
-                code_challenge_method: "S256",
-                response_mode: Some("form_post"),
-                resources: &[RESOURCE],
-                prompts: &[],
-            },
-            original,
-        )
+        .control
+        .create_oidc_authorization(OidcAuthorizationInput {
+            client_id: &state.client,
+            redirect_uri: &state.redirect,
+            response_type: "code",
+            scope: "openid profile email offline_access",
+            state: literal_state,
+            nonce: "literal nonce",
+            code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
+            code_challenge_method: "S256",
+            response_mode: Some("form_post"),
+            resources: &[RESOURCE],
+            prompts: &[],
+        })
         .await
         .unwrap();
     state
@@ -880,7 +872,7 @@ async fn browser_qualification(
     .unwrap();
     let state = std::sync::Arc::new(BrowserRp {
         store: f.store.clone(),
-        policy: f.policy.clone(),
+        control: f.control.clone(),
         verifier,
         issuer,
         signer,

@@ -1,13 +1,15 @@
+//! The identity stored with every OIDC grant: a local user or a federated login.
 use crate::{
-    ControlError, UpstreamBearerVerifier, VerifiedUpstreamLogin,
+    UpstreamBearerVerifier, UpstreamLogin,
+    db::corrupt,
+    error::Error,
     identity::{safe_identity_segment, valid_identity_subject},
-    oidc_access_grant::{canonical, literal_identity},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
 
 /// Native stored attributes; callers establish current authority separately.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "auth_method")]
 pub(crate) enum OidcPrincipal {
     #[serde(rename = "local-token")]
@@ -15,7 +17,7 @@ pub(crate) enum OidcPrincipal {
     #[serde(rename = "oidc")]
     Federated(FederatedPrincipal),
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LocalPrincipal {
     pub(crate) issuer: String,
@@ -28,7 +30,7 @@ pub(crate) struct LocalPrincipal {
     pub(crate) teams: Vec<String>,
     pub(crate) roles: Vec<String>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FederatedPrincipal {
     issuer: String,
@@ -53,13 +55,13 @@ impl fmt::Debug for OidcPrincipal {
     }
 }
 impl OidcPrincipal {
+    /// The principal of a completed upstream login, still trusted by `verifier`.
     pub(crate) fn from_upstream(
-        proof: &VerifiedUpstreamLogin,
+        proof: &UpstreamLogin,
         verifier: &UpstreamBearerVerifier,
-    ) -> Result<Self, ControlError> {
-        proof.check(verifier)?;
-        if proof.role_selector().is_some() != proof.claim_roles().is_some() {
-            return Err(ControlError::InvalidFlow);
+    ) -> Option<Self> {
+        if proof.expired() || proof.role_selector().is_some() != proof.claim_roles().is_some() {
+            return None;
         }
         let mut roles = proof.claim_roles().unwrap_or_default().to_vec();
         if !roles.iter().any(|r| r == "user") {
@@ -78,10 +80,7 @@ impl OidcPrincipal {
             roles_from_claim: proof.role_selector().is_some(),
             role_claim_selector: proof.role_selector().map(str::to_owned),
         });
-        if !p.valid() || !p.current_trust(Some(verifier)) {
-            return Err(ControlError::InvalidFlow);
-        }
-        Ok(p)
+        (p.valid() && p.current_trust(Some(verifier))).then_some(p)
     }
     pub(crate) fn valid(&self) -> bool {
         let attributes = [self.name(), self.email(), self.organization()];
@@ -291,16 +290,23 @@ mod tests {
     }
 }
 
-use crate::OidcTokenExchangeError as Error;
 impl OidcPrincipal {
+    /// The stored JSON: one object without duplicate keys, internally consistent.
     pub(crate) fn parse(raw: &str) -> Result<OidcPrincipal, Error> {
-        let p: OidcPrincipal =
-            broker_now_wire::parse_object(raw).map_err(|_| Error::MalformedStored)?;
+        let p: OidcPrincipal = broker_now_wire::parse_object(raw).map_err(corrupt)?;
         if !p.valid() {
-            return Err(Error::MalformedStored);
+            return Err(corrupt(()));
         }
         Ok(p)
     }
+}
+/// An issuer is a canonical, trimmed, NUL-free string.
+pub(crate) fn canonical(value: &str) -> bool {
+    !value.is_empty() && value.trim() == value && !value.contains('\0')
+}
+/// A federated identity is kept literally; it only has to be non-blank and NUL-free.
+pub(crate) fn literal_identity(value: &str) -> bool {
+    !value.trim().is_empty() && !value.contains('\0')
 }
 #[cfg(test)]
 mod parse_tests {

@@ -24,9 +24,9 @@ use broker_control::{
 };
 use broker_presence::{
     EmbeddingBackend, EmbeddingsHttpConfig, RemoteEmbeddingsConfig, disabled_embeddings_router,
-    sqlite_embeddings_router,
+    embeddings_router,
 };
-use broker_test_support::sqlite_oidc as transport;
+use broker_test_support::oidc as transport;
 use graphit_ai::{embedding::EmbeddingLimits, google_embedding::GoogleFamily};
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits};
 use opaque::{Fixture, end, n};
@@ -310,9 +310,8 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
         }
         let backend = Arc::new(EmbeddingBackend::remote(remote).unwrap());
         let server = Server::router(
-            sqlite_embeddings_router(
+            embeddings_router(
                 std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
-                f.store.clone(),
                 http,
                 backend.clone(),
             )
@@ -348,9 +347,8 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
     );
     let backend = peer.backend("openai-compatible", HeaderMap::new());
     let server = Server::router(
-        sqlite_embeddings_router(
+        embeddings_router(
             std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
-            f.store.clone(),
             config(),
             backend.clone(),
         )
@@ -378,7 +376,7 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
     backend.stop();
     peer.close().await;
     f.store.shutdown(end()).await.unwrap();
-    issuer.store.shutdown(end()).await.unwrap();
+    issuer.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -403,9 +401,8 @@ async fn google_configured_dimensions_family_and_batch_route_change_namespace() 
         }
         let backend = Arc::new(EmbeddingBackend::remote(remote).unwrap());
         let server = Server::router(
-            sqlite_embeddings_router(
+            embeddings_router(
                 std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
-                f.store.clone(),
                 config(),
                 backend.clone(),
             )
@@ -432,7 +429,7 @@ async fn google_configured_dimensions_family_and_batch_route_change_namespace() 
     assert_eq!(peer.hits(), 4);
     peer.close().await;
     f.store.shutdown(end()).await.unwrap();
-    issuer.store.shutdown(end()).await.unwrap();
+    issuer.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -445,9 +442,8 @@ async fn real_opaque_proof_expiry_during_later_batch_cannot_publish_earlier_vect
     peer.state.delay_ms.store(1500, Ordering::SeqCst);
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
-        sqlite_embeddings_router(
+        embeddings_router(
             std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
-            f.store.clone(),
             config(),
             backend.clone(),
         )
@@ -493,7 +489,7 @@ async fn real_opaque_proof_expiry_during_later_batch_cannot_publish_earlier_vect
     backend.stop();
     peer.close().await;
     f.store.shutdown(end()).await.unwrap();
-    issuer.store.shutdown(end()).await.unwrap();
+    issuer.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -513,9 +509,8 @@ async fn four_families_cache_only_valid_complete_items_and_retry_only_unique_mis
         value.set_sensitive(true);
         headers.insert("x-fixture-auth", value);
         let backend = peer.backend(protocol, headers);
-        let router = sqlite_embeddings_router(
+        let router = embeddings_router(
             std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
-            f.store.clone(),
             config(),
             backend.clone(),
         )
@@ -578,7 +573,7 @@ async fn four_families_cache_only_valid_complete_items_and_retry_only_unique_mis
         backend.stop();
         peer.close().await;
         f.store.shutdown(end()).await.unwrap();
-        issuer.store.shutdown(end()).await.unwrap();
+        issuer.close().await;
     }
 }
 
@@ -598,14 +593,13 @@ async fn genuine_ingresses_reauthorize_hits_and_reject_invalid_credentials_befor
     let peer = Peer::new("openai", false).await;
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
-        sqlite_embeddings_router(
+        embeddings_router(
             std::sync::Arc::new(
                 f.store
                     .clone()
                     .control(Some(issuer.verifier()))
                     .with_upstream(Some(trust)),
             ),
-            f.store.clone(),
             config(),
             backend.clone(),
         )
@@ -700,7 +694,7 @@ async fn genuine_ingresses_reauthorize_hits_and_reject_invalid_credentials_befor
     backend.stop();
     peer.close().await;
     f.store.shutdown(end()).await.unwrap();
-    issuer.store.shutdown(end()).await.unwrap();
+    issuer.close().await;
     external.close().await;
 }
 
@@ -712,9 +706,8 @@ async fn bounded_input_and_closed_disabled_errors_do_not_infer() {
     let peer = Peer::new("openai", false).await;
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
-        sqlite_embeddings_router(
+        embeddings_router(
             std::sync::Arc::new(f.store.clone().control(Some(issuer.verifier()))),
-            f.store.clone(),
             config(),
             backend.clone(),
         )
@@ -761,7 +754,7 @@ async fn bounded_input_and_closed_disabled_errors_do_not_infer() {
     server.close().await;
     peer.close().await;
     f.store.shutdown(end()).await.unwrap();
-    issuer.store.shutdown(end()).await.unwrap();
+    issuer.close().await;
     let disabled = Server::router(disabled_embeddings_router()).await;
     error(
         &send(&disabled, &[], "malformed").await,
@@ -787,14 +780,13 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
     let mut http = config();
     http.request_timeout = Duration::from_secs(3);
     let server = Server::router(
-        sqlite_embeddings_router(
+        embeddings_router(
             std::sync::Arc::new(
                 f.store
                     .clone()
                     .control(Some(native.clone()))
                     .with_upstream(None),
             ),
-            f.store.clone(),
             http,
             backend.clone(),
         )
@@ -858,19 +850,16 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
         let writer = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
+        // Reads see a snapshot beside the writer; storing a new vector must wait for it.
         let started = Instant::now();
-        let reply = send(&server, &headers, body).await;
+        let reply = send(&server, &headers, r#"{"input":"acl-lock-miss"}"#).await;
         assert_eq!(reply.status.as_u16(), 401);
         assert_eq!(reply.json()["error"]["code"], "unauthorized");
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "proof cutoff must precede the request Original"
         );
-        assert_eq!(
-            peer.hits(),
-            1,
-            "a hit still requires the physically blocked current ACL"
-        );
+        assert_eq!(peer.hits(), 2, "the miss reached the provider");
         writer.rollback().unwrap();
         tokio::time::sleep_until((original + Duration::from_millis(10)).into()).await;
         assert!(

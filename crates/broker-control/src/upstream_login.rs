@@ -211,9 +211,9 @@ impl IssuedUpstreamAuthorization {
     }
 }
 
-/// Authority produced only by matched flow consumption and a real OIDC exchange.
-pub struct VerifiedUpstreamLogin {
-    owner: Arc<BrowserOwner>,
+/// A completed upstream browser login: the stored flow it consumed and the provider's
+/// verified profile. Only a real code exchange constructs one.
+pub struct UpstreamLogin {
     continuation: FlowContinuation,
     issuer: String,
     profile: SessionProfile,
@@ -222,17 +222,14 @@ pub struct VerifiedUpstreamLogin {
     teams: Vec<String>,
     claim_roles: Option<Vec<String>>,
     role_selector: Option<String>,
-    original: Instant,
     expires_at: SystemTime,
-    expires_mono: Instant,
-    binding: Zeroizing<String>,
 }
-impl fmt::Debug for VerifiedUpstreamLogin {
+impl fmt::Debug for UpstreamLogin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("VerifiedUpstreamLogin([REDACTED])")
+        f.write_str("UpstreamLogin([REDACTED])")
     }
 }
-impl VerifiedUpstreamLogin {
+impl UpstreamLogin {
     pub fn purpose(&self) -> FlowPurpose {
         self.continuation.purpose()
     }
@@ -260,14 +257,9 @@ impl VerifiedUpstreamLogin {
     pub fn role_selector(&self) -> Option<&str> {
         self.role_selector.as_deref()
     }
-    pub fn original(&self) -> Instant {
-        self.original
-    }
-    pub fn check(&self, verifier: &UpstreamBearerVerifier) -> Result<(), ControlError> {
-        if !Arc::ptr_eq(&self.owner, &verifier.browser_owner) || self.binding.len() != 43 {
-            return Err(ControlError::InvalidFlow);
-        }
-        temporal_gate(self.original, self.expires_at, self.expires_mono)
+    /// The earliest of the provider tokens' and the flow's expiry has passed.
+    pub fn expired(&self) -> bool {
+        SystemTime::now() >= self.expires_at
     }
 }
 pub(crate) fn temporal_gate(
@@ -434,7 +426,7 @@ impl UpstreamBearerVerifier {
         &self,
         consumed: ConsumedUpstreamFlow,
         code: &str,
-    ) -> Result<VerifiedUpstreamLogin, UpstreamLoginFailure> {
+    ) -> Result<UpstreamLogin, UpstreamLoginFailure> {
         let original = consumed.original();
         consumed.check()?;
         let flow = consumed.flow();
@@ -642,17 +634,7 @@ impl UpstreamBearerVerifier {
                     error.into()
                 }
             })?;
-        let expires_mono = anchor
-            .1
-            .checked_add(
-                expiry
-                    .duration_since(anchor.0)
-                    .map_err(|_| ControlError::Expired)?,
-            )
-            .ok_or(ControlError::Clock)?
-            .min(consumed.expires_mono());
-        let result = VerifiedUpstreamLogin {
-            owner: Arc::clone(&self.browser_owner),
+        let result = UpstreamLogin {
             continuation: copy_continuation(flow.continuation()),
             issuer: p.config.issuer.clone(),
             profile: data.profile,
@@ -661,12 +643,11 @@ impl UpstreamBearerVerifier {
             teams: data.teams,
             claim_roles: data.roles,
             role_selector: p.config.claims.roles.clone(),
-            original,
             expires_at: expiry,
-            expires_mono,
-            binding: consumed.into_binding(),
         };
-        result.check(self)?;
+        if result.expired() {
+            return Err(ControlError::Expired.into());
+        }
         Ok(result)
     }
     async fn verify_browser_access(

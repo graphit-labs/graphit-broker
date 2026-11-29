@@ -24,20 +24,20 @@ const READERS: usize = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
 
 /// The connection owned by one slot. `None` after shutdown.
-pub(crate) struct State {
-    pub(crate) connection: Connection,
+struct State {
+    connection: Connection,
 }
-pub(crate) type Slot = Arc<Mutex<Option<State>>>;
-pub(crate) type Guard = OwnedMutexGuard<Option<State>>;
+type Slot = Arc<Mutex<Option<State>>>;
+type Guard = OwnedMutexGuard<Option<State>>;
 
 /// A cheap handle to one SQLite database file.
 #[derive(Clone)]
 pub struct Lite(Arc<Inner>);
-pub(crate) struct Inner {
-    pub(crate) write: Slot,
+struct Inner {
+    write: Slot,
     reads: Vec<Slot>,
     next: AtomicUsize,
-    pub(crate) closed: CancellationToken,
+    closed: CancellationToken,
 }
 impl std::fmt::Debug for Lite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,7 +51,7 @@ fn connection_error<E>(_: E) -> Error {
 
 /// Creates missing parent directories and, on first use, the database file with mode 0600.
 /// SQLite gives its WAL and shared-memory files the database file's permissions.
-pub(crate) fn prepare(path: &Path) -> Result<(), Error> {
+fn prepare(path: &Path) -> Result<(), Error> {
     let private = |_| Error::internal("private_file", "database file access rejected");
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(private)?;
@@ -139,10 +139,6 @@ impl Lite {
             closed: CancellationToken::new(),
         })))
     }
-    pub(crate) fn inner(&self) -> &Inner {
-        &self.0
-    }
-
     async fn acquire(&self, read: bool, deadline: Instant) -> Result<Guard, Error> {
         if self.0.closed.is_cancelled() {
             return Err(Error::closed());
@@ -246,7 +242,7 @@ impl Lite {
 }
 
 /// Rolls back a transaction a cancelled caller left open on this connection.
-pub(crate) fn rollback_open(connection: &Connection) {
+fn rollback_open(connection: &Connection) {
     if !connection.is_autocommit() {
         let _ = connection.execute_batch("ROLLBACK");
     }

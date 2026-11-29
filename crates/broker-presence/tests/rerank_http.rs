@@ -6,7 +6,7 @@ mod ingress;
 mod opaque;
 use axum::{Json, Router, extract::State, routing::post};
 use broker_presence::{RerankBackend, RerankHttpConfig, disabled_rerank_router, rerank_router};
-use broker_test_support::sqlite_oidc as transport;
+use broker_test_support::oidc as transport;
 use graphit_ai::{native_rerank::NativeRerankLimits, ranking::RankingLimits};
 use graphit_auth::broker::{BrokerModelIdentity, BrokerRerankService};
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits};
@@ -290,7 +290,7 @@ async fn current_sql_private_cache_and_strict_http_boundaries() {
     );
     disabled.close().await;
     f.store.shutdown(end()).await.unwrap();
-    issuer.store.shutdown(end()).await.unwrap();
+    issuer.close().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn in_flight_remote_revocation_prevents_result_and_cache() {
@@ -367,7 +367,7 @@ async fn in_flight_remote_revocation_prevents_result_and_cache() {
     backend.stop();
     p.close().await;
     f.store.shutdown(end()).await.unwrap();
-    issuer.store.shutdown(end()).await.unwrap();
+    issuer.close().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn malformed_upstream_is_not_cached_and_top_n_null_zero_are_preserved() {
@@ -414,7 +414,7 @@ async fn malformed_upstream_is_not_cached_and_top_n_null_zero_are_preserved() {
     backend.stop();
     p.close().await;
     f.store.shutdown(end()).await.unwrap();
-    issuer.store.shutdown(end()).await.unwrap();
+    issuer.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -501,5 +501,5 @@ async fn initial_authentication_expiry_http_drop_and_backend_stop_do_not_publish
     Arc::try_unwrap(server).ok().unwrap().close().await;
     p.close().await;
     f.store.shutdown(end()).await.unwrap();
-    issuer.store.shutdown(end()).await.unwrap();
+    issuer.close().await;
 }

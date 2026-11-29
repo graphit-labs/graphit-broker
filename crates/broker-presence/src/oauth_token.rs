@@ -1,4 +1,5 @@
-//! Productive form transport for the native committed code and refresh producers.
+//! The token endpoint: authorization-code, refresh and device-code grants.
+use crate::http::{no_store, oauth_failure};
 use axum::{
     Json, Router,
     extract::{Request, State},
@@ -6,29 +7,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use broker_control::{
-    BrokerAccessIssuer, ControlError, OidcAuthorizationPolicy, OidcRefreshInput,
-    OidcTokenExchangeError as Error, OidcTokenExchangeInput, OidcTokenExchangePolicy,
-    PostgresControlStore, SqliteControlStore, UpstreamBearerVerifier,
-};
+use broker_control::{Control, Error, OidcRefreshInput, OidcTokenExchangeInput, oauth_error};
 use serde::Serialize;
-use std::{
-    fmt,
-    num::NonZeroUsize,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{fmt, num::NonZeroUsize, sync::Arc, time::Duration};
 
+#[derive(Clone, Copy, Debug)]
 pub struct OidcTokenHttpConfig {
     request_timeout: Duration,
     body_bytes: usize,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
-    device: Option<Arc<broker_control::DeviceAuthorizationPolicy>>,
-}
-impl fmt::Debug for OidcTokenHttpConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("OidcTokenHttpConfig([REDACTED])")
-    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OidcTokenHttpConfigurationError;
@@ -39,16 +25,6 @@ impl fmt::Display for OidcTokenHttpConfigurationError {
 }
 impl std::error::Error for OidcTokenHttpConfigurationError {}
 impl OidcTokenHttpConfig {
-    /// Attach the startup-owned upstream trust to both productive grant handlers.
-    pub fn with_upstream(mut self, verifier: Arc<UpstreamBearerVerifier>) -> Self {
-        self.upstream = Some(verifier);
-        self
-    }
-    /// Attach Device only when the startup-owned LOCAL runtime is operational.
-    pub fn with_device(mut self, policy: Arc<broker_control::DeviceAuthorizationPolicy>) -> Self {
-        self.device = Some(policy);
-        self
-    }
     pub fn new(
         request_timeout: Duration,
         body_bytes: NonZeroUsize,
@@ -61,244 +37,22 @@ impl OidcTokenHttpConfig {
         Ok(Self {
             request_timeout,
             body_bytes: body_bytes.get(),
-            upstream: None,
-            device: None,
         })
     }
 }
-enum Backend {
-    Postgres {
-        store: Arc<PostgresControlStore>,
-        upstream: Option<Arc<UpstreamBearerVerifier>>,
-        device: Option<Arc<broker_control::DeviceAuthorizationPolicy>>,
-    },
-    Sqlite {
-        store: Arc<SqliteControlStore>,
-        upstream: Option<Arc<UpstreamBearerVerifier>>,
-        device: Option<Arc<broker_control::DeviceAuthorizationPolicy>>,
-    },
-}
 struct TokenState {
-    backend: Backend,
-    issuer: Arc<BrokerAccessIssuer>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    policy: Arc<OidcTokenExchangePolicy>,
-    request_timeout: Duration,
-    body_bytes: usize,
-}
-impl TokenState {
-    fn router(
-        backend: Backend,
-        issuer: Arc<BrokerAccessIssuer>,
-        authorization: Arc<OidcAuthorizationPolicy>,
-        policy: Arc<OidcTokenExchangePolicy>,
-        config: OidcTokenHttpConfig,
-    ) -> Router {
-        Router::new()
-            .route("/oauth/token", post(exchange))
-            .with_state(Arc::new(Self {
-                backend,
-                issuer,
-                authorization,
-                policy,
-                request_timeout: config.request_timeout,
-                body_bytes: config.body_bytes,
-            }))
-    }
-    async fn device_poll(
-        &self,
-        client: &str,
-        device: &str,
-        end: Instant,
-    ) -> Result<broker_control::DeviceAccessToken, broker_control::DeviceError> {
-        match &self.backend {
-            Backend::Postgres {
-                store,
-                device: Some(policy),
-                ..
-            } => {
-                store
-                    .device_authorizations(&self.authorization, policy, &self.issuer)?
-                    .poll(client, device, end)
-                    .await
-            }
-            Backend::Sqlite {
-                store,
-                device: Some(policy),
-                ..
-            } => {
-                store
-                    .device_authorizations(
-                        self.authorization.clone(),
-                        policy.clone(),
-                        self.issuer.clone(),
-                    )?
-                    .poll(client, device, end)
-                    .await
-            }
-            _ => Err(ControlError::Unavailable.into()),
-        }
-    }
-    async fn exchange(
-        &self,
-        input: OidcTokenExchangeInput<'_>,
-        end: Instant,
-    ) -> Result<broker_control::OidcTokenExchangeResult, Error> {
-        match &self.backend {
-            Backend::Postgres {
-                store, upstream, ..
-            } => {
-                let producer =
-                    store.oidc_token_exchange(&self.authorization, &self.policy, &self.issuer)?;
-                let producer = match upstream.as_deref() {
-                    Some(v) => producer.with_upstream(v),
-                    None => producer,
-                };
-                producer.exchange(input, end).await
-            }
-            Backend::Sqlite {
-                store, upstream, ..
-            } => {
-                let producer = store.oidc_token_exchange(
-                    Arc::clone(&self.authorization),
-                    Arc::clone(&self.policy),
-                    Arc::clone(&self.issuer),
-                )?;
-                let producer = match upstream {
-                    Some(owner) => producer.with_upstream(owner.clone()),
-                    None => producer,
-                };
-                producer.exchange(input, end).await
-            }
-        }
-    }
-    async fn rotate(
-        &self,
-        input: OidcRefreshInput<'_>,
-        end: Instant,
-    ) -> Result<broker_control::OidcTokenExchangeResult, Error> {
-        match &self.backend {
-            Backend::Postgres {
-                store, upstream, ..
-            } => {
-                let producer =
-                    store.oidc_refresh(&self.authorization, &self.policy, &self.issuer)?;
-                let producer = match upstream.as_deref() {
-                    Some(v) => producer.with_upstream(v),
-                    None => producer,
-                };
-                producer.rotate(input, end).await
-            }
-            Backend::Sqlite {
-                store, upstream, ..
-            } => {
-                let producer = store.oidc_refresh(
-                    Arc::clone(&self.authorization),
-                    Arc::clone(&self.policy),
-                    Arc::clone(&self.issuer),
-                )?;
-                let producer = match upstream {
-                    Some(owner) => producer.with_upstream(owner.clone()),
-                    None => producer,
-                };
-                producer.rotate(input, end).await
-            }
-        }
-    }
-}
-pub fn oidc_token_router(
-    store: Arc<PostgresControlStore>,
-    issuer: Arc<BrokerAccessIssuer>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    policy: Arc<OidcTokenExchangePolicy>,
-    mut config: OidcTokenHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
-    store
-        .oidc_token_exchange(&authorization, &policy, &issuer)
-        .map_err(|_| OidcTokenHttpConfigurationError)?;
-    if let Some(device) = &config.device {
-        store
-            .device_authorizations(&authorization, device, &issuer)
-            .map_err(|_| OidcTokenHttpConfigurationError)?;
-    }
-    let backend = Backend::Postgres {
-        store,
-        upstream: config.upstream.take(),
-        device: config.device.take(),
-    };
-    Ok(TokenState::router(
-        backend,
-        issuer,
-        authorization,
-        policy,
-        config,
-    ))
-}
-/// Serve native LOCAL code/refresh grants and explicitly configured Device polling.
-/// This explicitly LOCAL composition rejects upstream at construction.
-pub fn sqlite_local_oidc_token_router(
-    store: Arc<SqliteControlStore>,
-    issuer: Arc<BrokerAccessIssuer>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    policy: Arc<OidcTokenExchangePolicy>,
+    control: Arc<Control>,
     config: OidcTokenHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
-    if config.upstream.is_some() {
-        return Err(OidcTokenHttpConfigurationError);
-    }
-    sqlite_token_router(store, issuer, authorization, policy, config)
 }
-/// Serve native federated grants with the actual startup-owned trust verifier.
-pub fn sqlite_oidc_token_router(
-    store: Arc<SqliteControlStore>,
-    issuer: Arc<BrokerAccessIssuer>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    policy: Arc<OidcTokenExchangePolicy>,
-    config: OidcTokenHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
-    if config.upstream.is_none() {
-        return Err(OidcTokenHttpConfigurationError);
-    }
-    sqlite_token_router(store, issuer, authorization, policy, config)
-}
-fn sqlite_token_router(
-    store: Arc<SqliteControlStore>,
-    issuer: Arc<BrokerAccessIssuer>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    policy: Arc<OidcTokenExchangePolicy>,
-    mut config: OidcTokenHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
-    store
-        .oidc_token_exchange(
-            Arc::clone(&authorization),
-            Arc::clone(&policy),
-            Arc::clone(&issuer),
-        )
-        .map_err(|_| OidcTokenHttpConfigurationError)?;
-    store
-        .oidc_refresh(
-            Arc::clone(&authorization),
-            Arc::clone(&policy),
-            Arc::clone(&issuer),
-        )
-        .map_err(|_| OidcTokenHttpConfigurationError)?;
-    if let Some(device) = &config.device {
-        store
-            .device_authorizations(authorization.clone(), device.clone(), issuer.clone())
-            .map_err(|_| OidcTokenHttpConfigurationError)?;
-    }
-    let backend = Backend::Sqlite {
-        store,
-        upstream: config.upstream.take(),
-        device: config.device.take(),
-    };
-    Ok(TokenState::router(
-        backend,
-        issuer,
-        authorization,
-        policy,
-        config,
-    ))
+/// `POST /oauth/token` over a [`Control`] serving the OpenID Provider. The device grant is
+/// served when its policy is configured.
+pub fn oidc_token_router(control: Arc<Control>, config: OidcTokenHttpConfig) -> Router {
+    Router::new()
+        .route("/oauth/token", post(exchange))
+        .with_state(Arc::new(TokenState {
+            control: Arc::new(control.with_timeout(config.request_timeout)),
+            config,
+        }))
 }
 #[derive(Serialize)]
 struct TokenWire<'a> {
@@ -310,25 +64,10 @@ struct TokenWire<'a> {
     expires_in: u64,
     scope: &'a str,
 }
-use crate::http::no_store;
+/// An RFC 6749 §5.2 error; `invalid_client` carries a Basic challenge.
 pub(super) fn failure(error: Error) -> Response {
-    let (status, code) = match error {
-        Error::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
-        Error::InvalidClient => (StatusCode::UNAUTHORIZED, "invalid_client"),
-        Error::InvalidGrant => (StatusCode::BAD_REQUEST, "invalid_grant"),
-        Error::InvalidTarget => (StatusCode::BAD_REQUEST, "invalid_target"),
-        Error::InvalidScope => (StatusCode::BAD_REQUEST, "invalid_scope"),
-        Error::UnsupportedGrantType => (StatusCode::BAD_REQUEST, "unsupported_grant_type"),
-        Error::Control(ControlError::Deadline) => {
-            (StatusCode::GATEWAY_TIMEOUT, "temporarily_unavailable")
-        }
-        Error::Control(ControlError::Closed | ControlError::OutcomeUncertain) => {
-            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
-        }
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
-    };
-    let response = no_store(crate::http::oauth_error(status, code));
-    if status == StatusCode::UNAUTHORIZED {
+    let response = oauth_failure(&error);
+    if response.status() == StatusCode::UNAUTHORIZED {
         return crate::http::challenge(response, "Basic realm=\"graphit-broker\"");
     }
     response
@@ -348,102 +87,98 @@ const PARAMETERS: &[&str] = &[
     "refresh_token",
 ];
 async fn exchange(State(state): State<Arc<TokenState>>, request: Request) -> Response {
-    let Some(end) = Instant::now().checked_add(state.request_timeout) else {
-        return failure(Error::InvalidConfiguration);
-    };
-    let result = async {
-        if request
-            .uri()
-            .query()
-            .is_some_and(|q| q.len() > state.body_bytes)
-        {
-            return Err(Error::InvalidRequest);
+    let timeout = state.config.request_timeout;
+    crate::http::within(timeout + crate::http::COMMIT_GRACE, grant(&state, request))
+        .await
+        .unwrap_or_else(failure)
+}
+async fn grant(state: &TokenState, request: Request) -> Result<Response, Error> {
+    let body_bytes = state.config.body_bytes;
+    if request.uri().query().is_some_and(|q| q.len() > body_bytes) {
+        return Err(oauth_error("invalid_request"));
+    }
+    let end = std::time::Instant::now() + state.config.request_timeout;
+    let parsed = crate::oauth_form::read(request, PARAMETERS, end, body_bytes).await?;
+    let fields = parsed.fields;
+    let header = parsed.authorization;
+    let get = |key: &str| fields.get(key).map(|v| v.as_str());
+    let authorization = header.as_ref().map(|(u, p)| (u.as_str(), p.as_bytes()));
+    let control = &state.control;
+    if get("grant_type") == Some(broker_control::DEVICE_GRANT_TYPE) {
+        if get("scope").is_some_and(|s| !s.is_empty()) {
+            return Err(oauth_error("invalid_scope"));
         }
-        let parsed = crate::oauth_form::read(request, PARAMETERS, end, state.body_bytes).await?;
-        let fields = parsed.fields;
-        let header = parsed.authorization;
-        let get = |key: &str| fields.get(key).map(|v| v.as_str());
-        let authorization = header.as_ref().map(|(u, p)| (u.as_str(), p.as_bytes()));
-        if get("grant_type") == Some(broker_control::DEVICE_GRANT_TYPE) {
-            if get("scope").is_some_and(|s| !s.is_empty()) {
-                return Err(Error::InvalidScope);
+        if authorization.is_some()
+            || [
+                "client_secret",
+                "code",
+                "redirect_uri",
+                "code_verifier",
+                "resource",
+                "refresh_token",
+            ]
+            .iter()
+            .any(|k| get(k).is_some())
+        {
+            return Err(oauth_error("invalid_request"));
+        }
+        let result = async {
+            let tokens = control
+                .poll_device(
+                    get("client_id").unwrap_or(""),
+                    get("device_code").unwrap_or(""),
+                )
+                .await?;
+            #[derive(Serialize)]
+            struct DeviceWire<'a> {
+                access_token: &'a str,
+                token_type: &'static str,
+                expires_in: u64,
+                scope: &'a str,
             }
-            if authorization.is_some()
-                || [
-                    "client_secret",
-                    "code",
-                    "redirect_uri",
-                    "code_verifier",
-                    "resource",
-                    "refresh_token",
-                ]
-                .iter()
-                .any(|k| get(k).is_some())
-            {
-                return Err(Error::InvalidRequest);
-            }
-            let result = async {
-                let tokens = state
-                    .device_poll(
-                        get("client_id").unwrap_or(""),
-                        get("device_code").unwrap_or(""),
-                        end,
-                    )
-                    .await?;
-                #[derive(Serialize)]
-                struct DeviceWire<'a> {
-                    access_token: &'a str,
-                    token_type: &'static str,
-                    expires_in: u64,
-                    scope: &'a str,
-                }
-                let response = Json(DeviceWire {
+            Ok(no_store(
+                Json(DeviceWire {
                     access_token: tokens.access_token(),
                     token_type: "Bearer",
-                    expires_in: tokens.expires_in(end)?,
+                    expires_in: tokens.expires_in()?,
                     scope: tokens.scope(),
                 })
-                .into_response();
-                Ok(no_store(response))
-            }
-            .await;
-            return Ok(result.unwrap_or_else(crate::oauth_device::failure));
+                .into_response(),
+            ))
         }
-        if get("device_code").is_some() {
-            return Err(Error::InvalidRequest);
-        }
-        let tokens = if get("grant_type") == Some("refresh_token") {
-            state
-                .rotate(
-                    OidcRefreshInput {
-                        grant_type: get("grant_type"),
-                        client_id: get("client_id"),
-                        refresh_token: get("refresh_token"),
-                        scope: get("scope"),
-                        resource: get("resource"),
-                        authorization,
-                    },
-                    end,
-                )
-                .await?
-        } else {
-            state
-                .exchange(
-                    OidcTokenExchangeInput {
-                        grant_type: get("grant_type"),
-                        client_id: get("client_id"),
-                        code: get("code"),
-                        redirect_uri: get("redirect_uri"),
-                        code_verifier: get("code_verifier"),
-                        resource: get("resource"),
-                        authorization,
-                    },
-                    end,
-                )
-                .await?
-        };
-        let expires_in = tokens.expires_in(end)?;
-        let response = Json(TokenWire {
+        .await;
+        return Ok(result.unwrap_or_else(crate::oauth_device::failure));
+    }
+    if get("device_code").is_some() {
+        return Err(oauth_error("invalid_request"));
+    }
+    let tokens = if get("grant_type") == Some("refresh_token") {
+        control
+            .refresh_oidc(OidcRefreshInput {
+                grant_type: get("grant_type"),
+                client_id: get("client_id"),
+                refresh_token: get("refresh_token"),
+                scope: get("scope"),
+                resource: get("resource"),
+                authorization,
+            })
+            .await?
+    } else {
+        control
+            .exchange_oidc_code(OidcTokenExchangeInput {
+                grant_type: get("grant_type"),
+                client_id: get("client_id"),
+                code: get("code"),
+                redirect_uri: get("redirect_uri"),
+                code_verifier: get("code_verifier"),
+                resource: get("resource"),
+                authorization,
+            })
+            .await?
+    };
+    let expires_in = tokens.expires_in()?;
+    Ok(no_store(
+        Json(TokenWire {
             access_token: tokens.access_token(),
             id_token: tokens.id_token(),
             refresh_token: tokens.refresh_token(),
@@ -451,11 +186,8 @@ async fn exchange(State(state): State<Arc<TokenState>>, request: Request) -> Res
             expires_in,
             scope: tokens.scope(),
         })
-        .into_response();
-        Ok(no_store(response))
-    }
-    .await;
-    result.unwrap_or_else(failure)
+        .into_response(),
+    ))
 }
 
 #[cfg(test)]

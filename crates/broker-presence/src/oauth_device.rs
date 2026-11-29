@@ -11,10 +11,8 @@ use axum::{
     routing::{MethodFilter, on, post},
 };
 use broker_control::{
-    BrokerAccessIssuer, CompletedLocalLogin, Control, ControlError, DeviceAuthorizationCodes,
-    DeviceAuthorizationPolicy, DeviceConsent, DeviceError, LocalAuthStep, LocalCaptchaChallenge,
-    LocalCaptchaProvider, LocalLogin, LoginError, OidcAuthorizationPolicy,
-    OidcTokenExchangeError as Protocol, PendingLocalAuth, PostgresControlStore, SqliteControlStore,
+    Control, LocalAuthStep, LocalCaptchaChallenge, LocalCaptchaProvider, LocalLogin, LoginError,
+    PendingLocalAuth, oauth_error,
 };
 use broker_security::{LOCAL_PASSWORD_MAX_BYTES, LocalAuthBinding, LocalAuthPurpose};
 use serde::Serialize;
@@ -25,21 +23,13 @@ use std::{
 };
 
 pub struct OidcDeviceHttpConfig {
-    pub authorization: Arc<OidcAuthorizationPolicy>,
-    pub policy: Arc<DeviceAuthorizationPolicy>,
-    pub issuer: Arc<BrokerAccessIssuer>,
     pub verification_uri: Uri,
     pub body_bytes: NonZeroUsize,
     pub request_timeout: Duration,
 }
-enum Backend {
-    Postgres { store: Arc<PostgresControlStore> },
-    SqliteLocal { store: Arc<SqliteControlStore> },
-}
 struct DeviceState {
     control: Arc<Control>,
     local: Option<Arc<LocalLogin>>,
-    backend: Backend,
     config: OidcDeviceHttpConfig,
     views: views::Views,
 }
@@ -50,119 +40,14 @@ impl DeviceState {
             local: self.local.as_deref()?,
         })
     }
-    async fn issue(
-        &self,
-        client: &str,
-        scope: &str,
-        end: Instant,
-    ) -> Result<DeviceAuthorizationCodes, DeviceError> {
-        match &self.backend {
-            Backend::Postgres { store, .. } => {
-                store
-                    .device_authorizations(
-                        &self.config.authorization,
-                        &self.config.policy,
-                        &self.config.issuer,
-                    )?
-                    .issue(client, scope, end)
-                    .await
-            }
-            Backend::SqliteLocal { store, .. } => {
-                store
-                    .device_authorizations(
-                        self.config.authorization.clone(),
-                        self.config.policy.clone(),
-                        self.config.issuer.clone(),
-                    )?
-                    .issue(client, scope, end)
-                    .await
-            }
-        }
-    }
-    async fn prepare(
-        &self,
-        code: &str,
-        login: CompletedLocalLogin,
-        end: Instant,
-    ) -> Result<DeviceConsent, DeviceError> {
-        match &self.backend {
-            Backend::Postgres { store, .. } => {
-                store
-                    .device_authorizations(
-                        &self.config.authorization,
-                        &self.config.policy,
-                        &self.config.issuer,
-                    )?
-                    .prepare(code, login, end)
-                    .await
-            }
-            Backend::SqliteLocal { store, .. } => {
-                store
-                    .device_authorizations(
-                        self.config.authorization.clone(),
-                        self.config.policy.clone(),
-                        self.config.issuer.clone(),
-                    )?
-                    .prepare(code, login, end)
-                    .await
-            }
-        }
-    }
-    async fn decide(
-        &self,
-        code: &str,
-        client: &str,
-        secret: &str,
-        allow: bool,
-        end: Instant,
-    ) -> Result<(), DeviceError> {
-        match &self.backend {
-            Backend::Postgres { store, .. } => {
-                store
-                    .device_authorizations(
-                        &self.config.authorization,
-                        &self.config.policy,
-                        &self.config.issuer,
-                    )?
-                    .decide(code, client, secret, allow, end)
-                    .await
-            }
-            Backend::SqliteLocal { store, .. } => {
-                store
-                    .device_authorizations(
-                        self.config.authorization.clone(),
-                        self.config.policy.clone(),
-                        self.config.issuer.clone(),
-                    )?
-                    .decide(code, client, secret, allow, end)
-                    .await
-            }
-        }
-    }
 }
+/// The device authorization endpoint and its verification page. Without `local`, device
+/// approval is disabled.
 pub fn oidc_device_router(
     control: Arc<Control>,
-    store: Arc<PostgresControlStore>,
     config: OidcDeviceHttpConfig,
     local: Option<Arc<LocalLogin>>,
-) -> Result<Router, ControlError> {
-    router(control, local, Backend::Postgres { store }, config)
-}
-/// The device routes over SQLite; without `local`, device approval is disabled.
-pub fn sqlite_local_oidc_device_router(
-    control: Arc<Control>,
-    store: Arc<SqliteControlStore>,
-    config: OidcDeviceHttpConfig,
-    local: Option<Arc<LocalLogin>>,
-) -> Result<Router, ControlError> {
-    router(control, local, Backend::SqliteLocal { store }, config)
-}
-fn router(
-    control: Arc<Control>,
-    local: Option<Arc<LocalLogin>>,
-    backend: Backend,
-    config: OidcDeviceHttpConfig,
-) -> Result<Router, ControlError> {
+) -> Result<Router, broker_control::Error> {
     let uri = &config.verification_uri;
     if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
@@ -172,23 +57,10 @@ fn router(
         || uri.path() != "/oauth/device"
         || uri.query().is_some()
     {
-        return Err(ControlError::Configuration);
-    }
-    match &backend {
-        Backend::Postgres { store } => {
-            store
-                .device_authorizations(&config.authorization, &config.policy, &config.issuer)
-                .map_err(|_| ControlError::Configuration)?;
-        }
-        Backend::SqliteLocal { store } => {
-            store
-                .device_authorizations(
-                    config.authorization.clone(),
-                    config.policy.clone(),
-                    config.issuer.clone(),
-                )
-                .map_err(|_| ControlError::Configuration)?;
-        }
+        return Err(broker_control::Error::invalid(
+            "configuration",
+            "invalid device authorization settings",
+        ));
     }
     Ok(Router::new()
         .route("/oauth/device/authorize", post(authorize))
@@ -197,9 +69,8 @@ fn router(
             on(MethodFilter::GET.or(MethodFilter::POST), browser),
         )
         .with_state(Arc::new(DeviceState {
-            control,
+            control: Arc::new(control.with_timeout(config.request_timeout)),
             local,
-            backend,
             config,
             views: views::Views::new()?,
         })))
@@ -290,96 +161,79 @@ struct CodesWire<'a> {
     expires_in: u64,
     interval: u64,
 }
-pub(crate) fn failure(error: DeviceError) -> Response {
-    let code = match error {
-        DeviceError::AuthorizationPending => "authorization_pending",
-        DeviceError::SlowDown => "slow_down",
-        DeviceError::AccessDenied => "access_denied",
-        DeviceError::ExpiredToken => "expired_token",
-        DeviceError::Protocol(Protocol::Control(ControlError::Unavailable)) => {
-            return crate::http::no_store(
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(serde_json::json!({"error":"temporarily_unavailable"})),
-                )
-                    .into_response(),
-            );
-        }
-        DeviceError::Protocol(e) => return crate::oauth_token::failure(e),
-    };
-    crate::http::no_store(
-        (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":code})),
-        )
-            .into_response(),
-    )
+/// An RFC 8628 error; the grant is unavailable (503) when device sign-in is not offered.
+pub(crate) fn failure(error: broker_control::Error) -> Response {
+    if error.code == "device_unavailable" {
+        return crate::http::no_store(crate::http::oauth_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+        ));
+    }
+    crate::oauth_token::failure(error)
+}
+fn unavailable() -> broker_control::Error {
+    broker_control::Error::unavailable("device_unavailable", "device sign-in is not offered")
 }
 async fn authorize(State(state): State<Arc<DeviceState>>, request: Request) -> Response {
-    let result = async {
-        if state.local().is_none() {
-            return Err(ControlError::Unavailable.into());
-        }
-        let end = Instant::now()
-            .checked_add(state.config.request_timeout)
-            .ok_or(Protocol::InvalidConfiguration)?;
-        let cap = state.config.body_bytes.get().min(16 * 1024);
-        let query_len = request.uri().query().map_or(0, str::len);
-        if query_len > cap {
-            return Err(Protocol::InvalidRequest.into());
-        }
-        let parsed = crate::oauth_form::read(request, forms::API, end, cap - query_len).await?;
-        let get = |key: &str| parsed.fields.get(key).map(|s| s.as_str());
-        if parsed.authorization.is_some()
-            || forms::API
-                .iter()
-                .any(|key| !["client_id", "scope"].contains(key) && get(key).is_some())
-        {
-            return Err(Protocol::InvalidRequest.into());
-        }
-        let codes = state
-            .issue(
-                get("client_id").unwrap_or(""),
-                get("scope").unwrap_or(""),
-                end,
-            )
-            .await?;
-        let verification_uri = state.config.verification_uri.to_string();
-        let query = form_urlencoded::Serializer::new(String::new())
-            .append_pair("user_code", codes.user_code())
-            .finish();
-        let complete = format!("{verification_uri}?{query}");
-        let response = Json(CodesWire {
-            device_code: codes.device_code(),
-            user_code: codes.user_code(),
-            verification_uri: &verification_uri,
-            verification_uri_complete: complete.as_str(),
-            expires_in: codes.expires_in(end)?,
-            interval: codes.interval_seconds(),
-        })
-        .into_response();
-        codes.expires_in(end)?;
-        Ok(crate::http::no_store(response))
+    let timeout = state.config.request_timeout + crate::http::COMMIT_GRACE;
+    crate::http::within(timeout, issue(&state, request))
+        .await
+        .unwrap_or_else(failure)
+}
+async fn issue(state: &DeviceState, request: Request) -> Result<Response, broker_control::Error> {
+    if state.local().is_none() {
+        return Err(unavailable());
     }
-    .await;
-    result.unwrap_or_else(failure)
+    let end = Instant::now() + state.config.request_timeout;
+    let cap = state.config.body_bytes.get().min(16 * 1024);
+    let query_len = request.uri().query().map_or(0, str::len);
+    if query_len > cap {
+        return Err(oauth_error("invalid_request"));
+    }
+    let parsed = crate::oauth_form::read(request, forms::API, end, cap - query_len).await?;
+    let get = |key: &str| parsed.fields.get(key).map(|s| s.as_str());
+    if parsed.authorization.is_some()
+        || forms::API
+            .iter()
+            .any(|key| !["client_id", "scope"].contains(key) && get(key).is_some())
+    {
+        return Err(oauth_error("invalid_request"));
+    }
+    let codes = state
+        .control
+        .issue_device_code(get("client_id").unwrap_or(""), get("scope").unwrap_or(""))
+        .await?;
+    let verification_uri = state.config.verification_uri.to_string();
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("user_code", codes.user_code())
+        .finish();
+    let complete = format!("{verification_uri}?{query}");
+    let response = Json(CodesWire {
+        device_code: codes.device_code(),
+        user_code: codes.user_code(),
+        verification_uri: &verification_uri,
+        verification_uri_complete: complete.as_str(),
+        expires_in: codes.expires_in()?,
+        interval: codes.interval_seconds(),
+    })
+    .into_response();
+    Ok(crate::http::no_store(response))
 }
 
 #[derive(Debug)]
 enum Error {
     Input(StatusCode),
-    Control(ControlError),
-    Device(DeviceError),
+    Failed(broker_control::Error),
     Login(LoginError),
 }
-impl From<ControlError> for Error {
-    fn from(e: ControlError) -> Self {
-        Self::Control(e)
+impl From<broker_control::Error> for Error {
+    fn from(e: broker_control::Error) -> Self {
+        Self::Failed(e)
     }
 }
-impl From<DeviceError> for Error {
-    fn from(e: DeviceError) -> Self {
-        Self::Device(e)
+impl From<broker_control::ControlError> for Error {
+    fn from(e: broker_control::ControlError) -> Self {
+        Self::Failed(e.into())
     }
 }
 impl From<LoginError> for Error {
@@ -389,7 +243,7 @@ impl From<LoginError> for Error {
 }
 fn gate(end: Instant) -> Result<(), Error> {
     if Instant::now() >= end {
-        Err(ControlError::Deadline.into())
+        Err(broker_control::Error::deadline().into())
     } else {
         Ok(())
     }
@@ -410,11 +264,9 @@ async fn browser(State(state): State<Arc<DeviceState>>, request: Request) -> Res
             .insert(header::ALLOW, HeaderValue::from_static("GET, POST"));
         return response;
     }
-    let Some(end) = Instant::now().checked_add(state.config.request_timeout) else {
-        return state.views.failure(&ControlError::Unavailable.into());
-    };
+    let end = Instant::now() + state.config.request_timeout;
     let Some(owner) = state.local() else {
-        return state.views.failure(&ControlError::Unavailable.into());
+        return state.views.failure(&unavailable().into());
     };
     let post = request.method() == Method::POST;
     let fields = match forms::read(request, state.config.body_bytes.get().min(16 * 1024), end).await
@@ -447,12 +299,12 @@ async fn browser(State(state): State<Arc<DeviceState>>, request: Request) -> Res
                 _ => return Err(Error::Input(StatusCode::BAD_REQUEST)),
             };
             state
-                .decide(
+                .control
+                .decide_device(
                     &code,
                     fields.get("client_id"),
                     fields.get("consent_secret"),
                     allow,
-                    end,
                 )
                 .await?;
             return state.views.decided(allow, end);
@@ -522,7 +374,7 @@ async fn browser(State(state): State<Arc<DeviceState>>, request: Request) -> Res
                 state.views.pending(&code, &pending, denied.as_ref(), end)
             }
             LocalAuthStep::Complete(login) => {
-                let consent = state.prepare(&code, login, end).await?;
+                let consent = state.control.prepare_device_consent(&code, login).await?;
                 state.views.consent(consent, end)
             }
         }

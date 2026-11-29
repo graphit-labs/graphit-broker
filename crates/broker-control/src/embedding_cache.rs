@@ -1,39 +1,19 @@
-//! Embedding cache data. This module neither authenticates nor authorizes callers.
-use crate::ControlError;
+//! The embedding cache: vectors keyed by digests of the model and the input text. This
+//! module neither authenticates nor authorizes callers.
+use crate::{
+    Control,
+    db::{Sql, Value},
+    error::Error,
+    oidc::{malformed, too_large},
+};
 use serde::de::{self, DeserializeSeed, SeqAccess, Visitor};
 use std::{fmt, num::NonZeroUsize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EmbeddingCacheError {
-    InvalidLimits,
-    InvalidInput,
-    MalformedStored,
-    ReadLimitExceeded,
-    Control(ControlError),
+fn invalid_limits() -> Error {
+    Error::internal("configuration", "invalid embedding cache limits")
 }
-impl fmt::Display for EmbeddingCacheError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::InvalidLimits => "invalid embedding cache limits",
-            Self::InvalidInput => "invalid embedding cache input",
-            Self::MalformedStored => "invalid stored embedding",
-            Self::ReadLimitExceeded => "stored embedding exceeds read limit",
-            Self::Control(_) => "embedding cache persistence failed",
-        })
-    }
-}
-impl std::error::Error for EmbeddingCacheError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Control(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-impl From<ControlError> for EmbeddingCacheError {
-    fn from(error: ControlError) -> Self {
-        Self::Control(error)
-    }
+fn invalid_input() -> Error {
+    Error::invalid("invalid_embedding", "invalid embedding cache input")
 }
 
 #[derive(Clone, Copy)]
@@ -44,7 +24,7 @@ pub struct EmbeddingCacheLimits {
     pub metadata_bytes: NonZeroUsize,
 }
 impl EmbeddingCacheLimits {
-    pub(crate) fn validate(self) -> Result<Self, EmbeddingCacheError> {
+    pub fn validate(self) -> Result<Self, Error> {
         for value in [
             self.dimensions.get(),
             self.max_entries.get(),
@@ -52,14 +32,14 @@ impl EmbeddingCacheLimits {
             self.metadata_bytes.get(),
         ] {
             if value > isize::MAX as usize || i64::try_from(value).is_err() {
-                return Err(EmbeddingCacheError::InvalidLimits);
+                return Err(invalid_limits());
             }
         }
         self.dimensions
             .get()
             .checked_mul(std::mem::size_of::<f32>())
             .filter(|bytes| *bytes <= isize::MAX as usize)
-            .ok_or(EmbeddingCacheError::InvalidLimits)?;
+            .ok_or_else(invalid_limits)?;
         // Even the smallest finite JSON vector needs two delimiters and one byte per value.
         if self
             .dimensions
@@ -68,7 +48,7 @@ impl EmbeddingCacheLimits {
             .and_then(|n| n.checked_add(1))
             .is_none_or(|minimum| minimum > self.vector_json_bytes.get())
         {
-            return Err(EmbeddingCacheError::InvalidLimits);
+            return Err(invalid_limits());
         }
         self.max_entries
             .get()
@@ -81,7 +61,7 @@ impl EmbeddingCacheLimits {
                 )
             })
             .filter(|n| *n <= isize::MAX as usize)
-            .ok_or(EmbeddingCacheError::InvalidLimits)?;
+            .ok_or_else(invalid_limits)?;
         Ok(self)
     }
 }
@@ -122,21 +102,19 @@ pub struct EmbeddingCacheProvenance<'a> {
     pub input_type: &'a str,
 }
 impl EmbeddingCacheProvenance<'_> {
-    pub(crate) fn validate(self, limits: EmbeddingCacheLimits) -> Result<(), EmbeddingCacheError> {
+    pub(crate) fn validate(self, limits: EmbeddingCacheLimits) -> Result<(), Error> {
         let mut bytes = 0usize;
         for value in [self.provider, self.revision, self.model, self.input_type] {
-            bytes = bytes
-                .checked_add(value.len())
-                .ok_or(EmbeddingCacheError::InvalidInput)?;
+            bytes = bytes.checked_add(value.len()).ok_or_else(invalid_input)?;
             if value.trim().is_empty()
                 || value.contains('\0')
                 || bytes > limits.metadata_bytes.get()
             {
-                return Err(EmbeddingCacheError::InvalidInput);
+                return Err(invalid_input());
             }
         }
         if !matches!(self.input_type, "query" | "document") {
-            return Err(EmbeddingCacheError::InvalidInput);
+            return Err(invalid_input());
         }
         Ok(())
     }
@@ -154,64 +132,16 @@ pub struct EmbeddingCacheEntry<'a> {
     pub vector: &'a [f32],
 }
 
-pub(crate) fn check_count(
-    count: usize,
-    limits: EmbeddingCacheLimits,
-) -> Result<(), EmbeddingCacheError> {
+fn check_count(count: usize, limits: EmbeddingCacheLimits) -> Result<(), Error> {
     if count > limits.max_entries.get() {
-        return Err(EmbeddingCacheError::InvalidInput);
+        return Err(invalid_input());
     }
     Ok(())
 }
 
-pub(crate) struct PreparedEmbeddings {
-    pub compatibility: Vec<String>,
-    pub input: Vec<String>,
-    pub provider: Vec<String>,
-    pub revision: Vec<String>,
-    pub model: Vec<String>,
-    pub input_type: Vec<String>,
-    pub json: Vec<String>,
-}
-
-pub(crate) fn prepare_insert(
-    entries: &[EmbeddingCacheEntry<'_>],
-    limits: EmbeddingCacheLimits,
-    check: &mut dyn FnMut() -> Result<(), ControlError>,
-) -> Result<PreparedEmbeddings, EmbeddingCacheError> {
-    check_count(entries.len(), limits)?;
-    let mut data = PreparedEmbeddings {
-        compatibility: Vec::new(),
-        input: Vec::new(),
-        provider: Vec::new(),
-        revision: Vec::new(),
-        model: Vec::new(),
-        input_type: Vec::new(),
-        json: Vec::new(),
-    };
-    for entry in entries {
-        check()?;
-        entry.provenance.validate(limits)?;
-        let json = encode_vector(entry.vector, limits)?;
-        check()?;
-        let (compatibility, input) = entry.key.sql();
-        data.compatibility.push(compatibility);
-        data.input.push(input);
-        data.provider.push(entry.provenance.provider.to_owned());
-        data.revision.push(entry.provenance.revision.to_owned());
-        data.model.push(entry.provenance.model.to_owned());
-        data.input_type.push(entry.provenance.input_type.to_owned());
-        data.json.push(json);
-    }
-    Ok(data)
-}
-
-pub(crate) fn encode_vector(
-    values: &[f32],
-    limits: EmbeddingCacheLimits,
-) -> Result<String, EmbeddingCacheError> {
+pub(crate) fn encode_vector(values: &[f32], limits: EmbeddingCacheLimits) -> Result<String, Error> {
     if values.len() != limits.dimensions.get() || values.iter().any(|v| !v.is_finite()) {
-        return Err(EmbeddingCacheError::InvalidInput);
+        return Err(invalid_input());
     }
     // A bounded writer prevents expansion past the configured SQL payload budget.
     struct Writer {
@@ -240,29 +170,22 @@ pub(crate) fn encode_vector(
         bytes: Vec::new(),
         limit: limits.vector_json_bytes.get(),
     };
-    serde_json::to_writer(&mut writer, values).map_err(|_| EmbeddingCacheError::InvalidInput)?;
-    String::from_utf8(writer.bytes).map_err(|_| EmbeddingCacheError::InvalidInput)
+    serde_json::to_writer(&mut writer, values).map_err(|_| invalid_input())?;
+    String::from_utf8(writer.bytes).map_err(|_| invalid_input())
 }
 
-pub(crate) fn decode_vector(
-    json: &str,
-    limits: EmbeddingCacheLimits,
-    check: &mut dyn FnMut() -> Result<(), ControlError>,
-) -> Result<Vec<f32>, EmbeddingCacheError> {
+fn decode_vector(json: &str, limits: EmbeddingCacheLimits) -> Result<Vec<f32>, Error> {
     if json.len() > limits.vector_json_bytes.get() {
-        return Err(EmbeddingCacheError::ReadLimitExceeded);
+        return Err(too_large());
     }
-    struct Seed<'a> {
-        count: usize,
-        check: &'a mut dyn FnMut() -> Result<(), ControlError>,
-    }
-    impl<'de> DeserializeSeed<'de> for Seed<'_> {
+    struct Seed(usize);
+    impl<'de> DeserializeSeed<'de> for Seed {
         type Value = Vec<f32>;
         fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
             d.deserialize_seq(self)
         }
     }
-    impl<'de> Visitor<'de> for Seed<'_> {
+    impl<'de> Visitor<'de> for Seed {
         type Value = Vec<f32>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("finite embedding vector")
@@ -270,34 +193,109 @@ pub(crate) fn decode_vector(
         fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self::Value, S::Error> {
             let mut values = Vec::new();
             values
-                .try_reserve_exact(self.count)
+                .try_reserve_exact(self.0)
                 .map_err(|_| de::Error::custom("embedding allocation failed"))?;
             while let Some(value) = seq.next_element::<f64>()? {
-                (self.check)().map_err(|_| de::Error::custom("embedding operation ended"))?;
                 let value = value as f32;
-                if values.len() == self.count || !value.is_finite() {
+                if values.len() == self.0 || !value.is_finite() {
                     return Err(de::Error::custom("invalid embedding vector"));
                 }
                 values.push(value);
             }
-            if values.len() != self.count {
+            if values.len() != self.0 {
                 return Err(de::Error::custom("invalid embedding width"));
             }
             Ok(values)
         }
     }
-    check()?;
     let mut decoder = serde_json::Deserializer::from_str(json);
-    let result = Seed {
-        count: limits.dimensions.get(),
-        check,
-    }
-    .deserialize(&mut decoder);
-    check()?;
-    let values = result.map_err(|_| EmbeddingCacheError::MalformedStored)?;
-    decoder
-        .end()
-        .map_err(|_| EmbeddingCacheError::MalformedStored)?;
-    check()?;
+    let values = Seed(limits.dimensions.get())
+        .deserialize(&mut decoder)
+        .map_err(|_| malformed())?;
+    decoder.end().map_err(|_| malformed())?;
     Ok(values)
+}
+
+static READ: Sql = Sql::new(
+    "SELECT provider,revision,model,input_type,embedding_json FROM embedding_cache \
+     WHERE compatibility_hash=$1 AND input_hash=$2",
+);
+static INSERT: Sql = Sql::with_mysql(
+    "INSERT INTO embedding_cache(compatibility_hash,input_hash,provider,revision,model,\
+     input_type,embedding_json) VALUES($1,$2,$3,$4,$5,$6,$7) \
+     ON CONFLICT(compatibility_hash,input_hash) DO NOTHING",
+    "INSERT IGNORE INTO embedding_cache(compatibility_hash,input_hash,provider,revision,model,\
+     input_type,embedding_json) VALUES($1,$2,$3,$4,$5,$6,$7)",
+);
+
+impl Control {
+    /// The cached vector of each key, in order; `None` for a miss. A stored entry that is
+    /// malformed or too large is an error, never a miss.
+    pub async fn read_embeddings(
+        &self,
+        limits: EmbeddingCacheLimits,
+        keys: &[EmbeddingCacheKey],
+    ) -> Result<Vec<Option<Vec<f32>>>, Error> {
+        let limits = limits.validate()?;
+        check_count(keys.len(), limits)?;
+        let mut tx = self.db().read(self.deadline()).await?;
+        let mut values = Vec::with_capacity(keys.len());
+        for key in keys {
+            let (compatibility, input) = key.sql();
+            let Some(row) = tx.one(&READ, &[compatibility.into(), input.into()]).await? else {
+                values.push(None);
+                continue;
+            };
+            EmbeddingCacheProvenance {
+                provider: row.text(0)?,
+                revision: row.text(1)?,
+                model: row.text(2)?,
+                input_type: row.text(3)?,
+            }
+            .validate(limits)
+            .map_err(|_| malformed())?;
+            values.push(Some(decode_vector(row.text(4)?, limits)?));
+        }
+        tx.commit().await?;
+        Ok(values)
+    }
+
+    /// Stores new entries; an existing entry for a key is never overwritten.
+    pub async fn insert_embeddings(
+        &self,
+        limits: EmbeddingCacheLimits,
+        entries: &[EmbeddingCacheEntry<'_>],
+    ) -> Result<EmbeddingCacheWrite, Error> {
+        let limits = limits.validate()?;
+        check_count(entries.len(), limits)?;
+        let mut rows = Vec::with_capacity(entries.len());
+        for entry in entries {
+            entry.provenance.validate(limits)?;
+            let (compatibility, input) = entry.key.sql();
+            let p = entry.provenance;
+            rows.push([
+                Value::from(compatibility),
+                input.into(),
+                p.provider.into(),
+                p.revision.into(),
+                p.model.into(),
+                p.input_type.into(),
+                encode_vector(entry.vector, limits)?.into(),
+            ]);
+        }
+        let mut tx = self.db().write(self.deadline()).await?;
+        let mut inserted = 0;
+        for row in &rows {
+            let changed = tx.exec(&INSERT, row).await?;
+            if changed > 1 {
+                return Err(Error::storage());
+            }
+            inserted += changed as usize;
+        }
+        tx.commit().await?;
+        Ok(EmbeddingCacheWrite {
+            inserted,
+            unchanged: entries.len() - inserted,
+        })
+    }
 }

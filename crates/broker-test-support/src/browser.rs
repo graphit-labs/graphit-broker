@@ -1,6 +1,10 @@
 //! Real owned TLS authorization-code issuer used by browser login contracts.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use broker_control::{BrokerAccessIssuer, IssuedUpstreamAuthorization};
+use broker_control::{
+    BrokerAccessIssuer, IssuedUpstreamAuthorization, UpstreamAccessPolicy, UpstreamBearerVerifier,
+    UpstreamBrowserClaimsSource, UpstreamBrowserClient, UpstreamClaimSelectors,
+    UpstreamProviderConfig, UpstreamReadLimits,
+};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Response, StatusCode,
@@ -638,4 +642,87 @@ impl Drop for BrowserIssuer {
             let _ = stop.send(());
         }
     }
+}
+
+// The Broker's view of a BrowserIssuer: its public browser client and trust settings.
+fn n(value: usize) -> std::num::NonZeroUsize {
+    std::num::NonZeroUsize::new(value).unwrap()
+}
+/// A public browser client of the Broker at the issuer.
+pub fn client(id: &str) -> UpstreamBrowserClient {
+    UpstreamBrowserClient {
+        display_name: id.into(),
+        client_id: id.into(),
+        client_secret: None,
+        redirect_url: "https://broker.example/oauth/oidc/callback".into(),
+        scopes: vec!["profile".into(), "email".into()],
+        require_nonce: true,
+        claims_source: UpstreamBrowserClaimsSource::IdToken,
+        id_token_additional_audiences: vec![],
+    }
+}
+/// Registers `id` as a public client at the issuer.
+pub fn register(issuer: &BrowserIssuer, id: &str) {
+    issuer.register(ClientRegistration {
+        id: id.into(),
+        secret: None,
+        redirect: client(id).redirect_url.clone(),
+        auth: ClientAuth::Public,
+    });
+}
+/// The upstream provider `external` with `selector` as its role claim.
+pub fn configured(
+    issuer: &BrowserIssuer,
+    clients: Vec<UpstreamBrowserClient>,
+    selector: Option<&str>,
+) -> UpstreamProviderConfig {
+    UpstreamProviderConfig {
+        id: "external".into(),
+        issuer: issuer.issuer.clone(),
+        audiences: vec!["graphit-broker-resource".into()],
+        required_scopes: vec![],
+        allowed_algorithms: vec![jsonwebtoken::Algorithm::EdDSA],
+        access_policy: UpstreamAccessPolicy::ResourceAudience {
+            id_token_audiences: vec!["public".into(), "other".into()],
+        },
+        predicates: vec![],
+        claims: UpstreamClaimSelectors {
+            subject: "mapped_subject".into(),
+            username: "preferred_username".into(),
+            name: Some("name".into()),
+            email: Some("email".into()),
+            organization: Some("organization.id".into()),
+            teams: Some("$.groups[*].name".into()),
+            roles: selector.map(str::to_owned),
+            scope: "scope".into(),
+        },
+        limits: UpstreamReadLimits {
+            token_bytes: n(16384),
+            response_bytes: n(65536),
+            keys: n(16),
+            selector_bytes: n(512),
+            claim_string_bytes: n(2048),
+            profile_json_bytes: n(8192),
+            teams: n(32),
+        },
+        request_timeout: Duration::from_secs(5),
+        cache_max_age: Duration::from_secs(300),
+        min_refresh_interval: Duration::from_millis(10),
+        allow_loopback_http: false,
+        trusted_ca_pem: Some(issuer.ca.clone()),
+        browser_clients: clients,
+    }
+}
+/// Upstream trust in `issuer` for the Broker at `https://broker.example`.
+pub fn verifier(
+    issuer: &BrowserIssuer,
+    clients: Vec<UpstreamBrowserClient>,
+    selector: Option<&str>,
+) -> UpstreamBearerVerifier {
+    UpstreamBearerVerifier::new(
+        "https://broker.example",
+        n(16384),
+        vec![configured(issuer, clients, selector)],
+    )
+    .unwrap()
 }

@@ -555,10 +555,8 @@ struct Oidc {
 pub(crate) struct PreparedOidc {
     pub request_timeout: Duration,
     pub body_bytes: NonZeroUsize,
-    pub issuer: Arc<BrokerAccessIssuer>,
-    pub authorization: Arc<OidcAuthorizationPolicy>,
-    pub policy: Arc<OidcTokenExchangePolicy>,
-    pub device: Arc<DeviceAuthorizationPolicy>,
+    /// The provider settings for the shared `Control`; taken once at startup.
+    pub provider: Option<broker_control::Oidc>,
     pub device_verification_uri: String,
     pub http: OidcTokenHttpConfig,
     pub registration_http: OidcRegistrationHttpConfig,
@@ -689,10 +687,12 @@ impl Oidc {
         Ok(PreparedOidc {
             request_timeout: self.request_timeout.ok_or_else(required)?.0,
             body_bytes: self.body_bytes,
-            issuer: Arc::new(issuer),
-            authorization: Arc::new(authorization),
-            policy: Arc::new(policy),
-            device: Arc::new(device),
+            provider: Some(broker_control::Oidc {
+                authorization,
+                tokens: policy,
+                issuer,
+                device: Some(device),
+            }),
             device_verification_uri,
             http,
             registration_http,

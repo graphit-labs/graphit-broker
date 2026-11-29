@@ -235,7 +235,7 @@ async fn broker_oidc_revocation_http_contract() {
     );
     let check =
         BrokerAccessVerifier::new(&origin, AUDIENCE, None, issuer.jwks(), n(16384)).unwrap();
-    assert!(check.verify(access, &[], deadline()).is_ok());
+    assert!(check.verify(access, &[]).is_ok());
     let refreshed = http::post(
         address,
         form(&[
@@ -273,7 +273,7 @@ async fn broker_oidc_revocation_http_contract() {
     assert_eq!(http::value(denied).await["error"], "invalid_grant");
     assert!(
         check
-            .verify(refreshed["access_token"].as_str().unwrap(), &[], deadline())
+            .verify(refreshed["access_token"].as_str().unwrap(), &[])
             .is_ok()
     );
     http::stop(child).await;

@@ -1,5 +1,8 @@
-//! SDK metadata admission for public dynamic OAuth clients.
-use crate::{ControlError, OidcAuthorizationPolicy, oidc_authorization::ClientData};
+//! Dynamic registration (RFC 7591) of public OAuth clients.
+use crate::{
+    Control, ControlError, OidcAuthorizationPolicy, db::Sql, flow::now,
+    oidc_authorization::ClientData,
+};
 use openidconnect::{
     ClientId, ClientName, LocalizedClaim, RedirectUrl, ResponseTypes,
     core::{
@@ -186,6 +189,64 @@ impl Registration {
         })
     }
 }
+impl From<OidcRegistrationError> for crate::Error {
+    fn from(error: OidcRegistrationError) -> Self {
+        match error {
+            Error::Disabled => Self::not_found("not_found", "dynamic registration is disabled"),
+            Error::InvalidMetadata => {
+                Self::invalid("invalid_client_metadata", "invalid client metadata")
+            }
+            Error::Random => crate::oidc::random(),
+            Error::Control(error) => error.into(),
+        }
+    }
+}
+
+static INSERT_CLIENT: Sql = Sql::new(
+    "INSERT INTO oauth_dynamic_clients(client_id,client_name,redirect_uris_json,scopes_json,\
+     application_type,created_at) VALUES($1,$2,$3,$4,$5,$6)",
+);
+impl Control {
+    /// Whether dynamic client registration is offered.
+    pub fn oidc_registration_enabled(&self) -> bool {
+        self.oidc_settings()
+            .is_some_and(|oidc| oidc.authorization.dynamic_registration)
+    }
+    /// Registers a public client from its JSON metadata and returns its new client ID.
+    pub async fn register_oidc_client(
+        &self,
+        raw: &[u8],
+    ) -> Result<RegisteredOidcClient, crate::Error> {
+        let policy = &self.oidc()?.authorization;
+        if !policy.dynamic_registration {
+            return Err(Error::Disabled.into());
+        }
+        let registration = Registration::parse(raw, policy)?;
+        let (redirects, scopes) = registration.columns(policy)?;
+        let id = crate::oidc::secret()?;
+        if id.as_str() == policy.cli_client_id {
+            return Err(Error::Random.into());
+        }
+        let created_at = now()?;
+        let response = registration.response(id.to_string(), created_at)?;
+        let mut tx = self.db().write(self.deadline()).await?;
+        tx.exec(
+            &INSERT_CLIENT,
+            &[
+                id.as_str().into(),
+                registration.name.as_str().into(),
+                redirects.into(),
+                scopes.into(),
+                if registration.native { "native" } else { "web" }.into(),
+                created_at.into(),
+            ],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(response)
+    }
+}
+
 /// Public metadata released only after a confirmed SQL COMMIT.
 #[derive(Serialize)]
 pub struct RegisteredOidcClient {

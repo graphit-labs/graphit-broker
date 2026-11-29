@@ -5,8 +5,8 @@ use axum::{
     response::Response,
 };
 use broker_control::{
-    ControlError, DeviceConsent, DeviceError, LocalAuthStage, LocalCaptchaChallenge,
-    LocalCaptchaProvider, LoginError, OidcTokenExchangeError as Protocol, PendingLocalAuth,
+    ControlError, DeviceConsent, ErrorKind, LocalAuthStage, LocalCaptchaChallenge,
+    LocalCaptchaProvider, LoginError, PendingLocalAuth,
 };
 use minijinja::{AutoEscape, Environment, context};
 use std::time::{Duration, Instant};
@@ -92,7 +92,7 @@ impl Views {
             .as_ref()
             .map(|r| r.iter().collect())
             .unwrap_or_default();
-        let secret = consent.secret(end)?;
+        let secret = consent.secret()?;
         let response = self.render(
             context! {title=>"Review device sign-in", stage=>"consent",
             user_code=>display(consent.user_code()), client=>consent.client_id(), codes=>codes,
@@ -101,7 +101,7 @@ impl Views {
             None,
             end,
         )?;
-        consent.secret(end)?;
+        consent.secret()?;
         Ok(response)
     }
     pub fn decided(&self, allow: bool, end: Instant) -> Result<Response, Error> {
@@ -140,16 +140,35 @@ fn display(code: &str) -> String {
         code.to_owned()
     }
 }
-fn control(c: ControlError) -> (StatusCode, &'static str, Option<Duration>) {
-    match c {
-        ControlError::Deadline => (
+fn failed(e: &broker_control::Error) -> (StatusCode, &'static str, Option<Duration>) {
+    match (e.kind, e.code) {
+        (_, "invalid_client") => (
+            StatusCode::UNAUTHORIZED,
+            "This device request does not match the application. Start again from your device.",
+            None,
+        ),
+        (
+            _,
+            "expired_token" | "access_denied" | "invalid_request" | "invalid_grant"
+            | "invalid_scope",
+        ) => (
+            StatusCode::BAD_REQUEST,
+            "This device request is invalid or expired. Start again from your device.",
+            None,
+        ),
+        (_, "deadline") => (
             StatusCode::GATEWAY_TIMEOUT,
             "Sign-in took too long. Start again from your device.",
             None,
         ),
-        ControlError::OutcomeUncertain => (
+        (_, "outcome_uncertain") => (
             StatusCode::SERVICE_UNAVAILABLE,
             "The result could not be confirmed. Start again from your device.",
+            None,
+        ),
+        (ErrorKind::Internal, _) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Device sign-in could not continue. Start again from your device.",
             None,
         ),
         _ => (
@@ -173,10 +192,7 @@ fn detail(e: &Error) -> (StatusCode, &'static str, Option<Duration>) {
             "Check the device code and sign-in fields, then try again.",
             None,
         ),
-        Error::Control(c) | Error::Device(DeviceError::Protocol(Protocol::Control(c))) => {
-            control(*c)
-        }
-        Error::Login(LoginError::Failed(e)) => control(ControlError::from(e.clone())),
+        Error::Failed(e) | Error::Login(LoginError::Failed(e)) => failed(e),
         Error::Login(LoginError::RateLimited(d)) => limited(*d),
         Error::Login(LoginError::CaptchaRequired(_)) => (
             StatusCode::FORBIDDEN,
@@ -191,27 +207,6 @@ fn detail(e: &Error) -> (StatusCode, &'static str, Option<Duration>) {
         Error::Login(LoginError::InvalidPassword) => (
             StatusCode::BAD_REQUEST,
             "Choose a different password with at least 15 characters and confirm it exactly.",
-            None,
-        ),
-        Error::Device(DeviceError::Protocol(Protocol::InvalidClient)) => (
-            StatusCode::UNAUTHORIZED,
-            "This device request does not match the application. Start again from your device.",
-            None,
-        ),
-        Error::Device(
-            DeviceError::ExpiredToken
-            | DeviceError::AccessDenied
-            | DeviceError::Protocol(
-                Protocol::InvalidRequest | Protocol::InvalidGrant | Protocol::InvalidScope,
-            ),
-        ) => (
-            StatusCode::BAD_REQUEST,
-            "This device request is invalid or expired. Start again from your device.",
-            None,
-        ),
-        Error::Device(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Device sign-in could not continue. Start again from your device.",
             None,
         ),
     }

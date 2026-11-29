@@ -116,7 +116,6 @@ async fn denied(response: Response, status: u16, code: &str) {
     }
 }
 async fn access(f: &CookieFixture, client: &Client, addr: SocketAddr) -> Zeroizing<String> {
-    let original = deadline();
     let policy = OidcAuthorizationPolicy::new(
         OidcAuthorizationConfiguration {
             cli_client_id: "graphit-cli".into(),
@@ -129,24 +128,21 @@ async fn access(f: &CookieFixture, client: &Client, addr: SocketAddr) -> Zeroizi
         OidcAuthorizationLimits::new(n(8192), n(8192)).unwrap(),
     )
     .unwrap();
-    let service = f.store.oidc_authorization_service(&f.digester, &policy);
+    let service = broker_test_support::oidc::authorizations(f.store.control(None), policy);
     let pending = service
-        .create(
-            OidcAuthorizationInput {
-                client_id: "graphit-cli",
-                redirect_uri: "http://localhost:49152/oauth/callback",
-                response_type: "code",
-                scope: "openid profile email",
-                state: "cookie-native-coexist",
-                nonce: "cookie-native-coexist",
-                code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
-                code_challenge_method: "S256",
-                response_mode: Some("query"),
-                resources: &[],
-                prompts: &[],
-            },
-            original,
-        )
+        .create_oidc_authorization(OidcAuthorizationInput {
+            client_id: "graphit-cli",
+            redirect_uri: "http://localhost:49152/oauth/callback",
+            response_type: "code",
+            scope: "openid profile email",
+            state: "cookie-native-coexist",
+            nonce: "cookie-native-coexist",
+            code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
+            code_challenge_method: "S256",
+            response_mode: Some("query"),
+            resources: &[],
+            prompts: &[],
+        })
         .await
         .unwrap();
     let login = f
@@ -155,10 +151,9 @@ async fn access(f: &CookieFixture, client: &Client, addr: SocketAddr) -> Zeroizi
         ))
         .await;
     let code = service
-        .complete(
+        .complete_oidc_authorization(
             pending.request(),
             PreparedOidcLogin::try_from(login).unwrap(),
-            original,
         )
         .await
         .unwrap();

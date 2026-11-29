@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
-use broker_control::{Accept, Control, Error, Principal};
+use broker_control::{Accept, Control, Error, ErrorKind, Principal};
 use graphit_core::file_lock::Cancellation;
 use headers::{Authorization, Header, authorization::Bearer};
 use serde::Serialize;
@@ -151,6 +151,23 @@ pub(crate) fn challenge(mut response: Response, value: &'static str) -> Response
         .headers_mut()
         .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(value));
     response
+}
+
+/// The OAuth error response for `error`: a refusal keeps its code and status, a deadline is
+/// 504 and a closed store or unknown commit 503 `temporarily_unavailable`, anything else is
+/// 500 `server_error`. Never cached.
+pub(crate) fn oauth_failure(error: &Error) -> Response {
+    let (status, code) = match (error.kind, error.code) {
+        (_, "deadline") => (StatusCode::GATEWAY_TIMEOUT, "temporarily_unavailable"),
+        (_, "closed" | "outcome_uncertain") => {
+            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
+        }
+        (ErrorKind::Unavailable | ErrorKind::Internal, _) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "server_error")
+        }
+        (_, code) => (error.status(), code),
+    };
+    no_store(oauth_error(status, code))
 }
 
 #[derive(Serialize)]

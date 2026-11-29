@@ -752,7 +752,7 @@ pub(crate) fn preserve_federated_request(raw: &str) -> Result<bool, Error> {
             p.format == "rust-broker-authorization-v1"
                 && p.phase == "authorized"
                 && p.principal.issuer != "local"
-                && crate::oidc_access_grant::canonical(p.principal.issuer.as_ref())
+                && crate::oidc_principal::canonical(p.principal.issuer.as_ref())
                 && p.principal.auth_method == "oidc"
                 && p.principal.local_user_revision == 0
         }),

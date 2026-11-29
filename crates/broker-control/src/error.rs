@@ -244,6 +244,25 @@ impl IntoResponse for Error {
     }
 }
 
+/// The shared failure for the flows that still speak `ControlError`.
+impl From<ControlError> for Error {
+    fn from(error: ControlError) -> Self {
+        match error {
+            ControlError::Deadline => Self::deadline(),
+            ControlError::OutcomeUncertain => Self::outcome_uncertain(),
+            ControlError::Closed => Self::closed(),
+            ControlError::Clock => Self::internal("clock", "invalid system clock"),
+            ControlError::Configuration => {
+                Self::internal("configuration", "invalid broker configuration")
+            }
+            ControlError::Connection => {
+                Self::unavailable("connection", "database connection failed")
+            }
+            _ => Self::storage(),
+        }
+    }
+}
+
 /// Bridges the new database layer to the stores that still speak `ControlError`.
 impl From<Error> for ControlError {
     fn from(error: Error) -> Self {

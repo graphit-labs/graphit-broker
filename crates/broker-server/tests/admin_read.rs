@@ -114,7 +114,7 @@ async fn broker_admin_projects_http_contract() {
         n(8192),
     )
     .unwrap();
-    configured.verify(&jwt, &[], deadline()).unwrap();
+    configured.verify(&jwt, &[]).unwrap();
     // Current SQL attributes replace stale LOCAL JWT profile fields.
     h.f.admin.execute("UPDATE public.local_users SET organization='current' WHERE username='alice'; INSERT INTO public.resource_grants(id,name,access_kind,principal,s3_route,created_at,updated_at) VALUES('current','current','organization','current','',0,0); INSERT INTO public.grant_capabilities(grant_id,value) VALUES('current','hub'); INSERT INTO public.grant_projects(grant_id,value) VALUES('current','01M1YEAE1WYMWG9KJKV1XQC4T5')").await.unwrap();
     let value = document(h.request("projects", Method::GET, None, Some(&jwt)).await).await;

@@ -1,13 +1,12 @@
 use broker_control::{
-    BrokerAccessIssuer, FlowLimits, LocalAuthPolicy, LocalAuthStep, LocalCaptcha,
+    BrokerAccessIssuer, Control, FlowLimits, LocalAuthPolicy, LocalAuthStep, LocalCaptcha,
     LocalCaptchaConfiguration, LocalCaptchaProvider, LocalMfaAttemptLimiter, LocalMfaAttemptPolicy,
-    LocalPasswordAdmission, LocalPasswordAdmissionPolicy, LocalPasswordEngine,
+    LocalPasswordAdmission, LocalPasswordAdmissionPolicy, LocalPasswordEngine, Oidc,
     OidcAuthorizationConfiguration, OidcAuthorizationLimits, OidcAuthorizationPolicy,
     OidcTokenExchangePolicy, SqliteControlConfig, SqliteControlStore,
 };
 use broker_presence::{
-    OidcBrowserHttpConfig, OidcTokenHttpConfig, sqlite_local_oidc_browser_router,
-    sqlite_local_oidc_token_router,
+    OidcBrowserHttpConfig, OidcTokenHttpConfig, oidc_browser_router, oidc_token_router,
 };
 use broker_security::{
     CredentialDigester, DigestLimits, LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher,
@@ -132,9 +131,8 @@ struct Fixture {
     store: Arc<SqliteControlStore>,
     db: Connection,
     runtime: Arc<broker_control::LocalLogin>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    tokens: Arc<OidcTokenExchangePolicy>,
-    issuer: Arc<BrokerAccessIssuer>,
+    key: Vec<u8>,
+    issuer: BrokerAccessIssuer,
 }
 impl Fixture {
     async fn new(mfa: bool, change: bool, captcha: bool) -> Self {
@@ -218,37 +216,44 @@ impl Fixture {
             )
             .unwrap(),
         );
-        let authorization = Arc::new(
-            OidcAuthorizationPolicy::new(
-                OidcAuthorizationConfiguration {
-                    cli_client_id: "graphit-cli".into(),
-                    cli_redirect_path: "/oauth/callback".into(),
-                    api_audience: AUDIENCE.into(),
-                    accepted_resources: vec![RESOURCE.into()],
-                    dynamic_registration: true,
-                    authorization_ttl: Duration::from_secs(60),
-                },
-                OidcAuthorizationLimits::new(n(8192), n(8192)).unwrap(),
-            )
-            .unwrap(),
-        );
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-        let issuer = Arc::new(
-            BrokerAccessIssuer::new(ISSUER, AUDIENCE, "sqlite-browser-key", &key.serialize_der())
-                .unwrap(),
-        );
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
+            .unwrap()
+            .serialize_der();
         Self {
             _temp: temp,
             store,
             db,
             runtime,
-            authorization,
-            tokens: Arc::new(
-                OidcTokenExchangePolicy::new(Duration::from_secs(600), Duration::from_secs(86400))
-                    .unwrap(),
-            ),
-            issuer,
+            issuer: BrokerAccessIssuer::new(ISSUER, AUDIENCE, "sqlite-browser-key", &key).unwrap(),
+            key,
         }
+    }
+    /// The provider over the store.
+    fn control(&self) -> Arc<Control> {
+        let authorization = OidcAuthorizationPolicy::new(
+            OidcAuthorizationConfiguration {
+                cli_client_id: "graphit-cli".into(),
+                cli_redirect_path: "/oauth/callback".into(),
+                api_audience: AUDIENCE.into(),
+                accepted_resources: vec![RESOURCE.into()],
+                dynamic_registration: true,
+                authorization_ttl: Duration::from_secs(60),
+            },
+            OidcAuthorizationLimits::new(n(8192), n(8192)).unwrap(),
+        )
+        .unwrap();
+        let oidc = Oidc {
+            authorization,
+            tokens: OidcTokenExchangePolicy::new(
+                Duration::from_secs(600),
+                Duration::from_secs(86400),
+            )
+            .unwrap(),
+            issuer: BrokerAccessIssuer::new(ISSUER, AUDIENCE, "sqlite-browser-key", &self.key)
+                .unwrap(),
+            device: None,
+        };
+        Arc::new(self.store.control(None).with_oidc(oidc).unwrap())
     }
     fn count(&self, sql: &str) -> i64 {
         self.db.query_row(sql, [], |r| r.get(0)).unwrap()
@@ -269,11 +274,10 @@ impl Server {
         local: Option<Arc<broker_control::LocalLogin>>,
         timeout: Duration,
     ) -> Self {
-        let router = sqlite_local_oidc_browser_router(
-            Arc::new(f.store.control(None)),
-            f.store.clone(),
+        let control = f.control();
+        let router = oidc_browser_router(
+            control.clone(),
             OidcBrowserHttpConfig {
-                authorization: f.authorization.clone(),
                 body_bytes: n(8192),
                 request_timeout: timeout,
                 cookie_secure: true,
@@ -281,16 +285,10 @@ impl Server {
             local,
         )
         .unwrap()
-        .merge(
-            sqlite_local_oidc_token_router(
-                f.store.clone(),
-                f.issuer.clone(),
-                f.authorization.clone(),
-                f.tokens.clone(),
-                OidcTokenHttpConfig::new(timeout, n(8192)).unwrap(),
-            )
-            .unwrap(),
-        );
+        .merge(oidc_token_router(
+            control,
+            OidcTokenHttpConfig::new(timeout, n(8192)).unwrap(),
+        ));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, rx) = oneshot::channel();
@@ -942,24 +940,21 @@ async fn sqlite_public_oidc_browser_forms_targets_and_disabled() {
         .get(&format!("{path}&login_method=oidc&provider=absent"))
         .await
         .finite(503);
-    let service = f.store.browser_oidc_authorizations(f.authorization.clone());
-    let direct = service
-        .create(
-            broker_control::OidcAuthorizationInput {
-                client_id: CLIENT,
-                redirect_uri: REDIRECT,
-                response_type: "code",
-                scope: "openid",
-                state: "bad\0\r\nstate",
-                nonce: "browser nonce",
-                code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
-                code_challenge_method: "S256",
-                response_mode: Some("form_post"),
-                resources: &[RESOURCE],
-                prompts: &[],
-            },
-            end(),
-        )
+    let direct = f
+        .control()
+        .create_oidc_authorization(broker_control::OidcAuthorizationInput {
+            client_id: CLIENT,
+            redirect_uri: REDIRECT,
+            response_type: "code",
+            scope: "openid",
+            state: "bad\0\r\nstate",
+            nonce: "browser nonce",
+            code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
+            code_challenge_method: "S256",
+            response_mode: Some("form_post"),
+            resources: &[RESOURCE],
+            prompts: &[],
+        })
         .await
         .unwrap();
     let direct_path = format!("/oauth/login?id={}", direct.request());
@@ -982,11 +977,9 @@ async fn sqlite_public_oidc_browser_forms_targets_and_disabled() {
     );
     assert_eq!(f.count("SELECT count(*) FROM local_tokens"), 0);
     assert!(matches!(
-        sqlite_local_oidc_browser_router(
-            Arc::new(f.store.control(None)),
-            f.store.clone(),
+        oidc_browser_router(
+            f.control(),
             OidcBrowserHttpConfig {
-                authorization: f.authorization.clone(),
                 body_bytes: n(8192),
                 request_timeout: Duration::ZERO,
                 cookie_secure: true
@@ -1049,7 +1042,8 @@ async fn sqlite_public_oidc_browser_current_identity_and_time() {
         ))
         .await
         .finite(504);
-    short.get(&path).await.finite(504);
+    // The login page reads a snapshot; a writer never delays it.
+    assert_eq!(short.get(&path).await.status, StatusCode::OK);
     f.db.execute_batch("ROLLBACK").unwrap();
     assert_eq!(f.count("SELECT count(*) FROM oidc_auth_requests"), before);
     let expiring = server.authorize("query").await;
@@ -1058,13 +1052,9 @@ async fn sqlite_public_oidc_browser_current_identity_and_time() {
         [utc() + 200_000],
     )
     .unwrap();
-    f.db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let release = async {
-        tokio::time::sleep(Duration::from_millis(350)).await;
-        f.db.execute_batch("ROLLBACK").unwrap();
-    };
-    let (response, ()) = tokio::join!(server.get(&expiring), release);
-    response.finite(400);
+    // An expired pending request no longer loads.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    server.get(&expiring).await.finite(400);
     assert_eq!(
         f.count("SELECT count(*) FROM oidc_auth_requests WHERE code_hash IS NOT NULL"),
         0

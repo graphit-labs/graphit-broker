@@ -86,13 +86,10 @@ fn sdk_key_owner_public_jwks_and_real_verifier_roundtrip() {
     assert_eq!(header.alg, Algorithm::EdDSA);
     assert_eq!(header.kid.as_deref(), Some("configured-kid"));
     let verifier = verifier(&owner, RESOURCE);
-    let proof = verifier
-        .verify(&token, &["openid".into()], deadline())
-        .unwrap();
-    assert_eq!(proof.issuer(), ISSUER);
-    assert_eq!(proof.subject(), "broker-subject");
-    assert_eq!(proof.client_id(), "web-client");
-    proof.check().unwrap();
+    let proof = verifier.verify(&token, &["openid".into()]).unwrap();
+    assert_eq!(proof.issuer, ISSUER);
+    assert_eq!(proof.subject, "broker-subject");
+    assert_eq!(proof.client_id, "web-client");
     let claims = claims(&owner, &token);
     assert_eq!(claims["token_use"], "access");
     assert_eq!(claims["jti"], "explicit-jti");
@@ -138,11 +135,11 @@ fn explicit_attributes_and_audience_deduplication_preserve_values() {
     assert_eq!(claims["groups"], serde_json::json!(groups));
     assert_eq!(claims["roles"], serde_json::json!(roles));
     let verifier = verifier(&owner, API);
-    let proof = verifier.verify(&token, &[], deadline()).unwrap();
-    assert_eq!(proof.username(), Some("operator"));
-    assert_eq!(proof.organization(), Some(""));
-    assert_eq!(proof.teams(), groups);
-    assert!(proof.scopes().is_empty());
+    let proof = verifier.verify(&token, &[]).unwrap();
+    assert_eq!(proof.username.as_deref(), Some("operator"));
+    assert_eq!(proof.organization.as_deref(), Some(""));
+    assert_eq!(proof.teams, groups);
+    assert!(proof.scopes.is_empty());
 }
 #[test]
 fn empty_username_remains_signed_and_verifier_normalizes_it() {
@@ -153,9 +150,10 @@ fn empty_username_remains_signed_and_verifier_normalizes_it() {
     assert_eq!(claims(&owner, &token)["preferred_username"], "");
     assert_eq!(
         verifier(&owner, RESOURCE)
-            .verify(&token, &[], deadline())
+            .verify(&token, &[])
             .unwrap()
-            .username(),
+            .username
+            .as_deref(),
         None
     );
 }
@@ -235,18 +233,18 @@ fn actual_signature_rejects_tampering_wrong_trust_and_wrong_resource() {
     tampered[offset] = if tampered[offset] == b'A' { b'B' } else { b'A' };
     assert_eq!(
         verifier
-            .verify(std::str::from_utf8(&tampered).unwrap(), &[], deadline())
+            .verify(std::str::from_utf8(&tampered).unwrap(), &[])
             .unwrap_err(),
         BrokerAccessError::InvalidToken
     );
     let other = owner_for_other_key();
     assert_eq!(
-        other.verify(&token, &[], deadline()).unwrap_err(),
+        other.verify(&token, &[]).unwrap_err(),
         BrokerAccessError::InvalidToken
     );
     assert_eq!(
         verifier_for_wrong_resource(&owner)
-            .verify(&token, &[], deadline())
+            .verify(&token, &[])
             .unwrap_err(),
         BrokerAccessError::InvalidToken
     );
@@ -284,10 +282,10 @@ fn emitted_access_expires_in_the_real_verifier() {
     data.expires_at = data.issued_at + 3;
     let token = owner.sign_access(data, deadline()).unwrap();
     let verifier = verifier(&owner, RESOURCE);
-    verifier.verify(&token, &[], deadline()).unwrap();
+    verifier.verify(&token, &[]).unwrap();
     std::thread::sleep(Duration::from_millis(3100));
     assert_eq!(
-        verifier.verify(&token, &[], deadline()).unwrap_err(),
+        verifier.verify(&token, &[]).unwrap_err(),
         BrokerAccessError::Expired
     );
 }
@@ -314,11 +312,9 @@ fn optional_resource_issues_api_only_without_inventing_a_target() {
         NonZeroUsize::new(8192).unwrap(),
     )
     .unwrap();
-    unbound.verify(&token, &[], deadline()).unwrap();
+    unbound.verify(&token, &[]).unwrap();
     assert_eq!(
-        verifier(&owner, RESOURCE)
-            .verify(&token, &[], deadline())
-            .unwrap_err(),
+        verifier(&owner, RESOURCE).verify(&token, &[]).unwrap_err(),
         BrokerAccessError::InvalidToken
     );
 }
@@ -371,9 +367,7 @@ fn id_token_uses_same_configured_key_and_binds_real_access_and_code() {
     );
     assert!(id.get("token_use").is_none());
     assert_eq!(
-        verifier(&owner, RESOURCE)
-            .verify(&token, &[], deadline())
-            .unwrap_err(),
+        verifier(&owner, RESOURCE).verify(&token, &[]).unwrap_err(),
         BrokerAccessError::InvalidToken
     );
     let mut without = make(Some(""));

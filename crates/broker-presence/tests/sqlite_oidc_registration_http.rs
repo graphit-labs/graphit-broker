@@ -3,10 +3,11 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use broker_control::{
-    FlowLimits, OIDC_REGISTRATION_BODY_BYTES, OidcAuthorizationConfiguration,
-    OidcAuthorizationLimits, OidcAuthorizationPolicy, SqliteControlConfig, SqliteControlStore,
+    BrokerAccessIssuer, FlowLimits, OIDC_REGISTRATION_BODY_BYTES, Oidc,
+    OidcAuthorizationConfiguration, OidcAuthorizationLimits, OidcAuthorizationPolicy,
+    OidcTokenExchangePolicy, SqliteControlConfig, SqliteControlStore,
 };
-use broker_presence::{OidcRegistrationHttpConfig, sqlite_oidc_registration_router};
+use broker_presence::{OidcRegistrationHttpConfig, oidc_registration_router};
 use broker_security::{CredentialDigester, DigestLimits};
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::{
@@ -84,9 +85,30 @@ impl Fixture {
                 .await
                 .unwrap(),
         );
-        let router: Router = sqlite_oidc_registration_router(
-            store.clone(),
-            Arc::new(policy(enabled)),
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
+            .unwrap()
+            .serialize_der();
+        let control = store
+            .control(None)
+            .with_oidc(Oidc {
+                authorization: policy(enabled),
+                tokens: OidcTokenExchangePolicy::new(
+                    Duration::from_secs(600),
+                    Duration::from_secs(86400),
+                )
+                .unwrap(),
+                issuer: BrokerAccessIssuer::new(
+                    "https://broker.example",
+                    "graphit-broker",
+                    "registration-key",
+                    &key,
+                )
+                .unwrap(),
+                device: None,
+            })
+            .unwrap();
+        let router: Router = oidc_registration_router(
+            Arc::new(control),
             OidcRegistrationHttpConfig::new(request_timeout).unwrap(),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -28,7 +28,7 @@ use oidc::{AUDIENCE, OidcFixture, RESOURCE, VERIFIER};
 use serde_json::{Value, json};
 use sqlx_core::connection::Connection;
 use sqlx_core::executor::Executor;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use support::{deadline, n};
 
 fn form(pairs: &[(&str, &str)]) -> String {
@@ -362,7 +362,7 @@ async fn broker_oidc_userinfo_local_http_contract() {
         .await
         .unwrap();
         expect_error(profile(&client, &origin, raw).await, 401, "invalid_token").await;
-        assert!(verify.verify(raw, &[], deadline()).is_ok());
+        assert!(verify.verify(raw, &[]).is_ok());
     }
     f.admin.execute("UPDATE public.local_users SET enabled=1,revision=1 WHERE subject='alice-subject'; DELETE FROM public.oauth_dynamic_clients WHERE client_id='web-client'").await.unwrap();
     assert_eq!(profile(&client, &origin, raw).await.status(), 200);
@@ -373,7 +373,7 @@ async fn broker_oidc_userinfo_local_http_contract() {
         .await
         .unwrap();
     expect_error(profile(&client, &origin, raw).await, 401, "invalid_token").await;
-    assert!(verify.verify(raw, &[], deadline()).is_ok());
+    assert!(verify.verify(raw, &[]).is_ok());
     http::stop(child).await;
     let disabled = config.replace(
         "  enabled: true\n  cli_client_id:",
@@ -413,7 +413,11 @@ async fn broker_oidc_userinfo_federated_http_contract() {
         .into(),
         ..Fault::default()
     });
-    let trust = federated::verifier(&upstream, vec![federated::client("public")], Some("roles"));
+    let trust = std::sync::Arc::new(federated::verifier(
+        &upstream,
+        vec![federated::client("public")],
+        Some("roles"),
+    ));
     let root = tempfile::tempdir().unwrap();
     let address = http::address();
     let origin = format!("http://{address}");
@@ -465,24 +469,8 @@ async fn broker_oidc_userinfo_federated_http_contract() {
     f.close().await;
 }
 
-async fn waiting(f: &mut OidcFixture, query: &str) {
-    let end = deadline();
-    loop {
-        f.admin
-            .execute("SELECT pg_stat_clear_snapshot()")
-            .await
-            .unwrap();
-        let blocked:bool=sqlx_core::query_scalar::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename='exchange_owner' AND query LIKE $1 AND wait_event_type='Lock')")
-            .bind(query).fetch_one(&mut f.admin).await.unwrap();
-        if blocked {
-            return;
-        }
-        assert!(Instant::now() < end, "real UserInfo SQL did not reach lock");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
 #[tokio::test]
-#[ignore = "native HTTP and real SQL failure, deadline and cancelled transaction"]
+#[ignore = "native HTTP and real SQL failures, and snapshot reads beside a writer"]
 async fn broker_oidc_userinfo_sql_outcomes() {
     let mut f = OidcFixture::new().await;
     let root = tempfile::tempdir().unwrap();
@@ -551,44 +539,8 @@ async fn broker_oidc_userinfo_sql_outcomes() {
         .unwrap();
     assert_eq!(head.status(), 405);
     assert_eq!(head.headers()["cache-control"], "no-store");
-    let pending = {
-        let client = client.clone();
-        let origin = origin.clone();
-        let raw = raw.to_owned();
-        tokio::spawn(async move { profile(&client, &origin, &raw).await })
-    };
-    waiting(&mut f, "SELECT token_hash,%").await;
-    expect_error(pending.await.unwrap(), 504, "temporarily_unavailable").await;
-    tx.rollback().await.unwrap();
-    // Drop an actual in-flight producer while SQL waits; its connection guard must release.
-    let mut tx = blocker.begin().await.unwrap();
-    sqlx_core::query::query(
-        "SELECT token_id FROM public.local_tokens WHERE token_id=$1 FOR UPDATE",
-    )
-    .bind(&jti)
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    let verifier = std::sync::Arc::new(
-        BrokerAccessVerifier::new(&origin, AUDIENCE, Some(RESOURCE), issuer.jwks(), n(16384))
-            .unwrap(),
-    );
-    let pending = {
-        let store = f.store.clone();
-        let policy = f.policy.clone();
-        let verifier = verifier.clone();
-        let raw = raw.to_owned();
-        tokio::spawn(async move {
-            store
-                .oidc_userinfo(&policy, &verifier)
-                .unwrap()
-                .profile(&raw, deadline())
-                .await
-        })
-    };
-    waiting(&mut f, "SELECT token_hash,%").await;
-    pending.abort();
-    assert!(pending.await.unwrap_err().is_cancelled());
+    // UserInfo reads a snapshot: a writer holding the token row never delays it.
+    assert_eq!(profile(&client, &origin, raw).await.status(), 200);
     tx.rollback().await.unwrap();
     blocker.close().await.unwrap();
     assert_eq!(profile(&client, &origin, raw).await.status(), 200);

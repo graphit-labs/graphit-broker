@@ -26,7 +26,7 @@ use broker_security::{LocalAuthBinding, LocalAuthPurpose, LocalMfaProtector};
 use broker_test_support::postgres as support;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, num::NonZeroU32, path::Path, time::Duration};
-use support::{deadline, n};
+use support::n;
 use zeroize::Zeroizing;
 
 fn configuration(address: SocketAddr, pg: u16) -> Value {
@@ -294,24 +294,22 @@ async fn broker_local_login_runtime_consumers_contract() {
         }
         let client = register(address).await;
         let policy = oidc::policy();
-        let authorization = f.store.browser_oidc_authorizations(&policy);
+        let authorization =
+            broker_test_support::oidc::authorizations(f.store.control(None), policy);
         let pending = authorization
-            .create(
-                OidcAuthorizationInput {
-                    client_id: &client,
-                    redirect_uri: "https://client.example/cb",
-                    response_type: "code",
-                    scope: "openid profile email offline_access",
-                    state: "literal runtime state café +%",
-                    nonce: "runtime nonce",
-                    code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
-                    code_challenge_method: "S256",
-                    response_mode: Some("query"),
-                    resources: &[oidc::RESOURCE],
-                    prompts: &[],
-                },
-                deadline(),
-            )
+            .create_oidc_authorization(OidcAuthorizationInput {
+                client_id: &client,
+                redirect_uri: "https://client.example/cb",
+                response_type: "code",
+                scope: "openid profile email offline_access",
+                state: "literal runtime state café +%",
+                nonce: "runtime nonce",
+                code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
+                code_challenge_method: "S256",
+                response_mode: Some("query"),
+                resources: &[oidc::RESOURCE],
+                prompts: &[],
+            })
             .await
             .unwrap();
         assert_eq!(pending.request().len(), 43);
@@ -325,10 +323,9 @@ async fn broker_local_login_runtime_consumers_contract() {
         .await;
         assert!(
             authorization
-                .complete(
+                .complete_oidc_authorization(
                     pending.request(),
-                    PreparedOidcLogin::try_from(completed).unwrap(),
-                    deadline()
+                    PreparedOidcLogin::try_from(completed).unwrap()
                 )
                 .await
                 .is_err()
@@ -340,10 +337,9 @@ async fn broker_local_login_runtime_consumers_contract() {
         )
         .await;
         let authorized = authorization
-            .complete(
+            .complete_oidc_authorization(
                 pending.request(),
                 PreparedOidcLogin::try_from(completed).unwrap(),
-                deadline(),
             )
             .await
             .unwrap();

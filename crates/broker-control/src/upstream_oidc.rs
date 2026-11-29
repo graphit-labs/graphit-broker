@@ -8,8 +8,8 @@ use UpstreamError as Error;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use browser::{
     IssuedUpstreamAuthorization, UpstreamBrowserClaimsSource, UpstreamBrowserClient,
-    UpstreamBrowserOption, UpstreamLoginCallback, UpstreamLoginError, UpstreamLoginFailure,
-    VerifiedUpstreamLogin,
+    UpstreamBrowserOption, UpstreamLogin, UpstreamLoginCallback, UpstreamLoginError,
+    UpstreamLoginFailure,
 };
 use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, decode,
@@ -229,8 +229,6 @@ struct Provider {
     cache: Mutex<Cache>,
     client: reqwest::Client,
 }
-pub(super) struct BrowserOwner;
-/// Owns configured issuers, cache and HTTP policy, never request-provided trust.
 /// The subject, display name and email an upstream provider asserted.
 pub struct SessionProfile {
     pub subject: String,
@@ -280,7 +278,6 @@ impl UpstreamError {
 }
 
 pub struct UpstreamBearerVerifier {
-    browser_owner: Arc<BrowserOwner>,
     native_issuer: String,
     providers: BTreeMap<String, Provider>,
     token_bytes: usize,
@@ -482,7 +479,6 @@ impl UpstreamBearerVerifier {
             }
         }
         Ok(Self {
-            browser_owner: Arc::new(BrowserOwner),
             native_issuer: native_issuer.into(),
             providers,
             token_bytes,
@@ -509,17 +505,13 @@ impl UpstreamBearerVerifier {
         &self,
         raw: &str,
         original: Instant,
-    ) -> Result<VerifiedUpstreamBearer, Error> {
+    ) -> Result<UpstreamBearer, Error> {
         deadline(original)?;
         let outcome = self.verify_selected(raw, original).await;
         deadline(original)?;
         outcome
     }
-    async fn verify_selected(
-        &self,
-        raw: &str,
-        original: Instant,
-    ) -> Result<VerifiedUpstreamBearer, Error> {
+    async fn verify_selected(&self, raw: &str, original: Instant) -> Result<UpstreamBearer, Error> {
         let issuer = locate(raw, self.token_bytes)?;
         let provider = self.providers.get(&issuer).ok_or_else(invalid)?;
         if raw.len() > provider.config.limits.token_bytes.get() {
@@ -726,51 +718,15 @@ impl fmt::Display for SdkHttpError {
 }
 impl std::error::Error for SdkHttpError {}
 
-pub(crate) struct VerifiedUpstreamBearer {
-    profile: SessionProfile,
-    issuer: String,
-    username: String,
-    organization: String,
-    teams: Vec<String>,
-    claim_roles: Option<Vec<String>>,
-    expires_at: SystemTime,
-    expires_mono: Instant,
-    original: Instant,
-}
-impl VerifiedUpstreamBearer {
-    pub(crate) fn profile(&self) -> &SessionProfile {
-        &self.profile
-    }
-    pub(crate) fn issuer(&self) -> &str {
-        &self.issuer
-    }
-    pub(crate) fn username(&self) -> &str {
-        &self.username
-    }
-    pub(crate) fn organization(&self) -> &str {
-        &self.organization
-    }
-    pub(crate) fn teams(&self) -> &[String] {
-        &self.teams
-    }
-    pub(crate) fn claim_roles(&self) -> Option<&[String]> {
-        self.claim_roles.as_deref()
-    }
-    pub(crate) fn expires_at(&self) -> SystemTime {
-        self.expires_at
-    }
-    pub(crate) fn check(&self) -> Result<(), Error> {
-        deadline(self.original)?;
-        if Instant::now() >= self.expires_mono || SystemTime::now() >= self.expires_at {
-            return Err(BrokerAccessError::Expired.into());
-        }
-        Ok(())
-    }
-}
-impl fmt::Debug for VerifiedUpstreamBearer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("VerifiedUpstreamBearer([REDACTED])")
-    }
+/// The profile of a verified upstream access token.
+pub(crate) struct UpstreamBearer {
+    pub(crate) profile: SessionProfile,
+    pub(crate) issuer: String,
+    pub(crate) username: String,
+    pub(crate) organization: String,
+    pub(crate) teams: Vec<String>,
+    pub(crate) claim_roles: Option<Vec<String>>,
+    pub(crate) expires_at: SystemTime,
 }
 #[derive(Serialize)]
 struct ProfileProjection<'a> {
@@ -789,7 +745,7 @@ impl Provider {
         header: Value,
         anchor: (SystemTime, Instant),
         original: Instant,
-    ) -> Result<VerifiedUpstreamBearer, Error> {
+    ) -> Result<UpstreamBearer, Error> {
         let l = self.config.limits;
         let cap = l.claim_string_bytes.get();
         if let UpstreamAccessPolicy::ResourceAudience { id_token_audiences } =
@@ -888,15 +844,11 @@ impl Provider {
         let expires_at = UNIX_EPOCH
             .checked_add(Duration::from_secs(exp))
             .ok_or_else(invalid)?;
-        let expires_mono = anchor
-            .1
-            .checked_add(
-                expires_at
-                    .duration_since(anchor.0)
-                    .map_err(|_| Error::Authentication(BrokerAccessError::Expired))?,
-            )
-            .ok_or_else(invalid)?;
-        let result = VerifiedUpstreamBearer {
+        deadline(original)?;
+        if SystemTime::now() >= expires_at {
+            return Err(BrokerAccessError::Expired.into());
+        }
+        Ok(UpstreamBearer {
             profile,
             issuer: self.config.issuer.clone(),
             username,
@@ -904,11 +856,7 @@ impl Provider {
             teams,
             claim_roles: roles,
             expires_at,
-            expires_mono,
-            original,
-        };
-        result.check()?;
-        Ok(result)
+        })
     }
 }
 

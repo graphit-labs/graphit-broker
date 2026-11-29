@@ -113,7 +113,7 @@ pub(super) async fn read(request: Request, cap: usize, end: Instant) -> Result<F
     fields.append(query.as_bytes(), true, post)?;
     let body = tokio::time::timeout_at(end.into(), to_bytes(body, cap - query.len()))
         .await
-        .map_err(|_| broker_control::ControlError::Deadline)?
+        .map_err(|_| broker_control::Error::deadline())?
         .map_err(|_| Error::Input(StatusCode::BAD_REQUEST))?;
     let body = Zeroizing::new(body.to_vec());
     if !body.is_empty() {

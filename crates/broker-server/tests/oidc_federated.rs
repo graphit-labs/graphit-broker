@@ -23,7 +23,7 @@ use browser::{BrowserIssuer, Fault};
 use federated as fed;
 use oidc::{AUDIENCE, OidcFixture, RESOURCE, VERIFIER};
 use serde_json::{Value, json};
-use support::{deadline, n};
+use support::n;
 
 fn body(code: &str, client: &str) -> String {
     let mut form = url::form_urlencoded::Serializer::new(String::new());
@@ -73,8 +73,16 @@ async fn broker_oidc_federated_http_contract() {
             ..Fault::default()
         });
     }
-    let v1 = fed::verifier(&first, vec![fed::client("public")], Some("roles"));
-    let v2 = fed::verifier(&second, vec![fed::client("public")], Some("roles"));
+    let v1 = std::sync::Arc::new(fed::verifier(
+        &first,
+        vec![fed::client("public")],
+        Some("roles"),
+    ));
+    let v2 = std::sync::Arc::new(fed::verifier(
+        &second,
+        vec![fed::client("public")],
+        Some("roles"),
+    ));
     let root = tempfile::tempdir().unwrap();
     let address = http::address();
     let signer = http::files(root.path(), &f.fixture.ca, &format!("http://{address}"));
@@ -200,7 +208,7 @@ async fn broker_oidc_federated_http_contract() {
     .unwrap();
     assert!(
         verify
-            .verify(issued["access_token"].as_str().unwrap(), &[], deadline())
+            .verify(issued["access_token"].as_str().unwrap(), &[])
             .is_ok()
     );
     let response = http::post(
@@ -252,7 +260,7 @@ async fn broker_oidc_federated_http_contract() {
     );
     assert!(
         verify
-            .verify(literal["access_token"].as_str().unwrap(), &[], deadline())
+            .verify(literal["access_token"].as_str().unwrap(), &[])
             .is_ok(),
         "HTTP literal identity remains a verifiable Broker bearer"
     );
@@ -282,7 +290,7 @@ async fn broker_oidc_federated_http_contract() {
     }
     assert!(
         verify
-            .verify(issued["access_token"].as_str().unwrap(), &[], deadline())
+            .verify(issued["access_token"].as_str().unwrap(), &[])
             .is_ok()
     );
     http::stop(child).await;

@@ -10,8 +10,7 @@ use axum::{
 };
 use broker_control::{
     Control, ControlError, Error, ErrorKind, FlowContinuation, FlowPurpose,
-    IssuedUpstreamAuthorization, OidcAuthorizationError, OidcAuthorizationPolicy,
-    PostgresControlStore, SqliteControlStore, UpstreamLoginCallback, UpstreamLoginError,
+    IssuedUpstreamAuthorization, OidcAuthorizationError, UpstreamLoginCallback, UpstreamLoginError,
     UpstreamLoginFailure, upstream_login_purpose_hint,
 };
 use headers::{Cookie, Header};
@@ -31,7 +30,6 @@ pub struct AdminUpstreamLoginHttpConfig {
     pub cookie: Option<AdminCookieHttpConfig>,
 }
 pub struct OidcUpstreamLoginHttpConfig {
-    pub authorization: Arc<OidcAuthorizationPolicy>,
     pub request_timeout: Duration,
 }
 pub struct UpstreamLoginHttpConfig {
@@ -42,35 +40,14 @@ pub struct UpstreamLoginHttpConfig {
     pub administration: Option<AdminUpstreamLoginHttpConfig>,
     pub oidc: Option<OidcUpstreamLoginHttpConfig>,
 }
-/// The store that holds OAuth authorization requests, for the OAuth half of the callback.
-enum LoginBackend {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
 struct LoginState {
     control: Arc<Control>,
-    store: LoginBackend,
     config: UpstreamLoginHttpConfig,
     renderer: Option<OAuthResponseRenderer>,
 }
+/// The upstream admin sign-in and the provider callback shared by admin and OAuth logins.
 pub fn upstream_login_router(
     control: Arc<Control>,
-    store: Arc<PostgresControlStore>,
-    config: UpstreamLoginHttpConfig,
-) -> Result<Router, ControlError> {
-    login_router(control, LoginBackend::Postgres(store), config)
-}
-/// The shared admin/OAuth upstream login over a SQLite store.
-pub fn sqlite_upstream_login_router(
-    control: Arc<Control>,
-    store: Arc<SqliteControlStore>,
-    config: UpstreamLoginHttpConfig,
-) -> Result<Router, ControlError> {
-    login_router(control, LoginBackend::Sqlite(store), config)
-}
-fn login_router(
-    control: Arc<Control>,
-    store: LoginBackend,
     config: UpstreamLoginHttpConfig,
 ) -> Result<Router, ControlError> {
     use crate::http::valid_timeout;
@@ -107,7 +84,6 @@ fn login_router(
     }
     Ok(router.with_state(Arc::new(LoginState {
         control,
-        store,
         config,
         renderer,
     })))
@@ -434,6 +410,18 @@ fn authorization_error(error: OidcAuthorizationError) -> LoginError {
         _ => LoginError::Control(ControlError::Storage),
     }
 }
+/// A failed authorization step of the OAuth half of the callback.
+fn failed(error: Error) -> LoginError {
+    match error.code {
+        "invalid_request" => LoginError::Input,
+        "invalid_client" | "invalid_redirect" | "invalid_login" => LoginError::State,
+        "deadline" => LoginError::Control(ControlError::Deadline),
+        "outcome_uncertain" => LoginError::Control(ControlError::OutcomeUncertain),
+        "closed" => LoginError::Control(ControlError::Closed),
+        "read_limit" => LoginError::Control(ControlError::IdentityLimitExceeded),
+        _ => LoginError::Control(ControlError::Storage),
+    }
+}
 fn callback_failure(
     state: &LoginState,
     purpose: Option<FlowPurpose>,
@@ -527,23 +515,13 @@ async fn callback(State(state): State<Arc<LoginState>>, request: Request) -> Res
                     UpstreamLoginFailure::ProviderError | UpstreamLoginFailure::InvalidIdentity
                 ) && let Some(FlowContinuation::OAuth { request_id, .. }) = error.continuation()
                 {
-                    let oidc = state.config.oidc.as_ref().ok_or(LoginError::Unavailable)?;
-                    let info = match &state.store {
-                        LoginBackend::Postgres(store) => {
-                            store
-                                .browser_oidc_authorizations(&oidc.authorization)
-                                .load(request_id, original)
-                                .await
-                        }
-                        LoginBackend::Sqlite(store) => {
-                            store
-                                .browser_oidc_authorizations(oidc.authorization.clone())
-                                .load(request_id, original)
-                                .await
-                        }
-                    }
-                    .map_err(authorization_error)?
-                    .ok_or(LoginError::State)?;
+                    state.config.oidc.as_ref().ok_or(LoginError::Unavailable)?;
+                    let info = state
+                        .control
+                        .load_oidc_authorization(request_id)
+                        .await
+                        .map_err(failed)?
+                        .ok_or(LoginError::State)?;
                     let target = info
                         .response_target(original)
                         .map_err(authorization_error)?;
@@ -585,22 +563,12 @@ async fn callback(State(state): State<Arc<LoginState>>, request: Request) -> Res
                 Ok(response)
             }
             FlowPurpose::OAuth => {
-                let oidc = state.config.oidc.as_ref().ok_or(LoginError::Unavailable)?;
-                let authorized = match &state.store {
-                    LoginBackend::Postgres(store) => {
-                        store
-                            .browser_oidc_authorizations(&oidc.authorization)
-                            .complete_upstream(proof, verifier, original)
-                            .await
-                    }
-                    LoginBackend::Sqlite(store) => {
-                        store
-                            .browser_oidc_authorizations(oidc.authorization.clone())
-                            .complete_upstream(proof, verifier.clone(), original)
-                            .await
-                    }
-                }
-                .map_err(authorization_error)?;
+                state.config.oidc.as_ref().ok_or(LoginError::Unavailable)?;
+                let authorized = state
+                    .control
+                    .complete_upstream_oidc_authorization(proof)
+                    .await
+                    .map_err(failed)?;
                 state
                     .renderer
                     .as_ref()
@@ -620,27 +588,4 @@ async fn callback(State(state): State<Arc<LoginState>>, request: Request) -> Res
     }
     privacy_headers(&mut response);
     response
-}
-
-/// OAuth-only SQLite callback composition. No administrative route or cookie policy.
-pub struct SqliteOidcUpstreamLoginHttpConfig {
-    pub input_bytes: NonZeroUsize,
-    pub cookie_secure: bool,
-    pub oidc: OidcUpstreamLoginHttpConfig,
-}
-pub fn sqlite_oidc_upstream_login_router(
-    control: Arc<Control>,
-    store: Arc<SqliteControlStore>,
-    config: SqliteOidcUpstreamLoginHttpConfig,
-) -> Result<Router, ControlError> {
-    sqlite_upstream_login_router(
-        control,
-        store,
-        UpstreamLoginHttpConfig {
-            input_bytes: config.input_bytes,
-            cookie_secure: config.cookie_secure,
-            administration: None,
-            oidc: Some(config.oidc),
-        },
-    )
 }

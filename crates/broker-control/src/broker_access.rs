@@ -1,5 +1,6 @@
 //! Local Broker access JWT authentication; PROJECT authorization remains separate.
 //! See [Broker tokens](../../../docs/authentication.md#tokens).
+use crate::{NativeClaims, error::Error};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, decode,
@@ -15,7 +16,7 @@ use std::{
     fmt,
     marker::PhantomData,
     num::NonZeroUsize,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,120 +128,103 @@ impl BrokerAccessVerifier {
         })
     }
 
-    /// Authenticate locally. This does not query SQL or grant PROJECT permission.
-    pub fn verify<'a>(
-        &'a self,
+    /// Verifies the signature, issuer, audience, lifetime and `required_scopes` of `raw`.
+    /// This does not query SQL or grant PROJECT permission.
+    pub fn verify(
+        &self,
         raw: &str,
         required_scopes: &[String],
-        original: Instant,
-    ) -> Result<VerifiedBrokerAccess<'a>, BrokerAccessError> {
-        self.verify_bound(raw, required_scopes, self.resource.as_deref(), original)
+    ) -> Result<NativeClaims, BrokerAccessError> {
+        self.verify_bound(raw, required_scopes, self.resource.as_deref())
     }
 
     /// Explicit OP operations verify the signed token and consult its stored grant.
-    pub(crate) fn verify_for_oidc_operation<'a>(
-        &'a self,
+    pub(crate) fn verify_for_oidc_operation(
+        &self,
         raw: &str,
-        original: Instant,
-    ) -> Result<VerifiedBrokerAccess<'a>, BrokerAccessError> {
-        self.verify_bound(raw, &[], None, original)
+    ) -> Result<NativeClaims, BrokerAccessError> {
+        self.verify_bound(raw, &[], None)
     }
 
     pub(crate) fn api_audience(&self) -> &str {
         &self.api_audience
     }
 
-    fn verify_bound<'a>(
-        &'a self,
+    fn verify_bound(
+        &self,
         raw: &str,
         required_scopes: &[String],
         resource: Option<&str>,
-        original: Instant,
-    ) -> Result<VerifiedBrokerAccess<'a>, BrokerAccessError> {
-        check_deadline(original)?;
-        let outcome = (|| {
-            if required_scopes
-                .iter()
-                .any(|s| s.trim().is_empty() || s.contains(' '))
-            {
-                return Err(BrokerAccessError::InvalidConfiguration);
-            }
-            let key = self.trusted_key(raw)?;
-            let anchor_mono = Instant::now();
-            let anchor_utc = SystemTime::now();
-            let now = anchor_utc
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| BrokerAccessError::InvalidToken)?
-                .as_secs();
-            let mut validation = Validation::new(Algorithm::EdDSA);
-            validation.leeway = 0;
-            validation.reject_tokens_expiring_in_less_than = 0;
-            validation.validate_nbf = true;
-            validation.set_required_spec_claims(&["iss", "sub", "aud", "exp"]);
-            validation.set_issuer(&[&self.issuer]);
-            validation.set_audience(&[&self.api_audience]);
-            let UniqueRoot(claims) = decode::<UniqueRoot<Claims>>(raw, key, &validation)
-                .map_err(|e| match e.kind() {
-                    ErrorKind::ExpiredSignature => BrokerAccessError::Expired,
-                    _ => BrokerAccessError::InvalidToken,
-                })?
-                .claims;
-            if claims.iss != self.issuer
-                || claims.sub.is_empty()
-                || claims.client_id.is_empty()
-                || claims.jti.is_empty()
-                || claims.token_use != "access"
-                || !claims.aud.valid_for(&self.api_audience, resource)
-                || claims.iat > now
-                || claims.exp <= claims.iat
-                || claims.nbf.is_some_and(|nbf| nbf > now)
-            {
-                return Err(BrokerAccessError::InvalidToken);
-            }
-            if claims.exp <= now {
-                return Err(BrokerAccessError::Expired);
-            }
-            let expires_at = UNIX_EPOCH
-                .checked_add(Duration::from_secs(claims.exp))
-                .ok_or(BrokerAccessError::InvalidToken)?;
-            let remaining = expires_at
-                .duration_since(anchor_utc)
-                .map_err(|_| BrokerAccessError::Expired)?;
-            let expires_mono = anchor_mono
-                .checked_add(remaining)
-                .ok_or(BrokerAccessError::InvalidToken)?;
-            let scopes: Vec<String> = claims
-                .scope
-                .split(' ')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
-            if !required_scopes
-                .iter()
-                .all(|required| scopes.iter().any(|s| s == required))
-            {
-                return Err(BrokerAccessError::InsufficientScope);
-            }
-            let result = VerifiedBrokerAccess {
-                verifier: self,
-                subject: claims.sub,
-                client_id: claims.client_id,
-                jti: claims.jti,
-                audience: claims.aud,
-                username: claims.preferred_username.filter(|s| !s.is_empty()),
-                organization: claims.organization,
-                teams: claims.groups,
-                scopes,
-                expires_at,
-                expires_mono,
-                original,
-            };
-            result.check()?;
-            Ok(result)
-        })();
-        // A rejected token cannot extend the captured request deadline either.
-        check_deadline(original)?;
-        outcome
+    ) -> Result<NativeClaims, BrokerAccessError> {
+        if required_scopes
+            .iter()
+            .any(|s| s.trim().is_empty() || s.contains(' '))
+        {
+            return Err(BrokerAccessError::InvalidConfiguration);
+        }
+        let key = self.trusted_key(raw)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| BrokerAccessError::InvalidToken)?
+            .as_secs();
+        let mut validation = Validation::new(Algorithm::EdDSA);
+        validation.leeway = 0;
+        validation.reject_tokens_expiring_in_less_than = 0;
+        validation.validate_nbf = true;
+        validation.set_required_spec_claims(&["iss", "sub", "aud", "exp"]);
+        validation.set_issuer(&[&self.issuer]);
+        validation.set_audience(&[&self.api_audience]);
+        let UniqueRoot(claims) = decode::<UniqueRoot<Claims>>(raw, key, &validation)
+            .map_err(|e| match e.kind() {
+                ErrorKind::ExpiredSignature => BrokerAccessError::Expired,
+                _ => BrokerAccessError::InvalidToken,
+            })?
+            .claims;
+        if claims.iss != self.issuer
+            || claims.sub.is_empty()
+            || claims.client_id.is_empty()
+            || claims.jti.is_empty()
+            || claims.token_use != "access"
+            || !claims.aud.valid_for(&self.api_audience, resource)
+            || claims.iat > now
+            || claims.exp <= claims.iat
+            || claims.nbf.is_some_and(|nbf| nbf > now)
+        {
+            return Err(BrokerAccessError::InvalidToken);
+        }
+        if claims.exp <= now {
+            return Err(BrokerAccessError::Expired);
+        }
+        let expires_at = UNIX_EPOCH
+            .checked_add(Duration::from_secs(claims.exp))
+            .ok_or(BrokerAccessError::InvalidToken)?;
+        let scopes: Vec<String> = claims
+            .scope
+            .split(' ')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !required_scopes
+            .iter()
+            .all(|required| scopes.iter().any(|s| s == required))
+        {
+            return Err(BrokerAccessError::InsufficientScope);
+        }
+        Ok(NativeClaims {
+            issuer: self.issuer.clone(),
+            subject: claims.sub,
+            client_id: claims.client_id,
+            jti: claims.jti,
+            audience: match claims.aud {
+                Audience::One(value) => vec![value],
+                Audience::Many(values) => values,
+            },
+            username: claims.preferred_username.filter(|s| !s.is_empty()),
+            organization: claims.organization,
+            teams: claims.groups,
+            scopes,
+            expires_at,
+        })
     }
     fn trusted_key(&self, raw: &str) -> Result<&DecodingKey, BrokerAccessError> {
         if raw.is_empty() || raw.len() > self.token_bytes.get() {
@@ -280,177 +264,81 @@ impl BrokerAccessVerifier {
     }
 
     /// A signed ID hint authorizes disposal only, including after ID expiry.
-    pub(crate) fn verify_end_session_hint(
-        &self,
-        raw: &str,
-        original: Instant,
-    ) -> Result<VerifiedEndSessionHint, crate::OidcTokenExchangeError> {
-        use crate::OidcTokenExchangeError as Error;
-        crate::oidc_authorization::guard_original(original)?;
-        let outcome = (|| {
-            let key = self.trusted_key(raw).map_err(|_| Error::InvalidRequest)?;
-            let mut validation = Validation::new(Algorithm::EdDSA);
-            validation.leeway = 0;
-            validation.reject_tokens_expiring_in_less_than = 0;
-            // Keep exp mandatory and typed; only its elapsed-time check differs.
-            validation.validate_exp = false;
-            validation.validate_nbf = true;
-            validation.set_required_spec_claims(&["iss", "sub", "aud", "exp"]);
-            validation.set_issuer(&[&self.issuer]);
-            validation.set_audience(&[&self.api_audience]);
-            let UniqueRoot(claims) = decode::<UniqueRoot<EndSessionClaims>>(raw, key, &validation)
-                .map_err(|_| Error::InvalidRequest)?
-                .claims;
-            let now = u64::try_from(crate::flow::now_micros()? / 1_000_000)
-                .map_err(|_| crate::ControlError::Clock)?;
-            let mut audience = HashSet::new();
-            let hash = |v: &str| {
-                URL_SAFE_NO_PAD
-                    .decode(v)
-                    .is_ok_and(|bytes| bytes.len() == 32 && URL_SAFE_NO_PAD.encode(&bytes) == v)
-            };
-            let date = |value| {
-                UNIX_EPOCH
-                    .checked_add(Duration::from_secs(value))
-                    .is_some_and(|value| {
-                        broker_store::time::TimestampMicros::try_from(value).is_ok()
-                    })
-            };
-            if claims.iss != self.issuer
-                || broker_security::validate_local_auth_challenge(&claims.sub).is_err()
-                || crate::oidc_authorization::OidcClientId::parse(&claims.client_id).is_none()
-                || claims.azp != claims.client_id
-                || claims.aud.is_empty()
-                || claims.aud.len() > 3
-                || !claims
-                    .aud
-                    .iter()
-                    .all(|v| !v.trim().is_empty() && audience.insert(v.as_str()))
-                || !audience.contains(self.api_audience.as_str())
-                || !audience.contains(claims.client_id.as_str())
-                || claims.iat > now
-                || claims.auth_time == 0
-                || claims.auth_time > claims.iat
-                || claims.exp <= claims.iat
-                || claims.nbf.is_some_and(|v| v > now)
-                || [claims.iat, claims.exp, claims.auth_time]
-                    .into_iter()
-                    .any(|v| !date(v))
-                || claims.nbf.is_some_and(|v| !date(v))
-                || claims.amr.is_empty()
-                || claims.amr.iter().any(|v| v.trim().is_empty())
-                || !hash(&claims.at_hash)
-                || claims.c_hash.as_ref().is_some_and(|v| !hash(v))
-                || claims.nonce.as_ref().is_some_and(String::is_empty)
-            {
-                return Err(Error::InvalidRequest);
-            }
-            let proof = VerifiedEndSessionHint {
-                subject: claims.sub,
-                client_id: claims.client_id,
-                issued_at: claims.iat,
-                auth_time: claims.auth_time,
-                nbf: claims.nbf,
-                original,
-            };
-            proof.check()?;
-            Ok(proof)
-        })();
-        crate::oidc_authorization::guard_original(original)?;
-        outcome
+    pub(crate) fn verify_end_session_hint(&self, raw: &str) -> Result<EndSessionHint, Error> {
+        let invalid = || Error::invalid("invalid_request", "invalid ID token hint");
+        let key = self.trusted_key(raw).map_err(|_| invalid())?;
+        let mut validation = Validation::new(Algorithm::EdDSA);
+        validation.leeway = 0;
+        validation.reject_tokens_expiring_in_less_than = 0;
+        // Keep exp mandatory and typed; only its elapsed-time check differs.
+        validation.validate_exp = false;
+        validation.validate_nbf = true;
+        validation.set_required_spec_claims(&["iss", "sub", "aud", "exp"]);
+        validation.set_issuer(&[&self.issuer]);
+        validation.set_audience(&[&self.api_audience]);
+        let UniqueRoot(claims) = decode::<UniqueRoot<EndSessionClaims>>(raw, key, &validation)
+            .map_err(|_| invalid())?
+            .claims;
+        let now = u64::try_from(crate::flow::now()? / 1_000_000)
+            .map_err(|_| Error::internal("clock", "invalid system clock"))?;
+        let mut audience = HashSet::new();
+        let hash = |v: &str| {
+            URL_SAFE_NO_PAD
+                .decode(v)
+                .is_ok_and(|bytes| bytes.len() == 32 && URL_SAFE_NO_PAD.encode(&bytes) == v)
+        };
+        let date = |value| {
+            UNIX_EPOCH
+                .checked_add(Duration::from_secs(value))
+                .is_some_and(|value| broker_store::time::TimestampMicros::try_from(value).is_ok())
+        };
+        if claims.iss != self.issuer
+            || broker_security::validate_local_auth_challenge(&claims.sub).is_err()
+            || crate::oidc_authorization::OidcClientId::parse(&claims.client_id).is_none()
+            || claims.azp != claims.client_id
+            || claims.aud.is_empty()
+            || claims.aud.len() > 3
+            || !claims
+                .aud
+                .iter()
+                .all(|v| !v.trim().is_empty() && audience.insert(v.as_str()))
+            || !audience.contains(self.api_audience.as_str())
+            || !audience.contains(claims.client_id.as_str())
+            || claims.iat > now
+            || claims.auth_time == 0
+            || claims.auth_time > claims.iat
+            || claims.exp <= claims.iat
+            || claims.nbf.is_some_and(|v| v > now)
+            || [claims.iat, claims.exp, claims.auth_time]
+                .into_iter()
+                .any(|v| !date(v))
+            || claims.nbf.is_some_and(|v| !date(v))
+            || claims.amr.is_empty()
+            || claims.amr.iter().any(|v| v.trim().is_empty())
+            || !hash(&claims.at_hash)
+            || claims.c_hash.as_ref().is_some_and(|v| !hash(v))
+            || claims.nonce.as_ref().is_some_and(String::is_empty)
+        {
+            return Err(invalid());
+        }
+        Ok(EndSessionHint {
+            subject: claims.sub,
+            client_id: claims.client_id,
+        })
     }
 }
 
-/// An authenticated signed identity, never a PROJECT/Records grant.
-/// No bearer, private key or original upstream identity is retained.
-pub struct VerifiedBrokerAccess<'a> {
-    verifier: &'a BrokerAccessVerifier,
-    subject: String,
-    client_id: String,
-    jti: String,
-    audience: Audience,
-    username: Option<String>,
-    organization: Option<String>,
-    teams: Vec<String>,
-    scopes: Vec<String>,
-    expires_at: SystemTime,
-    expires_mono: Instant,
-    original: Instant,
-}
-impl fmt::Debug for VerifiedBrokerAccess<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("VerifiedBrokerAccess([REDACTED])")
-    }
-}
-impl VerifiedBrokerAccess<'_> {
-    pub(crate) fn matches_oidc_resource(&self, resource: &str) -> bool {
-        let api = self.verifier.api_audience.as_str();
+impl NativeClaims {
+    /// Whether the audience is exactly the API, plus `resource` when one was granted.
+    pub(crate) fn matches_oidc_resource(&self, api: &str, resource: &str) -> bool {
         let expected = if resource.is_empty() || resource == api {
             1
         } else {
             2
         };
-        match &self.audience {
-            Audience::One(value) => expected == 1 && value == api,
-            Audience::Many(values) => {
-                values.len() == expected
-                    && values.iter().any(|v| v == api)
-                    && (expected == 1 || values.iter().any(|v| v == resource))
-            }
-        }
-    }
-    pub(crate) fn jti(&self) -> &str {
-        &self.jti
-    }
-    pub fn issuer(&self) -> &str {
-        &self.verifier.issuer
-    }
-    pub fn subject(&self) -> &str {
-        &self.subject
-    }
-    pub fn client_id(&self) -> &str {
-        &self.client_id
-    }
-    pub fn username(&self) -> Option<&str> {
-        self.username.as_deref()
-    }
-    pub fn organization(&self) -> Option<&str> {
-        self.organization.as_deref()
-    }
-    pub fn teams(&self) -> &[String] {
-        &self.teams
-    }
-    pub fn scopes(&self) -> &[String] {
-        &self.scopes
-    }
-    /// Original UTC/monotonic authentication expiry, captured by this verifier.
-    /// Consumers can bound transport waits without reanchoring UTC or renewing
-    /// authentication. Keep checking the proof and the operation's Original.
-    /// ~~~
-    /// fn expiry(proof: &broker_control::VerifiedBrokerAccess<'_>)
-    ///     -> (std::time::SystemTime, std::time::Instant) {
-    ///     proof.authentication_expiry()
-    /// }
-    /// ~~~
-    pub fn authentication_expiry(&self) -> (SystemTime, Instant) {
-        (self.expires_at, self.expires_mono)
-    }
-    pub fn expires_at(&self) -> SystemTime {
-        self.expires_at
-    }
-    pub fn check(&self) -> Result<(), BrokerAccessError> {
-        check_deadline(self.original)?;
-        if SystemTime::now() >= self.expires_at || Instant::now() >= self.expires_mono {
-            return Err(BrokerAccessError::Expired);
-        }
-        Ok(())
-    }
-}
-fn check_deadline(deadline: Instant) -> Result<(), BrokerAccessError> {
-    if Instant::now() >= deadline {
-        Err(BrokerAccessError::Deadline)
-    } else {
-        Ok(())
+        self.audience.len() == expected
+            && self.audience.iter().any(|v| v == api)
+            && (expected == 1 || self.audience.iter().any(|v| v == resource))
     }
 }
 #[derive(Deserialize)]
@@ -550,31 +438,10 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for UniqueMap<M> {
     }
 }
 
-/// Private disposal authority, never access authentication or a PROJECT grant.
-pub(crate) struct VerifiedEndSessionHint {
-    subject: String,
-    client_id: String,
-    issued_at: u64,
-    auth_time: u64,
-    nbf: Option<u64>,
-    original: Instant,
-}
-impl VerifiedEndSessionHint {
-    pub(crate) fn subject(&self) -> &str {
-        &self.subject
-    }
-    pub(crate) fn client_id(&self) -> &str {
-        &self.client_id
-    }
-    pub(crate) fn check(&self) -> Result<(), crate::OidcTokenExchangeError> {
-        crate::oidc_authorization::guard_original(self.original)?;
-        let now = u64::try_from(crate::flow::now_micros()? / 1_000_000)
-            .map_err(|_| crate::ControlError::Clock)?;
-        if now < self.issued_at || now < self.auth_time || self.nbf.is_some_and(|v| v > now) {
-            return Err(crate::ControlError::Clock.into());
-        }
-        Ok(())
-    }
+/// The subject and client a signed ID hint names; it authorizes disposal only.
+pub(crate) struct EndSessionHint {
+    pub(crate) subject: String,
+    pub(crate) client_id: String,
 }
 #[derive(Deserialize)]
 struct EndSessionClaims {

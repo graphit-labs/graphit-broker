@@ -24,7 +24,7 @@ mod http;
 mod oidc;
 use broker_control::{
     BrokerAccessVerifier, LocalAuthStep, OidcAuthorizationInput, OidcEndSessionInput,
-    OidcTokenExchangeError, PreparedOidcLogin,
+    PreparedOidcLogin,
 };
 use broker_security::LocalAuthBinding;
 use broker_test_support::postgres as support;
@@ -56,35 +56,31 @@ async fn local_code(
     user: &str,
     client: &str,
     offline: bool,
-) -> broker_control::AuthorizedOidcAuthorization {
-    let digester = oidc::digester();
-    let service = f.store.oidc_authorization_service(&digester, &f.policy);
+) -> broker_control::OidcAuthorizationCode {
+    let service = &f.control;
     let dynamic = client != "graphit-cli";
     let pending = service
-        .create(
-            OidcAuthorizationInput {
-                client_id: client,
-                redirect_uri: if dynamic {
-                    federated::REDIRECT
-                } else {
-                    "http://localhost:49152/oauth/callback"
-                },
-                response_type: "code",
-                scope: if offline {
-                    "openid profile email offline_access"
-                } else {
-                    "openid profile email"
-                },
-                state: "literal-state",
-                nonce: "literal-nonce",
-                code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
-                code_challenge_method: "S256",
-                response_mode: Some("query"),
-                resources: if dynamic { &[RESOURCE] } else { &[] },
-                prompts: &[],
+        .create_oidc_authorization(OidcAuthorizationInput {
+            client_id: client,
+            redirect_uri: if dynamic {
+                federated::REDIRECT
+            } else {
+                "http://localhost:49152/oauth/callback"
             },
-            deadline(),
-        )
+            response_type: "code",
+            scope: if offline {
+                "openid profile email offline_access"
+            } else {
+                "openid profile email"
+            },
+            state: "literal-state",
+            nonce: "literal-nonce",
+            code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
+            code_challenge_method: "S256",
+            response_mode: Some("query"),
+            resources: if dynamic { &[RESOURCE] } else { &[] },
+            prompts: &[],
+        })
         .await
         .unwrap();
     let LocalAuthStep::Complete(proof) = f
@@ -102,10 +98,9 @@ async fn local_code(
         panic!("genuine completed LOCAL proof expected")
     };
     service
-        .complete(
+        .complete_oidc_authorization(
             pending.request(),
             PreparedOidcLogin::try_from(proof).unwrap(),
-            deadline(),
         )
         .await
         .unwrap()
@@ -270,7 +265,7 @@ async fn broker_oidc_end_session_local_http_contract() {
     let verifier =
         BrokerAccessVerifier::new(&origin, AUDIENCE, Some(RESOURCE), signer.jwks(), n(8192))
             .unwrap();
-    assert!(verifier.verify(hint(&tokens), &[], deadline()).is_err());
+    assert!(verifier.verify(hint(&tokens), &[]).is_err());
     for raw in ["", "unknown", access(&tokens), refresh_token(&tokens)] {
         error(dispose(&c, &origin, raw).await, 400, "invalid_request").await;
     }
@@ -545,7 +540,7 @@ async fn broker_oidc_end_session_local_http_contract() {
             .status(),
         401
     );
-    verifier.verify(access(&tokens), &[], deadline()).unwrap();
+    verifier.verify(access(&tokens), &[]).unwrap();
     // A real newly issued ID remains a disposal credential after elapsed native TTL.
     let expired = issue(&f, address).await;
     let exp = http::claims(&signer, &origin, hint(&expired))["exp"]
@@ -558,9 +553,7 @@ async fn broker_oidc_end_session_local_http_contract() {
     let wait = exp.saturating_sub((oidc::micros() / 1_000_000) as u64) + 1;
     tokio::time::sleep(Duration::from_secs(wait)).await;
     assert_eq!(
-        verifier
-            .verify(access(&expired), &[], deadline())
-            .unwrap_err(),
+        verifier.verify(access(&expired), &[]).unwrap_err(),
         broker_control::BrokerAccessError::Expired
     );
     empty(dispose(&c, &origin, hint(&expired)).await).await;
@@ -645,7 +638,11 @@ async fn broker_oidc_end_session_federated_http_contract() {
         .into(),
         ..Fault::default()
     });
-    let trust = federated::verifier(&upstream, vec![federated::client("public")], Some("roles"));
+    let trust = std::sync::Arc::new(federated::verifier(
+        &upstream,
+        vec![federated::client("public")],
+        Some("roles"),
+    ));
     let root = tempfile::tempdir().unwrap();
     let address = http::address();
     let origin = format!("http://{address}");
@@ -696,7 +693,7 @@ async fn broker_oidc_end_session_federated_http_contract() {
     );
     BrokerAccessVerifier::new(&origin, AUDIENCE, Some(RESOURCE), signer.jwks(), n(8192))
         .unwrap()
-        .verify(access(&issued[0]), &[], deadline())
+        .verify(access(&issued[0]), &[])
         .unwrap();
     http::stop(child).await;
     f.close().await;
@@ -804,8 +801,9 @@ async fn broker_oidc_end_session_sql_outcomes() {
     lock_refresh(&mut blocker, refresh_token(&tokens)).await;
     let rotate = rotation_job(address, &tokens);
     waiting(&mut f, "SELECT token_id,%").await;
+    // The rotation holds the user row, so logout waits for its committed child.
     let logout = disposal_job(&c, &origin, &tokens);
-    waiting(&mut f, "SELECT pg_advisory_xact_lock($1,%").await;
+    waiting(&mut f, "SELECT subject FROM local_users%").await;
     blocker.execute("COMMIT").await.unwrap();
     let response = rotate.await.unwrap();
     assert_eq!(response.status(), 200);
@@ -826,21 +824,21 @@ async fn broker_oidc_end_session_sql_outcomes() {
     assert_eq!(response.status(), 200);
     let later = http::value(response).await;
     assert_eq!(active_pair(&mut f, subject, "web-client").await, 2);
-    // Logout gets exclusive pair first, while the genuine P4 waits behind it.
+    // Logout reaches the user row first, while the genuine rotation queues behind it.
     blocker.execute("BEGIN").await.unwrap();
     blocker
         .execute("SELECT subject FROM public.local_users WHERE username='alice' FOR UPDATE")
         .await
         .unwrap();
     let logout = disposal_job(&c, &origin, &later);
-    waiting(&mut f, "SELECT subject FROM public.local_users%").await;
+    waiting(&mut f, "SELECT subject FROM local_users%").await;
     let rotate = rotation_job(address, &later);
-    waiting(&mut f, "SELECT pg_advisory_xact_lock_shared%").await;
+    waiting(&mut f, "SELECT username,subject,identity_kind,%").await;
     blocker.execute("COMMIT").await.unwrap();
     empty(logout.await.unwrap()).await;
     assert_eq!(rotate.await.unwrap().status(), 400);
     assert_eq!(active_pair(&mut f, subject, "web-client").await, 0);
-    // Family disposal takes the shared pair; logout waits and disposes other families.
+    // Family revocation holds the user row; logout waits and revokes the other families.
     let revoke_tokens = issue(&f, address).await;
     let _sibling = issue(&f, address).await;
     blocker.execute("BEGIN").await.unwrap();
@@ -858,9 +856,9 @@ async fn broker_oidc_end_session_sql_outcomes() {
                 .unwrap()
         })
     };
-    waiting(&mut f, "SELECT token_id,%").await;
+    waiting(&mut f, "SELECT subject,oidc_subject,%").await;
     let logout = disposal_job(&c, &origin, &revoke_tokens);
-    waiting(&mut f, "SELECT pg_advisory_xact_lock($1,%").await;
+    waiting(&mut f, "SELECT subject FROM local_users%").await;
     blocker.execute("COMMIT").await.unwrap();
     assert_eq!(revoke.await.unwrap().status(), 200);
     empty(logout.await.unwrap()).await;
@@ -900,41 +898,28 @@ async fn broker_oidc_end_session_sql_outcomes() {
         BrokerAccessVerifier::new(&origin, AUDIENCE, None, signer.jwks(), n(8192)).unwrap();
     let small = BrokerAccessVerifier::new(&origin, AUDIENCE, None, signer.jwks(), n(32)).unwrap();
     assert_eq!(
-        f.store
-            .oidc_end_session(&f.policy, &small)
-            .unwrap()
-            .end_session(
-                OidcEndSessionInput {
-                    id_token_hint: Some(hint(&live)),
-                    client_id: None
-                },
-                deadline()
-            )
-            .await
-            .unwrap_err(),
-        OidcTokenExchangeError::InvalidRequest
-    );
-    // Cancellation while waiting on an actual exclusive pair leaves the grant untouched.
-    let key = serde_json::to_string(&(subject, "web-client")).unwrap();
-    blocker.execute("BEGIN").await.unwrap();
-    sqlx_core::query::query("SELECT pg_advisory_xact_lock(4750302,hashtext($1))")
-        .bind(&key)
-        .execute(&mut blocker)
-        .await
-        .unwrap();
-    let store = f.store.clone();
-    let policy = f.policy.clone();
-    let service = store.oidc_end_session(&policy, &verifier).unwrap();
-    {
-        let pending = service.end_session(
-            OidcEndSessionInput {
+        f.verifying(small)
+            .end_oidc_session(OidcEndSessionInput {
                 id_token_hint: Some(hint(&live)),
-                client_id: None,
-            },
-            deadline(),
-        );
+                client_id: None
+            })
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_request"
+    );
+    // Cancellation while waiting on the user row leaves the grant untouched.
+    let lock_user = "SELECT subject FROM public.local_users WHERE username='alice' FOR UPDATE";
+    blocker.execute("BEGIN").await.unwrap();
+    blocker.execute(lock_user).await.unwrap();
+    let service = f.verifying(verifier);
+    {
+        let pending = service.end_oidc_session(OidcEndSessionInput {
+            id_token_hint: Some(hint(&live)),
+            client_id: None,
+        });
         tokio::pin!(pending);
-        tokio::select! { _=waiting(&mut f,"SELECT pg_advisory_xact_lock($1,%")=>{},r=&mut pending=>panic!("disposal must wait: {:?}",r.err()) }
+        tokio::select! { _=waiting(&mut f,"SELECT subject FROM local_users%")=>{},r=&mut pending=>panic!("disposal must wait: {:?}",r.err()) }
     }
     let end = deadline();
     loop {
@@ -942,7 +927,7 @@ async fn broker_oidc_end_session_sql_outcomes() {
             .execute("SELECT pg_stat_clear_snapshot()")
             .await
             .unwrap();
-        let waiting:i64=sqlx_core::query_scalar::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE usename='exchange_owner' AND query LIKE 'SELECT pg_advisory_xact_lock($1,%' AND wait_event_type='Lock'").fetch_one(&mut f.admin).await.unwrap();
+        let waiting:i64=sqlx_core::query_scalar::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE usename='exchange_owner' AND query LIKE 'SELECT subject FROM local_users%' AND wait_event_type='Lock'").fetch_one(&mut f.admin).await.unwrap();
         if waiting == 0 {
             break;
         }
@@ -957,11 +942,7 @@ async fn broker_oidc_end_session_sql_outcomes() {
     http::write(root.path(), &serde_saphyr::to_string(&config).unwrap());
     let child = http::start(&path, address).await;
     blocker.execute("BEGIN").await.unwrap();
-    sqlx_core::query::query("SELECT pg_advisory_xact_lock(4750302,hashtext($1))")
-        .bind(&key)
-        .execute(&mut blocker)
-        .await
-        .unwrap();
+    blocker.execute(lock_user).await.unwrap();
     error(
         dispose(&c, &origin, hint(&live)).await,
         504,
@@ -986,7 +967,7 @@ async fn broker_oidc_end_session_sql_outcomes() {
     let invalidator = password_change_job(&f).await;
     waiting(&mut f, "%UPDATE%local_tokens%revoked_at%").await;
     let logout = disposal_job(&c, &origin, &before_password);
-    waiting(&mut f, "SELECT subject FROM public.local_users%").await;
+    waiting(&mut f, "SELECT subject FROM local_users%").await;
     blocker.execute("COMMIT").await.unwrap();
     tokio::time::timeout_at(deadline().into(), invalidator)
         .await
@@ -996,23 +977,21 @@ async fn broker_oidc_end_session_sql_outcomes() {
     assert_eq!(active_pair(&mut f, subject, "web-client").await, 0);
     BrokerAccessVerifier::new(&origin, AUDIENCE, None, signer.jwks(), n(8192))
         .unwrap()
-        .verify(access(&other), &[], deadline())
+        .verify(access(&other), &[])
         .unwrap();
     http::stop(child).await;
     blocker.close().await.unwrap();
-    store.shutdown(deadline()).await.unwrap();
+    f.store.shutdown(deadline()).await.unwrap();
     assert_eq!(
         service
-            .end_session(
-                OidcEndSessionInput {
-                    id_token_hint: Some(hint(&live)),
-                    client_id: None
-                },
-                deadline()
-            )
+            .end_oidc_session(OidcEndSessionInput {
+                id_token_hint: Some(hint(&live)),
+                client_id: None
+            })
             .await
-            .unwrap_err(),
-        OidcTokenExchangeError::Control(broker_control::ControlError::Closed)
+            .unwrap_err()
+            .code,
+        "closed"
     );
     f.close().await;
 }

@@ -8,10 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use broker_control::{
-    BrokerAccessVerifier, ControlError, OidcAuthorizationPolicy, OidcIntrospectionError as Error,
-    PostgresControlStore, SqliteControlStore,
-};
+use broker_control::{Control, Error};
 use std::{
     num::NonZeroUsize,
     sync::Arc,
@@ -24,32 +21,13 @@ pub struct OidcIntrospectionHttpConfig {
     pub body_bytes: NonZeroUsize,
 }
 struct IntrospectionState {
-    store: Store,
-    verifier: Arc<BrokerAccessVerifier>,
-    authorization: Arc<OidcAuthorizationPolicy>,
+    control: Arc<Control>,
     parameter_bytes: usize,
     config: OidcIntrospectionHttpConfig,
 }
+/// `POST /oauth/introspect`, authorized by a live Broker access token of the same client.
 pub fn oidc_introspection_router(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    config: OidcIntrospectionHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
-    router(Store::Postgres(store), verifier, authorization, config)
-}
-pub fn sqlite_oidc_introspection_router(
-    store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    config: OidcIntrospectionHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
-    router(Store::Sqlite(store), verifier, authorization, config)
-}
-fn router(
-    store: Store,
-    verifier: Arc<BrokerAccessVerifier>,
-    authorization: Arc<OidcAuthorizationPolicy>,
+    control: Arc<Control>,
     config: OidcIntrospectionHttpConfig,
 ) -> Result<Router, OidcTokenHttpConfigurationError> {
     if !crate::http::valid_timeout(config.request_timeout)
@@ -57,15 +35,13 @@ fn router(
     {
         return Err(OidcTokenHttpConfigurationError);
     }
-    let parameter_bytes = store
-        .validate(&authorization, &verifier)
-        .map_err(|_| OidcTokenHttpConfigurationError)?;
+    let parameter_bytes = control
+        .oidc_parameter_bytes()
+        .ok_or(OidcTokenHttpConfigurationError)?;
     Ok(Router::new()
         .route("/oauth/introspect", post(introspect))
         .with_state(Arc::new(IntrospectionState {
-            store,
-            verifier,
-            authorization,
+            control: Arc::new(control.with_timeout(config.request_timeout)),
             parameter_bytes,
             config,
         }))
@@ -75,18 +51,8 @@ async fn private_response(response: Response) -> Response {
     no_store(response)
 }
 fn failure(error: Error) -> Response {
-    let (status, code) = match error {
-        Error::InvalidAuthority => (StatusCode::UNAUTHORIZED, "invalid_token"),
-        Error::Control(ControlError::Deadline) => {
-            (StatusCode::GATEWAY_TIMEOUT, "temporarily_unavailable")
-        }
-        Error::Control(ControlError::Closed | ControlError::OutcomeUncertain) => {
-            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
-        }
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
-    };
-    let response = crate::http::oauth_error(status, code);
-    if status == StatusCode::UNAUTHORIZED {
+    let response = crate::http::oauth_failure(&error);
+    if response.status() == StatusCode::UNAUTHORIZED {
         return crate::http::challenge(
             response,
             r#"Bearer realm="graphit-broker", error="invalid_token""#,
@@ -106,7 +72,7 @@ fn authority(request: &mut Request) -> Result<Zeroizing<String>, Error> {
     let token = crate::http::optional_bearer(request.headers())
         .ok()
         .flatten()
-        .ok_or(Error::InvalidAuthority)?;
+        .ok_or_else(|| broker_control::oauth_error("invalid_token"))?;
     let token = Zeroizing::new(token.token().to_owned());
     // The shared form parser handles client credentials elsewhere; this route accepts only Bearer.
     request.headers_mut().remove(header::AUTHORIZATION);
@@ -116,9 +82,7 @@ async fn introspect(
     State(state): State<Arc<IntrospectionState>>,
     mut request: Request,
 ) -> Response {
-    let Some(end) = Instant::now().checked_add(state.config.request_timeout) else {
-        return failure(Error::InvalidConfiguration);
-    };
+    let end = Instant::now() + state.config.request_timeout;
     let authority = match authority(&mut request) {
         Ok(token) => token,
         Err(error) => return failure(error),
@@ -132,9 +96,7 @@ async fn introspect(
     .await
     {
         Ok(parsed) => parsed,
-        Err(broker_control::OidcTokenExchangeError::Control(error)) => {
-            return failure(error.into());
-        }
+        Err(error) if error.code == "deadline" => return failure(error),
         Err(_) => return invalid_request(),
     };
     if parsed
@@ -144,60 +106,10 @@ async fn introspect(
     {
         return invalid_request();
     }
-    match state
-        .store
-        .introspect(
-            &state.authorization,
-            &state.verifier,
-            &authority,
-            parsed.fields.get("token").map(|value| value.as_str()),
-            end,
-        )
-        .await
-    {
+    let token = parsed.fields.get("token").map(|value| value.as_str());
+    let timeout = state.config.request_timeout + crate::http::COMMIT_GRACE;
+    match crate::http::within(timeout, state.control.introspect_oidc(&authority, token)).await {
         Ok(result) => Json(result).into_response(),
         Err(error) => failure(error),
-    }
-}
-
-enum Store {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
-impl Store {
-    fn validate(
-        &self,
-        policy: &Arc<OidcAuthorizationPolicy>,
-        verifier: &Arc<BrokerAccessVerifier>,
-    ) -> Result<usize, broker_control::OidcIntrospectionError> {
-        match self {
-            Self::Postgres(s) => s
-                .oidc_introspection(policy, verifier)
-                .map(|v| v.parameter_bytes()),
-            Self::Sqlite(s) => s
-                .oidc_introspection(policy.clone(), verifier.clone())
-                .map(|v| v.parameter_bytes()),
-        }
-    }
-    async fn introspect(
-        &self,
-        policy: &Arc<OidcAuthorizationPolicy>,
-        verifier: &Arc<BrokerAccessVerifier>,
-        authority: &str,
-        token: Option<&str>,
-        end: Instant,
-    ) -> Result<broker_control::OidcIntrospection, broker_control::OidcIntrospectionError> {
-        match self {
-            Self::Postgres(s) => {
-                s.oidc_introspection(policy, verifier)?
-                    .introspect(authority, token, end)
-                    .await
-            }
-            Self::Sqlite(s) => {
-                s.oidc_introspection(policy.clone(), verifier.clone())?
-                    .introspect(authority, token, end)
-                    .await
-            }
-        }
     }
 }

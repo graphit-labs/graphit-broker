@@ -2,95 +2,18 @@ use axum::{
     Router,
     http::{StatusCode, header},
 };
-use broker_control::{
-    UpstreamAccessPolicy, UpstreamBearerVerifier, UpstreamBrowserClaimsSource,
-    UpstreamBrowserClient, UpstreamClaimSelectors, UpstreamProviderConfig, UpstreamReadLimits,
-};
+use broker_control::UpstreamBearerVerifier;
 use broker_presence::{
     OidcBrowserHttpConfig, OidcTokenHttpConfig, OidcUpstreamLoginHttpConfig,
-    OidcUserInfoHttpConfig, SqliteOidcUpstreamLoginHttpConfig, sqlite_oidc_browser_router,
-    sqlite_oidc_token_router, sqlite_oidc_upstream_login_router, sqlite_oidc_userinfo_router,
+    OidcUserInfoHttpConfig, UpstreamLoginHttpConfig, oidc_browser_router, oidc_token_router,
+    oidc_userinfo_router, upstream_login_router,
 };
 pub use broker_test_support::browser;
-pub use broker_test_support::sqlite_oidc as fixture;
-use browser::{BrowserIssuer, ClientAuth, ClientRegistration};
+pub use broker_test_support::oidc as fixture;
+use browser::{BrowserIssuer, client, register, verifier};
 use fixture::*;
 use serde_json::json;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
-pub fn client(id: &str) -> UpstreamBrowserClient {
-    UpstreamBrowserClient {
-        display_name: id.into(),
-        client_id: id.into(),
-        client_secret: None,
-        redirect_url: "https://broker.example/oauth/oidc/callback".into(),
-        scopes: vec!["profile".into(), "email".into()],
-        require_nonce: true,
-        claims_source: UpstreamBrowserClaimsSource::IdToken,
-        id_token_additional_audiences: vec![],
-    }
-}
-pub fn register(issuer: &BrowserIssuer, id: &str) {
-    issuer.register(ClientRegistration {
-        id: id.into(),
-        secret: None,
-        redirect: client(id).redirect_url.clone(),
-        auth: ClientAuth::Public,
-    });
-}
-pub fn configured(
-    issuer: &BrowserIssuer,
-    clients: Vec<UpstreamBrowserClient>,
-    selector: Option<&str>,
-) -> UpstreamProviderConfig {
-    UpstreamProviderConfig {
-        id: "external".into(),
-        issuer: issuer.issuer.clone(),
-        audiences: vec!["graphit-broker-resource".into()],
-        required_scopes: vec![],
-        allowed_algorithms: vec![jsonwebtoken::Algorithm::EdDSA],
-        access_policy: UpstreamAccessPolicy::ResourceAudience {
-            id_token_audiences: vec!["public".into(), "other".into()],
-        },
-        predicates: vec![],
-        claims: UpstreamClaimSelectors {
-            subject: "mapped_subject".into(),
-            username: "preferred_username".into(),
-            name: Some("name".into()),
-            email: Some("email".into()),
-            organization: Some("organization.id".into()),
-            teams: Some("$.groups[*].name".into()),
-            roles: selector.map(str::to_owned),
-            scope: "scope".into(),
-        },
-        limits: UpstreamReadLimits {
-            token_bytes: n(16384),
-            response_bytes: n(65536),
-            keys: n(16),
-            selector_bytes: n(512),
-            claim_string_bytes: n(2048),
-            profile_json_bytes: n(8192),
-            teams: n(32),
-        },
-        request_timeout: Duration::from_secs(5),
-        cache_max_age: Duration::from_secs(300),
-        min_refresh_interval: Duration::from_millis(10),
-        allow_loopback_http: false,
-        trusted_ca_pem: Some(issuer.ca.clone()),
-        browser_clients: clients,
-    }
-}
-pub fn verifier(
-    issuer: &BrowserIssuer,
-    clients: Vec<UpstreamBrowserClient>,
-    selector: Option<&str>,
-) -> UpstreamBearerVerifier {
-    UpstreamBearerVerifier::new(
-        ISSUER,
-        n(16384),
-        vec![configured(issuer, clients, selector)],
-    )
-    .unwrap()
-}
 
 async fn new_op() -> BrowserIssuer {
     let op = BrowserIssuer::new().await;
@@ -112,47 +35,35 @@ struct HttpServer {
 impl HttpServer {
     async fn new(f: &Fixture, verifier: Arc<UpstreamBearerVerifier>, ca: &[u8]) -> Self {
         let timeout = Duration::from_secs(10);
-        let browser = sqlite_oidc_browser_router(
-            Arc::new(f.store.control(None)),
-            f.store.clone(),
+        let control = Arc::new(f.control_with(Settings::default(), Some(verifier)));
+        let browser = oidc_browser_router(
+            control.clone(),
             OidcBrowserHttpConfig {
-                authorization: f.authorization.clone(),
                 body_bytes: n(8192),
                 request_timeout: timeout,
                 cookie_secure: false,
             },
             None,
-            verifier.clone(),
         )
         .unwrap();
-        let callback = sqlite_oidc_upstream_login_router(
-            Arc::new(f.store.control(None).with_upstream(Some(verifier.clone()))),
-            f.store.clone(),
-            SqliteOidcUpstreamLoginHttpConfig {
+        let callback = upstream_login_router(
+            control.clone(),
+            UpstreamLoginHttpConfig {
                 input_bytes: n(16384),
                 cookie_secure: false,
-                oidc: OidcUpstreamLoginHttpConfig {
-                    authorization: f.authorization.clone(),
+                administration: None,
+                oidc: Some(OidcUpstreamLoginHttpConfig {
                     request_timeout: timeout,
-                },
+                }),
             },
         )
         .unwrap();
-        let token = sqlite_oidc_token_router(
-            f.store.clone(),
-            f.issuer.clone(),
-            f.authorization.clone(),
-            f.policy.clone(),
-            OidcTokenHttpConfig::new(timeout, n(8192))
-                .unwrap()
-                .with_upstream(verifier.clone()),
-        )
-        .unwrap();
-        let info = sqlite_oidc_userinfo_router(
-            f.store.clone(),
-            f.verifier(),
-            f.authorization.clone(),
-            Some(verifier),
+        let token = oidc_token_router(
+            control.clone(),
+            OidcTokenHttpConfig::new(timeout, n(8192)).unwrap(),
+        );
+        let info = oidc_userinfo_router(
+            control,
             OidcUserInfoHttpConfig {
                 request_timeout: timeout,
                 body_bytes: n(8192),
@@ -508,7 +419,8 @@ async fn sqlite_federated_http_complete_journey_and_userinfo_transports() {
     let id = claims(&f.issuer, rotated["id_token"].as_str().unwrap(), DYNAMIC);
     assert_eq!(id["amr"], json!(["oidc"]));
     assert_eq!(id["auth_time"], initialid["auth_time"]);
-    f.db.execute("DELETE FROM oauth_dynamic_clients", [])
+    f.sqlite()
+        .execute("DELETE FROM oauth_dynamic_clients", [])
         .unwrap();
     let response = server
         .client
@@ -531,30 +443,6 @@ async fn sqlite_federated_http_callback_denials_and_form_post() {
     register(&op, "public");
     register(&op, "other");
     let v = Arc::new(verifier(&op, vec![client("public"), client("other")], None));
-    assert!(
-        sqlite_oidc_token_router(
-            f.store.clone(),
-            f.issuer.clone(),
-            f.authorization.clone(),
-            f.policy.clone(),
-            OidcTokenHttpConfig::new(Duration::from_secs(10), n(8192)).unwrap()
-        )
-        .is_err(),
-        "federated factory requires a real owner"
-    );
-    assert!(
-        broker_presence::sqlite_local_oidc_token_router(
-            f.store.clone(),
-            f.issuer.clone(),
-            f.authorization.clone(),
-            f.policy.clone(),
-            OidcTokenHttpConfig::new(Duration::from_secs(10), n(8192))
-                .unwrap()
-                .with_upstream(v.clone())
-        )
-        .is_err(),
-        "LOCAL factory does not ignore upstream"
-    );
     let server = HttpServer::new(&f, v, &op.ca).await;
     let (authorize, cookie, _) = begin(&server, "form_post").await;
     let callback = op_callback(&server, &authorize).await;

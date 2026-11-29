@@ -12,11 +12,10 @@ use axum::{
     routing::{MethodFilter, on},
 };
 use broker_control::{
-    AuthorizedOidcAuthorization, BrowserOidcAuthorization, Control, ControlError, FlowContinuation,
-    LocalAuthStep, LocalCaptchaChallenge, LocalCaptchaProvider, LocalLogin, LoginError,
-    OidcAuthorizationError, OidcAuthorizationInput, OidcAuthorizationPolicy,
-    OidcAuthorizationRequestInfo, PendingLocalAuth, PostgresControlStore, PreparedOidcLogin,
-    SqliteControlStore, UpstreamBearerVerifier, UpstreamBrowserOption, UpstreamLoginError,
+    BrowserOidcAuthorization, Control, ControlError, FlowContinuation, LocalAuthStep,
+    LocalCaptchaChallenge, LocalCaptchaProvider, LocalLogin, LoginError, OidcAuthorizationError,
+    OidcAuthorizationInput, PendingLocalAuth, PreparedOidcLogin, UpstreamBrowserOption,
+    UpstreamLoginError,
 };
 use broker_security::{LOCAL_PASSWORD_MAX_BYTES, LocalAuthBinding, LocalAuthPurpose};
 use std::{
@@ -26,131 +25,24 @@ use std::{
 };
 
 pub struct OidcBrowserHttpConfig {
-    pub authorization: Arc<OidcAuthorizationPolicy>,
     pub body_bytes: NonZeroUsize,
     pub request_timeout: Duration,
     pub cookie_secure: bool,
 }
-enum Backend {
-    Postgres {
-        store: Arc<PostgresControlStore>,
-        upstream: Option<Arc<UpstreamBearerVerifier>>,
-    },
-    Sqlite {
-        store: Arc<SqliteControlStore>,
-        upstream: Option<Arc<UpstreamBearerVerifier>>,
-    },
-}
 struct BrowserState {
     control: Arc<Control>,
     local: Option<Arc<LocalLogin>>,
-    backend: Backend,
     config: OidcBrowserHttpConfig,
     renderer: OAuthResponseRenderer,
     views: views::Views,
 }
 impl BrowserState {
-    fn router(
-        control: Arc<Control>,
-        local: Option<Arc<LocalLogin>>,
-        backend: Backend,
-        config: OidcBrowserHttpConfig,
-    ) -> Result<Router, ControlError> {
-        if !crate::http::valid_timeout(config.request_timeout)
-            || isize::try_from(config.body_bytes.get()).is_err()
-        {
-            return Err(ControlError::Configuration);
-        }
-        Ok(Router::new()
-            .route(
-                "/oauth/authorize",
-                on(MethodFilter::GET.or(MethodFilter::POST), authorize),
-            )
-            .route(
-                "/oauth/login",
-                on(MethodFilter::GET.or(MethodFilter::POST), login),
-            )
-            .with_state(Arc::new(Self {
-                control,
-                local,
-                backend,
-                config,
-                renderer: OAuthResponseRenderer::new().map_err(|_| ControlError::Configuration)?,
-                views: views::Views::new()?,
-            })))
-    }
-    async fn admit_browser<'a>(
-        &self,
-        input: OidcAuthorizationInput<'a>,
-        end: Instant,
-    ) -> Result<BrowserOidcAuthorization<'a>, Error> {
-        Ok(match &self.backend {
-            Backend::Postgres { store, .. } => {
-                store
-                    .browser_oidc_authorizations(&self.config.authorization)
-                    .admit_browser(input, end)
-                    .await?
+    fn options(&self) -> Result<Vec<UpstreamBrowserOption>, Error> {
+        Ok(match self.control.upstream() {
+            Some(verifier) => {
+                verifier.browser_options(Instant::now() + self.config.request_timeout)?
             }
-            Backend::Sqlite { store, .. } => {
-                store
-                    .browser_oidc_authorizations(self.config.authorization.clone())
-                    .admit_browser(input, end)
-                    .await?
-            }
-        })
-    }
-    async fn load(
-        &self,
-        raw: &str,
-        end: Instant,
-    ) -> Result<Option<OidcAuthorizationRequestInfo>, Error> {
-        Ok(match &self.backend {
-            Backend::Postgres { store, .. } => {
-                store
-                    .browser_oidc_authorizations(&self.config.authorization)
-                    .load(raw, end)
-                    .await?
-            }
-            Backend::Sqlite { store, .. } => {
-                store
-                    .browser_oidc_authorizations(self.config.authorization.clone())
-                    .load(raw, end)
-                    .await?
-            }
-        })
-    }
-    async fn complete(
-        &self,
-        raw: &str,
-        prepared: PreparedOidcLogin,
-        end: Instant,
-    ) -> Result<AuthorizedOidcAuthorization, Error> {
-        Ok(match &self.backend {
-            Backend::Postgres { store, .. } => {
-                store
-                    .browser_oidc_authorizations(&self.config.authorization)
-                    .complete(raw, prepared, end)
-                    .await?
-            }
-            Backend::Sqlite { store, .. } => {
-                store
-                    .browser_oidc_authorizations(self.config.authorization.clone())
-                    .complete(raw, prepared, end)
-                    .await?
-            }
-        })
-    }
-    fn options(&self, end: Instant) -> Result<Vec<UpstreamBrowserOption>, Error> {
-        Ok(match &self.backend {
-            Backend::Postgres {
-                upstream: Some(verifier),
-                ..
-            }
-            | Backend::Sqlite {
-                upstream: Some(verifier),
-                ..
-            } => verifier.browser_options(end)?,
-            _ => Vec::new(),
+            None => Vec::new(),
         })
     }
     fn local(&self) -> Option<LocalOwner<'_>> {
@@ -160,47 +52,34 @@ impl BrowserState {
         })
     }
 }
+/// `/oauth/authorize` and `/oauth/login`: local sign-in when `local` is given, and the
+/// upstream providers the control trusts.
 pub fn oidc_browser_router(
     control: Arc<Control>,
-    store: Arc<PostgresControlStore>,
-    config: OidcBrowserHttpConfig,
-    local: Option<Arc<LocalLogin>>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
-) -> Result<Router, ControlError> {
-    BrowserState::router(
-        control,
-        local,
-        Backend::Postgres { store, upstream },
-        config,
-    )
-}
-/// The OAuth browser routes over SQLite with local sign-in only. Without `local`, local
-/// sign-in is disabled.
-pub fn sqlite_local_oidc_browser_router(
-    control: Arc<Control>,
-    store: Arc<SqliteControlStore>,
     config: OidcBrowserHttpConfig,
     local: Option<Arc<LocalLogin>>,
 ) -> Result<Router, ControlError> {
-    let backend = Backend::Sqlite {
-        store,
-        upstream: None,
-    };
-    BrowserState::router(control, local, backend, config)
-}
-/// The OAuth browser routes over SQLite with local and upstream sign-in.
-pub fn sqlite_oidc_browser_router(
-    control: Arc<Control>,
-    store: Arc<SqliteControlStore>,
-    config: OidcBrowserHttpConfig,
-    local: Option<Arc<LocalLogin>>,
-    upstream: Arc<UpstreamBearerVerifier>,
-) -> Result<Router, ControlError> {
-    let backend = Backend::Sqlite {
-        store,
-        upstream: Some(upstream),
-    };
-    BrowserState::router(control, local, backend, config)
+    if !crate::http::valid_timeout(config.request_timeout)
+        || isize::try_from(config.body_bytes.get()).is_err()
+    {
+        return Err(ControlError::Configuration);
+    }
+    Ok(Router::new()
+        .route(
+            "/oauth/authorize",
+            on(MethodFilter::GET.or(MethodFilter::POST), authorize),
+        )
+        .route(
+            "/oauth/login",
+            on(MethodFilter::GET.or(MethodFilter::POST), login),
+        )
+        .with_state(Arc::new(BrowserState {
+            control: Arc::new(control.with_timeout(config.request_timeout)),
+            local,
+            config,
+            renderer: OAuthResponseRenderer::new().map_err(|_| ControlError::Configuration)?,
+            views: views::Views::new()?,
+        })))
 }
 /// Local sign-in for OAuth authorization.
 struct LocalOwner<'a> {
@@ -283,6 +162,7 @@ async fn within<T>(
 enum Error {
     Input(StatusCode),
     Control(ControlError),
+    Failed(broker_control::Error),
     Authorization(OidcAuthorizationError),
     Login(LoginError),
     Upstream(UpstreamLoginError),
@@ -290,6 +170,11 @@ enum Error {
 impl From<ControlError> for Error {
     fn from(e: ControlError) -> Self {
         Self::Control(e)
+    }
+}
+impl From<broker_control::Error> for Error {
+    fn from(e: broker_control::Error) -> Self {
+        Self::Failed(e)
     }
 }
 impl From<OidcAuthorizationError> for Error {
@@ -357,7 +242,7 @@ async fn authorize(State(state): State<Arc<BrowserState>>, request: Request) -> 
             resources: &resources,
             prompts: &prompts,
         };
-        match state.admit_browser(input, end).await? {
+        match state.control.admit_oidc_authorization(input).await? {
             BrowserOidcAuthorization::Pending(pending) => {
                 let target = pending.info().response_target(end)?;
                 let response = redirect(&login_url(pending.request()), end)?;
@@ -378,16 +263,8 @@ async fn provider(
     selected: &str,
     end: Instant,
 ) -> Result<Response, Error> {
-    let verifier = match &state.backend {
-        Backend::Postgres {
-            upstream: Some(verifier),
-            ..
-        }
-        | Backend::Sqlite {
-            upstream: Some(verifier),
-            ..
-        } => verifier,
-        _ => return Err(Error::Input(StatusCode::BAD_REQUEST)),
+    let Some(verifier) = state.control.upstream() else {
+        return Err(Error::Input(StatusCode::BAD_REQUEST));
     };
     if !verifier
         .browser_options(end)?
@@ -430,21 +307,21 @@ async fn login(State(state): State<Arc<BrowserState>>, request: Request) -> Resp
         Err(e) => return state.views.failure(&e, None),
     };
     let id = fields.get("id");
-    let info = match state.load(id, end).await {
+    let info = match state.control.load_oidc_authorization(id).await {
         Ok(Some(info)) => info,
         Ok(None) => {
             return state
                 .views
                 .failure(&Error::Input(StatusCode::BAD_REQUEST), None);
         }
-        Err(e) => return state.views.failure(&e, None),
+        Err(e) => return state.views.failure(&e.into(), None),
     };
     let target = match info.response_target(end) {
         Ok(t) => t,
         Err(e) => return state.views.failure(&e.into(), None),
     };
     let result = async {
-        let options = state.options(end)?;
+        let options = state.options()?;
         match fields.optional("login_method") {
             Some("oidc") => {
                 if [
@@ -543,7 +420,10 @@ async fn login(State(state): State<Arc<BrowserState>>, request: Request) -> Resp
                 let recovery = login.take_recovery_codes();
                 let prepared = PreparedOidcLogin::try_from(login)
                     .map_err(|_| Error::Authorization(OidcAuthorizationError::InvalidLogin))?;
-                let authorized = state.complete(id, prepared, end).await?;
+                let authorized = state
+                    .control
+                    .complete_oidc_authorization(id, prepared)
+                    .await?;
                 match recovery {
                     Some(codes) => state
                         .renderer
@@ -582,7 +462,7 @@ async fn login(State(state): State<Arc<BrowserState>>, request: Request) -> Resp
                         .views
                         .pending(id, target.origin(), &pending, Some(&error), end)
                 } else {
-                    let options = state.options(end)?;
+                    let options = state.options()?;
                     state.views.login(
                         id,
                         target.origin(),

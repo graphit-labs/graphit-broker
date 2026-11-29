@@ -11,10 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use broker_control::{
-    BrokerAccessVerifier, OidcAuthorizationPolicy, OidcRevocationInput,
-    OidcTokenExchangeError as Error, PostgresControlStore, SqliteControlStore,
-};
+use broker_control::{Control, Error, OidcRevocationInput, oauth_error};
 use std::{
     num::NonZeroUsize,
     sync::Arc,
@@ -26,47 +23,24 @@ pub struct OidcRevocationHttpConfig {
     pub body_bytes: NonZeroUsize,
 }
 struct RevocationState {
-    store: Store,
-    verifier: Arc<BrokerAccessVerifier>,
-    authorization: Arc<OidcAuthorizationPolicy>,
+    control: Arc<Control>,
     config: OidcRevocationHttpConfig,
 }
+/// `POST /oauth/revoke` (RFC 7009).
 pub fn oidc_revocation_router(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    config: OidcRevocationHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
-    router(Store::Postgres(store), verifier, authorization, config)
-}
-pub fn sqlite_oidc_revocation_router(
-    store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    config: OidcRevocationHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
-    router(Store::Sqlite(store), verifier, authorization, config)
-}
-fn router(
-    store: Store,
-    verifier: Arc<BrokerAccessVerifier>,
-    authorization: Arc<OidcAuthorizationPolicy>,
+    control: Arc<Control>,
     config: OidcRevocationHttpConfig,
 ) -> Result<Router, OidcTokenHttpConfigurationError> {
     if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
+        || control.oidc_parameter_bytes().is_none()
     {
         return Err(OidcTokenHttpConfigurationError);
     }
-    store
-        .validate(&authorization, &verifier)
-        .map_err(|_| OidcTokenHttpConfigurationError)?;
     Ok(Router::new()
         .route("/oauth/revoke", post(revoke))
         .with_state(Arc::new(RevocationState {
-            store,
-            verifier,
-            authorization,
+            control: Arc::new(control.with_timeout(config.request_timeout)),
             config,
         }))
         .layer(middleware::map_response(private_response)))
@@ -80,77 +54,32 @@ const PARAMETERS: &[&str] = &[
     "client_assertion_type",
 ];
 async fn revoke(State(state): State<Arc<RevocationState>>, request: Request) -> Response {
-    let Some(end) = Instant::now().checked_add(state.config.request_timeout) else {
-        return failure(Error::InvalidConfiguration);
-    };
-    let result = async {
-        let parsed =
-            crate::oauth_form::read(request, PARAMETERS, end, state.config.body_bytes.get())
-                .await?;
-        if parsed.fields.contains_key("client_secret") {
-            return Err(Error::InvalidClient);
-        }
-        let get = |name: &str| parsed.fields.get(name).map(|v| v.as_str());
-        state
-            .store
-            .revoke(
-                &state.authorization,
-                &state.verifier,
-                OidcRevocationInput {
-                    token: get("token"),
-                    client_id: get("client_id"),
-                    token_type_hint: get("token_type_hint"),
-                    authorization: parsed
-                        .authorization
-                        .as_ref()
-                        .map(|(u, p)| (u.as_str(), p.as_bytes())),
-                },
-                end,
-            )
-            .await?;
-        Ok(no_store(StatusCode::OK.into_response()))
-    }
-    .await;
-    result.unwrap_or_else(failure)
+    let timeout = state.config.request_timeout + crate::http::COMMIT_GRACE;
+    crate::http::within(timeout, revocation(&state, request))
+        .await
+        .unwrap_or_else(failure)
 }
-
-enum Store {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
-impl Store {
-    fn validate(
-        &self,
-        policy: &Arc<OidcAuthorizationPolicy>,
-        verifier: &Arc<BrokerAccessVerifier>,
-    ) -> Result<(), broker_control::OidcTokenExchangeError> {
-        match self {
-            Self::Postgres(s) => s.oidc_revocation(policy, verifier).map(|_| ()),
-            Self::Sqlite(s) => s
-                .oidc_revocation(policy.clone(), verifier.clone())
-                .map(|_| ()),
-        }
+async fn revocation(state: &RevocationState, request: Request) -> Result<Response, Error> {
+    let end = Instant::now() + state.config.request_timeout;
+    let parsed =
+        crate::oauth_form::read(request, PARAMETERS, end, state.config.body_bytes.get()).await?;
+    if parsed.fields.contains_key("client_secret") {
+        return Err(oauth_error("invalid_client"));
     }
-    async fn revoke(
-        &self,
-        policy: &Arc<OidcAuthorizationPolicy>,
-        verifier: &Arc<BrokerAccessVerifier>,
-        input: OidcRevocationInput<'_>,
-        end: Instant,
-    ) -> Result<(), broker_control::OidcTokenExchangeError> {
-        match self {
-            Self::Postgres(s) => {
-                s.oidc_revocation(policy, verifier)?
-                    .revoke(input, end)
-                    .await
-            }
-            Self::Sqlite(s) => {
-                s.oidc_revocation(policy.clone(), verifier.clone())?
-                    .revoke(input, end)
-                    .await
-            }
-        }
-    }
+    let get = |name: &str| parsed.fields.get(name).map(|v| v.as_str());
+    state
+        .control
+        .revoke_oidc(OidcRevocationInput {
+            token: get("token"),
+            client_id: get("client_id"),
+            token_type_hint: get("token_type_hint"),
+            authorization: parsed
+                .authorization
+                .as_ref()
+                .map(|(u, p)| (u.as_str(), p.as_bytes())),
+        })
+        .await?;
+    Ok(no_store(StatusCode::OK.into_response()))
 }
 
 async fn private_response(response: Response) -> Response {

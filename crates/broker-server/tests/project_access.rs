@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use support::{deadline, n};
+use support::n;
 use tokio::net::{TcpListener, TcpStream};
 use zeroize::Zeroizing;
 
@@ -253,10 +253,9 @@ async fn broker_project_access_http_contract() {
         BrokerAccessVerifier::new(ISSUER, AUDIENCE, Some(RESOURCE), &keys, n(8192)).unwrap(),
     );
     let subject = verifier
-        .verify(&access, &["openid".into()], deadline())
+        .verify(&access, &["openid".into()])
         .unwrap()
-        .subject()
-        .to_owned();
+        .subject;
     assert_ne!(subject, "alice-subject");
     let principal = format!("{ISSUER}|{subject}");
     clear(&mut f).await;
@@ -443,11 +442,7 @@ async fn broker_project_access_http_contract() {
         )
         .await;
     }
-    verifier
-        .verify(&access, &[], deadline())
-        .unwrap()
-        .check()
-        .unwrap();
+    verifier.verify(&access, &[]).unwrap();
     grant(&mut f, "restored", &principal, PROJECT, &readonly).await;
     for endpoint in [addr, consumer] {
         allowed(
@@ -478,7 +473,7 @@ async fn broker_project_access_http_contract() {
     let other = files(tempfile::tempdir().unwrap().path(), &f.fixture.ca);
     let wrong =
         BrokerAccessVerifier::new(ISSUER, AUDIENCE, Some(RESOURCE), other.jwks(), n(8192)).unwrap();
-    assert!(wrong.verify(&access, &[], deadline()).is_err());
+    assert!(wrong.verify(&access, &[]).is_err());
     assert!(
         BrokerAccessVerifier::new(
             "https://other.example",
@@ -488,13 +483,13 @@ async fn broker_project_access_http_contract() {
             n(8192)
         )
         .unwrap()
-        .verify(&access, &[], deadline())
+        .verify(&access, &[])
         .is_err()
     );
     assert!(
         BrokerAccessVerifier::new(ISSUER, "other-api", Some(RESOURCE), &keys, n(8192))
             .unwrap()
-            .verify(&access, &[], deadline())
+            .verify(&access, &[])
             .is_err()
     );
     // Input and method limits continue to be enforced by the mounted factory.

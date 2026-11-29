@@ -7,10 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use broker_control::{
-    ControlError, OIDC_REGISTRATION_BODY_BYTES, OidcAuthorizationPolicy,
-    OidcRegistrationError as Error, PostgresControlStore, SqliteControlStore,
-};
+use broker_control::{Control, Error, OIDC_REGISTRATION_BODY_BYTES, OidcRegistrationError};
 use std::{
     fmt,
     sync::Arc,
@@ -37,96 +34,52 @@ impl OidcRegistrationHttpConfig {
         Ok(Self { request_timeout })
     }
 }
-enum RegistrationBackend {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
 struct RegistrationState {
-    store: RegistrationBackend,
-    policy: Arc<OidcAuthorizationPolicy>,
+    control: Arc<Control>,
     config: OidcRegistrationHttpConfig,
 }
+/// `POST /oauth/register` when dynamic client registration is enabled.
 pub fn oidc_registration_router(
-    store: Arc<PostgresControlStore>,
-    policy: Arc<OidcAuthorizationPolicy>,
+    control: Arc<Control>,
     config: OidcRegistrationHttpConfig,
 ) -> Router {
-    registration_router(RegistrationBackend::Postgres(store), policy, config)
-}
-
-/// Mount public registration through the qualified private SQLite producer.
-pub fn sqlite_oidc_registration_router(
-    store: Arc<SqliteControlStore>,
-    policy: Arc<OidcAuthorizationPolicy>,
-    config: OidcRegistrationHttpConfig,
-) -> Router {
-    registration_router(RegistrationBackend::Sqlite(store), policy, config)
-}
-
-fn registration_router(
-    store: RegistrationBackend,
-    policy: Arc<OidcAuthorizationPolicy>,
-    config: OidcRegistrationHttpConfig,
-) -> Router {
-    let enabled = match &store {
-        RegistrationBackend::Postgres(store) => store.oidc_registration_service(&policy).enabled(),
-        RegistrationBackend::Sqlite(store) => store.oidc_registration_service(&policy).enabled(),
-    };
-    if !enabled {
+    if !control.oidc_registration_enabled() {
         return Router::new();
     }
     Router::new()
         .route("/oauth/register", post(register))
         .with_state(Arc::new(RegistrationState {
-            store,
-            policy,
+            control: Arc::new(control.with_timeout(config.request_timeout)),
             config,
         }))
 }
 use crate::http::no_store;
 fn failure(error: Error) -> Response {
-    let (status, code) = match error {
-        Error::Disabled => (StatusCode::NOT_FOUND, "not_found"),
-        Error::InvalidMetadata => (StatusCode::BAD_REQUEST, "invalid_client_metadata"),
-        Error::Control(ControlError::Deadline) => {
-            (StatusCode::GATEWAY_TIMEOUT, "temporarily_unavailable")
-        }
-        Error::Control(ControlError::Closed | ControlError::OutcomeUncertain) => {
-            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
-        }
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
-    };
-    no_store(crate::http::oauth_error(status, code))
+    let response = crate::http::oauth_failure(&error);
+    if response.status() == StatusCode::NOT_FOUND {
+        return no_store(crate::http::oauth_error(StatusCode::NOT_FOUND, "not_found"));
+    }
+    response
 }
 async fn register(State(state): State<Arc<RegistrationState>>, request: Request) -> Response {
-    let Some(end) = Instant::now().checked_add(state.config.request_timeout) else {
-        return failure(Error::Control(ControlError::Deadline));
-    };
+    let timeout = state.config.request_timeout;
+    let end = Instant::now() + timeout;
     let body = match tokio::time::timeout_at(
         end.into(),
         to_bytes(request.into_body(), OIDC_REGISTRATION_BODY_BYTES),
     )
     .await
     {
-        Err(_) => return failure(Error::Control(ControlError::Deadline)),
-        Ok(Err(_)) => return failure(Error::InvalidMetadata),
+        Err(_) => return failure(Error::deadline()),
+        Ok(Err(_)) => return failure(OidcRegistrationError::InvalidMetadata.into()),
         Ok(Ok(body)) => body,
     };
-    let result = match &state.store {
-        RegistrationBackend::Postgres(store) => {
-            store
-                .oidc_registration_service(&state.policy)
-                .register(&body, end)
-                .await
-        }
-        RegistrationBackend::Sqlite(store) => {
-            store
-                .oidc_registration_service(&state.policy)
-                .register(&body, end)
-                .await
-        }
-    };
-    match result {
+    let registered = crate::http::within(
+        timeout + crate::http::COMMIT_GRACE,
+        state.control.register_oidc_client(&body),
+    )
+    .await;
+    match registered {
         Ok(client) => no_store((StatusCode::CREATED, Json(client)).into_response()),
         Err(error) => failure(error),
     }
@@ -139,25 +92,17 @@ mod tests {
     #[tokio::test]
     async fn registration_errors_are_finite_uncertainty_precedes_deadline_and_no_store() {
         for (error, status, code) in [
-            (Error::InvalidMetadata, 400, "invalid_client_metadata"),
-            (Error::Disabled, 404, "not_found"),
             (
-                Error::Control(ControlError::Deadline),
-                504,
-                "temporarily_unavailable",
+                OidcRegistrationError::InvalidMetadata.into(),
+                400,
+                "invalid_client_metadata",
             ),
-            (
-                Error::Control(ControlError::Closed),
-                503,
-                "temporarily_unavailable",
-            ),
-            (
-                Error::Control(ControlError::OutcomeUncertain),
-                503,
-                "temporarily_unavailable",
-            ),
-            (Error::Control(ControlError::Storage), 500, "server_error"),
-            (Error::Random, 500, "server_error"),
+            (OidcRegistrationError::Disabled.into(), 404, "not_found"),
+            (Error::deadline(), 504, "temporarily_unavailable"),
+            (Error::closed(), 503, "temporarily_unavailable"),
+            (Error::outcome_uncertain(), 503, "temporarily_unavailable"),
+            (Error::storage(), 500, "server_error"),
+            (OidcRegistrationError::Random.into(), 500, "server_error"),
         ] {
             let response = failure(error);
             assert_eq!(response.status().as_u16(), status);

@@ -4,7 +4,7 @@ use axum::{
     response::Response,
 };
 use broker_control::{
-    AuthorizedOidcAuthorization, ControlError, OidcAuthorizationError as Error,
+    ControlError, OidcAuthorizationCode, OidcAuthorizationError as Error,
     OidcAuthorizationResponseMode as Mode, OidcAuthorizationResponseTarget,
     RejectedOidcAuthorization,
 };
@@ -32,7 +32,7 @@ impl OAuthResponseRenderer {
     }
     pub(crate) fn authorized(
         &self,
-        authorized: AuthorizedOidcAuthorization,
+        authorized: OidcAuthorizationCode,
         original: Instant,
     ) -> Result<Response, Error> {
         let target = authorized.info().response_target(original)?;
@@ -53,7 +53,7 @@ impl OAuthResponseRenderer {
     }
     pub(crate) fn recovery(
         &self,
-        authorized: AuthorizedOidcAuthorization,
+        authorized: OidcAuthorizationCode,
         codes: LocalRecoveryCodes,
         original: Instant,
     ) -> Result<Response, Error> {

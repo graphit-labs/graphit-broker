@@ -423,11 +423,7 @@ async fn broker_presence_server_http_ws_contract() {
         n(8192),
     )
     .unwrap();
-    verifier
-        .verify(&jwt, &["openid".into()], deadline())
-        .unwrap()
-        .check()
-        .unwrap();
+    verifier.verify(&jwt, &["openid".into()]).unwrap();
     opaque_tokens(&mut f).await;
     policy(&mut f).await;
     let ledger = f.token_count().await;

@@ -5,7 +5,7 @@
 //! [`Capability`] against the current grants. Grants are checked on every call: the revision
 //! is read each time and the compiled [`Policy`] is reused only while it is unchanged.
 use crate::{
-    BrokerAccessError, BrokerAccessVerifier, FlowLimits, ModelKind, StorageScope,
+    BrokerAccessError, BrokerAccessVerifier, FlowLimits, ModelKind, Oidc, StorageScope,
     UpstreamBearerVerifier,
     db::Db,
     error::Error,
@@ -39,6 +39,9 @@ pub struct NativeClaims {
     pub issuer: String,
     pub subject: String,
     pub client_id: String,
+    pub jti: String,
+    /// Every `aud` value, in token order.
+    pub audience: Vec<String>,
     pub username: Option<String>,
     pub organization: Option<String>,
     pub teams: Vec<String>,
@@ -212,6 +215,7 @@ pub struct Control {
     digester: Arc<CredentialDigester>,
     native: Option<Arc<BrokerAccessVerifier>>,
     upstream: Option<Arc<UpstreamBearerVerifier>>,
+    oidc: Option<Arc<Oidc>>,
     flows: FlowLimits,
     timeout: Duration,
     policy: Arc<Mutex<Option<Arc<Policy>>>>,
@@ -231,6 +235,7 @@ impl Control {
             digester,
             native,
             upstream: None,
+            oidc: None,
             flows: FlowLimits::default(),
             timeout,
             policy: Arc::default(),
@@ -248,10 +253,35 @@ impl Control {
             digester: Arc::clone(&self.digester),
             native: self.native.clone(),
             upstream: self.upstream.clone(),
+            oidc: self.oidc.clone(),
             flows: self.flows,
             timeout,
             policy: Arc::clone(&self.policy),
         }
+    }
+    /// Serves the OpenID Provider. Its issuer and the trusted Broker JWT keys must name the
+    /// same API audience as its authorization policy.
+    pub fn with_oidc(mut self, oidc: Oidc) -> Result<Self, Error> {
+        let audience = &oidc.authorization.api_audience;
+        if oidc.issuer.api_audience() != audience
+            || self
+                .native
+                .as_ref()
+                .is_some_and(|native| native.api_audience() != audience)
+        {
+            return Err(Error::internal(
+                "configuration",
+                "the OIDC issuer, verifier and policy name different API audiences",
+            ));
+        }
+        self.oidc = Some(Arc::new(oidc));
+        Ok(self)
+    }
+    pub(crate) fn oidc_settings(&self) -> Option<&Oidc> {
+        self.oidc.as_deref()
+    }
+    pub(crate) fn native(&self) -> Option<&BrokerAccessVerifier> {
+        self.native.as_deref()
     }
     /// Bounds the stored browser login flows.
     pub fn with_flows(mut self, flows: FlowLimits) -> Self {
@@ -308,19 +338,10 @@ impl Control {
             .as_deref()
             .filter(|_| accept.native)
             .ok_or_else(Error::unauthorized)?;
-        let access = verifier
-            .verify(bearer, &accept.scopes, self.deadline())
-            .map_err(native_error)?;
-        Ok(Principal::Native(NativeClaims {
-            issuer: access.issuer().to_owned(),
-            subject: access.subject().to_owned(),
-            client_id: access.client_id().to_owned(),
-            username: access.username().map(str::to_owned),
-            organization: access.organization().map(str::to_owned),
-            teams: access.teams().to_vec(),
-            scopes: access.scopes().to_vec(),
-            expires_at: access.expires_at(),
-        }))
+        verifier
+            .verify(bearer, &accept.scopes)
+            .map(Principal::Native)
+            .map_err(native_error)
     }
 
     /// The current compiled policy. The grants revision is read on every call.
@@ -384,29 +405,27 @@ impl Control {
 }
 
 /// The profile of a verified upstream token; oversized identities are refused.
-fn upstream_user(
-    verified: crate::upstream_oidc::VerifiedUpstreamBearer,
-) -> Result<UpstreamUser, Error> {
-    let roles = verified.claim_roles().map(<[String]>::to_vec);
-    let profile = verified.profile();
+fn upstream_user(verified: crate::upstream_oidc::UpstreamBearer) -> Result<UpstreamUser, Error> {
+    let profile = verified.profile;
     if !valid_identity_subject(&profile.subject, 512)
-        || verified.username().len() > 512
-        || roles
+        || verified.username.len() > 512
+        || verified
+            .claim_roles
             .as_ref()
             .is_some_and(|roles| roles.iter().any(|r| !safe_identity_segment(r, 128)))
     {
         return Err(Error::unauthorized());
     }
     Ok(UpstreamUser {
-        issuer: verified.issuer().to_owned(),
-        subject: profile.subject.clone(),
-        name: profile.name.clone(),
-        email: profile.email.clone(),
-        username: verified.username().to_owned(),
-        organization: verified.organization().to_owned(),
-        teams: verified.teams().to_vec(),
-        roles,
-        expires_at: verified.expires_at(),
+        issuer: verified.issuer,
+        subject: profile.subject,
+        name: profile.name,
+        email: profile.email,
+        username: verified.username,
+        organization: verified.organization,
+        teams: verified.teams,
+        roles: verified.claim_roles,
+        expires_at: verified.expires_at,
     })
 }
 

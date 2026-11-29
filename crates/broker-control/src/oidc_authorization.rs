@@ -59,8 +59,10 @@ impl From<ControlError> for OidcAuthorizationError {
 type Error = OidcAuthorizationError;
 
 mod completion;
-pub use completion::AuthorizedOidcAuthorization;
+pub(crate) use completion::CodeGrant;
+pub use completion::OidcAuthorizationCode;
 mod browser;
+mod flows;
 pub use browser::{
     BrowserOidcAuthorization, OidcAuthorizationRejectionCode, RejectedOidcAuthorization,
 };
@@ -118,6 +120,10 @@ impl fmt::Debug for OidcAuthorizationPolicy {
     }
 }
 impl OidcAuthorizationPolicy {
+    /// The audience of the API the provider's access tokens are for.
+    pub fn api_audience(&self) -> &str {
+        &self.api_audience
+    }
     pub(crate) fn refresh_resource_allowed(&self, resource: Option<&str>) -> bool {
         resource.is_none_or(|r| valid_resource(r) && self.accepted_resources.iter().any(|v| v == r))
     }

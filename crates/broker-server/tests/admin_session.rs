@@ -19,7 +19,7 @@ use sqlx_core::executor::Executor;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use support::{deadline, n};
 use tokio::net::TcpStream;
@@ -376,17 +376,16 @@ async fn broker_admin_session_http_contract() {
     assert_eq!(admin(addr, &access).await.status(), 200);
     let verifier =
         BrokerAccessVerifier::new(&origin, AUDIENCE, None, issuer.jwks(), n(8192)).unwrap();
-    let proof = verifier
-        .verify(&access, &[], Instant::now() + Duration::from_secs(120))
-        .unwrap();
-    let (utc, mono) = proof.authentication_expiry();
-    let duration =
-        utc.duration_since(SystemTime::now()).unwrap_or_default() + Duration::from_millis(30);
+    let proof = verifier.verify(&access, &[]).unwrap();
+    let duration = proof
+        .expires_at
+        .duration_since(SystemTime::now())
+        .unwrap_or_default()
+        + Duration::from_millis(30);
     tokio::time::sleep(duration).await;
-    assert!(Instant::now() >= mono);
     assert_eq!(
-        proof.check(),
-        Err(broker_control::BrokerAccessError::Expired)
+        verifier.verify(&access, &[]).unwrap_err(),
+        broker_control::BrokerAccessError::Expired
     );
     error(admin(addr, &access).await, 401, "admin_unauthorized").await;
     assert_eq!(

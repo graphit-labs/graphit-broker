@@ -45,19 +45,18 @@ mod model_admission;
 pub use model_admission::{ModelAdmission, ModelKind};
 mod embedding_cache;
 pub use embedding_cache::{
-    EmbeddingCacheEntry, EmbeddingCacheError, EmbeddingCacheKey, EmbeddingCacheLimits,
-    EmbeddingCacheProvenance, EmbeddingCacheWrite,
+    EmbeddingCacheEntry, EmbeddingCacheKey, EmbeddingCacheLimits, EmbeddingCacheProvenance,
+    EmbeddingCacheWrite,
 };
-pub use service::PostgresEmbeddingCache;
 
 mod upstream_oidc;
 pub use jsonwebtoken::Algorithm as UpstreamSignatureAlgorithm;
 pub use upstream_oidc::{
     IssuedUpstreamAuthorization, SessionProfile, UpstreamAccessPolicy, UpstreamBearerVerifier,
     UpstreamBrowserClaimsSource, UpstreamBrowserClient, UpstreamBrowserOption,
-    UpstreamClaimPredicate, UpstreamClaimSelectors, UpstreamError, UpstreamLoginCallback,
-    UpstreamLoginError, UpstreamLoginFailure, UpstreamProviderConfig, UpstreamReadLimits,
-    VerifiedUpstreamLogin,
+    UpstreamClaimPredicate, UpstreamClaimSelectors, UpstreamError, UpstreamLogin,
+    UpstreamLoginCallback, UpstreamLoginError, UpstreamLoginFailure, UpstreamProviderConfig,
+    UpstreamReadLimits,
 };
 mod login_flow;
 pub use login_flow::{UPSTREAM_LOGIN_STATE_BYTES, upstream_login_purpose_hint};
@@ -77,20 +76,18 @@ mod instances;
 mod local_bearer;
 mod local_users;
 mod mysql;
-mod oidc_access_grant;
+mod oidc;
+mod oidc_principal;
 mod resource_grants;
 mod resource_policy;
 mod storage_admission;
 mod storage_policy;
-pub use hub_access::HubAccess;
-pub use resource_policy::{HubProjectSelector, Policy};
-pub use storage_admission::{StorageGrant, StorageOperation, StorageScope};
-mod service;
 pub use config::{
     ConnectionLimits, PoolConfig, PostgresConfig, PostgresCredentials, PostgresEndpoint,
 };
 pub use error::{ControlError, Error, ErrorKind};
 pub use flow::{FlowContinuation, FlowLimits, FlowPurpose, OidcFlow};
+pub use hub_access::HubAccess;
 pub use identity::{LocalIdentityKind, SystemAction, SystemPermission};
 pub use instance_registry::{
     InstanceInventory, InstanceOwner, InstanceProjectVersions, RegistrationChange,
@@ -98,12 +95,12 @@ pub use instance_registry::{
 };
 pub use instances::{InstanceList, InstanceListItem, InstanceListQuery, StoredInstanceInventory};
 pub use local_bearer::{LocalBearerKind, LocalUser};
-pub use oidc_access_grant::{
-    OidcAccessGrantReadError, OidcAccessGrantSnapshot, OidcClientApplicationType,
-    OidcCurrentLocalUser, OidcDynamicClientRegistration, StoredOidcPrincipal,
-};
+pub use oidc::{Oidc, oauth as oauth_error};
 pub use resource_grants::{ResourceGrantRule, ResourceGrantSnapshot};
-pub use service::{PostgresControlStore, PostgresOidcAccessGrants};
+pub use resource_policy::{HubProjectSelector, Policy};
+pub use storage_admission::{StorageGrant, StorageOperation, StorageScope};
+mod store;
+pub use store::{PostgresControlStore, SqliteControlStore};
 
 pub use mysql::{
     CleanupReason, MySqlControlConfig, MySqlControlError, MysqlAdmissionLimits, MysqlBudgets,
@@ -112,7 +109,7 @@ pub use mysql::{
 };
 
 mod broker_access;
-pub use broker_access::{BrokerAccessError, BrokerAccessVerifier, VerifiedBrokerAccess};
+pub use broker_access::{BrokerAccessError, BrokerAccessVerifier};
 
 mod broker_access_issuer;
 mod oidc_end_session;
@@ -120,12 +117,9 @@ mod oidc_introspection;
 mod oidc_refresh;
 mod oidc_revocation;
 pub use oidc_end_session::OidcEndSessionInput;
-pub use oidc_introspection::{OidcIntrospection, OidcIntrospectionError};
-pub use service::PostgresOidcEndSession;
-pub use service::PostgresOidcIntrospection;
+pub use oidc_introspection::OidcIntrospection;
 mod oidc_userinfo;
-pub use oidc_userinfo::{OidcUserInfo, OidcUserInfoError};
-pub use service::PostgresOidcUserInfo;
+pub use oidc_userinfo::OidcUserInfo;
 mod oidc_token_exchange;
 pub use broker_access_issuer::{
     BrokerAccessIssueError, BrokerAccessIssuer, BrokerAccessTokenInput, BrokerIdTokenInput,
@@ -133,12 +127,8 @@ pub use broker_access_issuer::{
 pub use oidc_refresh::OidcRefreshInput;
 pub use oidc_revocation::OidcRevocationInput;
 pub use oidc_token_exchange::{
-    OidcTokenExchangeError, OidcTokenExchangeInput, OidcTokenExchangePolicy,
-    OidcTokenExchangeResult,
+    OidcTokenExchangeInput, OidcTokenExchangePolicy, OidcTokenExchangeResult,
 };
-pub use service::PostgresOidcRefresh;
-pub use service::PostgresOidcRevocation;
-pub use service::PostgresOidcTokenExchange;
 
 mod local_administrator;
 mod local_auth;
@@ -163,17 +153,15 @@ mod oidc_registration;
 pub use oidc_registration::{
     OIDC_REGISTRATION_BODY_BYTES, OidcRegistrationError, RegisteredOidcClient,
 };
-pub use service::PostgresOidcRegistrationService;
 
 mod oidc_authorization;
 pub use oidc_authorization::{
-    AuthorizedOidcAuthorization, BrowserOidcAuthorization, OidcAuthorizationConfiguration,
+    BrowserOidcAuthorization, OidcAuthorizationCode, OidcAuthorizationConfiguration,
     OidcAuthorizationError, OidcAuthorizationInput, OidcAuthorizationLimits,
     OidcAuthorizationPolicy, OidcAuthorizationRejectionCode, OidcAuthorizationRequestInfo,
     OidcAuthorizationResponseMode, OidcAuthorizationResponseTarget, PendingOidcAuthorization,
     RejectedOidcAuthorization,
 };
-pub use service::PostgresOidcAuthorizationService;
 
 mod now_channel;
 pub use now_channel::{NowChannelAccess, NowProjectAccess, NowReadMask, PresenceChannel};
@@ -181,14 +169,8 @@ pub use now_channel::{NowChannelAccess, NowProjectAccess, NowReadMask, PresenceC
 mod device;
 pub use device::{
     DEVICE_GRANT_TYPE, DeviceAccessToken, DeviceAuthorizationCodes, DeviceAuthorizationPolicy,
-    DeviceConsent, DeviceError, normalize_device_user_code,
+    DeviceConsent, normalize_device_user_code,
 };
-pub use service::PostgresDeviceAuthorizations;
 
 mod sqlite;
-pub use sqlite::{
-    SqliteControlConfig, SqliteControlError, SqliteControlStore, SqliteDeviceAuthorizations,
-    SqliteEmbeddingCache, SqliteOidcAuthorizationService, SqliteOidcEndSession,
-    SqliteOidcIntrospection, SqliteOidcRefresh, SqliteOidcRegistrationService,
-    SqliteOidcRevocation, SqliteOidcTokenExchange, SqliteOidcUserInfo,
-};
+pub use sqlite::{SqliteControlConfig, SqliteControlError};

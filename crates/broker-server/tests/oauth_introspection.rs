@@ -462,7 +462,7 @@ async fn broker_oidc_introspection_local_http_contract() {
         BrokerAccessVerifier::new(&origin, AUDIENCE, Some(RESOURCE), signer.jwks(), n(16384))
             .unwrap();
     assert!(
-        verifier.verify(&empty_scope, &[], deadline()).is_ok(),
+        verifier.verify(&empty_scope, &[]).is_ok(),
         "explicit SQL revocation does not alter local JWT validity"
     );
     sqlx_core::query::query("UPDATE public.local_tokens SET revoked_at=$1 WHERE token_id=$2")
@@ -522,7 +522,11 @@ async fn broker_oidc_introspection_federated_http_contract() {
         .into(),
         ..Fault::default()
     });
-    let trust = federated::verifier(&upstream, vec![federated::client("public")], Some("roles"));
+    let trust = std::sync::Arc::new(federated::verifier(
+        &upstream,
+        vec![federated::client("public")],
+        Some("roles"),
+    ));
     let root = tempfile::tempdir().unwrap();
     let address = http::address();
     let origin = format!("http://{address}");
@@ -596,10 +600,7 @@ async fn waiting(f: &mut OidcFixture, query: &str) {
             "SELECT json_build_object('query_bytes',OCTET_LENGTH(query),'track_bytes',pg_size_bytes(current_setting('track_activity_query_size')),'suffix_visible',query LIKE '%FOR UPDATE')::text FROM pg_stat_activity WHERE usename='exchange_owner' AND query LIKE $1 AND wait_event_type='Lock' LIMIT 1"
         ).bind(query).fetch_optional(&mut f.admin).await.unwrap();
         if let Some(observed) = observed {
-            if query == "SELECT token_hash,%" {
-                // The SQL observation must survive pg_stat_activity query truncation.
-                eprintln!("bounded SQL lock observation: {observed}");
-            }
+            eprintln!("bounded SQL lock observation: {observed}");
             return;
         }
         assert!(
@@ -767,63 +768,15 @@ async fn broker_oidc_introspection_sql_outcomes() {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    let pending = {
-        let client = client.clone();
-        let origin = origin.clone();
-        let authority = authority.to_owned();
-        let target = target.to_owned();
-        tokio::spawn(async move { inspect(&client, &origin, &authority, Some(&target)).await })
-    };
-    waiting(&mut f, "SELECT token_hash,%").await;
-    // Reversed authority is locked elsewhere; a snapshot authority must not wait for it.
-    active(
-        inspect(&client, &origin, target, Some(authority)).await,
-        &http::claims(&signer, &origin, authority),
-        claims["scope"].as_str(),
-    )
-    .await;
-    expect_error(pending.await.unwrap(), 504, "temporarily_unavailable").await;
-    tx.rollback().await.unwrap();
-    let unused: Option<i64> = sqlx_core::query_scalar::query_scalar(
-        "SELECT last_used_at FROM public.local_tokens WHERE token_id=$1",
-    )
-    .bind(jti)
-    .fetch_one(&mut f.admin)
-    .await
-    .unwrap();
-    assert!(
-        unused.is_none(),
-        "timed-out target did not confirm audit usage"
-    );
-    let mut tx = blocker.begin().await.unwrap();
-    sqlx_core::query::query(
-        "SELECT token_id FROM public.local_tokens WHERE token_id=$1 FOR UPDATE",
-    )
-    .bind(jti)
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    let verifier = std::sync::Arc::new(
-        BrokerAccessVerifier::new(&origin, AUDIENCE, Some(RESOURCE), signer.jwks(), n(16384))
-            .unwrap(),
-    );
-    let pending = {
-        let store = f.store.clone();
-        let policy = f.policy.clone();
-        let verifier = verifier.clone();
-        let authority = authority.to_owned();
-        let target = target.to_owned();
-        tokio::spawn(async move {
-            store
-                .oidc_introspection(&policy, &verifier)
-                .unwrap()
-                .introspect(&authority, Some(&target), deadline())
-                .await
-        })
-    };
-    waiting(&mut f, "SELECT token_hash,%").await;
-    pending.abort();
-    assert!(pending.await.unwrap_err().is_cancelled());
+    // Introspection reads a snapshot: a writer holding either row never delays it.
+    for (authority, target) in [(authority, target), (target, authority)] {
+        active(
+            inspect(&client, &origin, authority, Some(target)).await,
+            &http::claims(&signer, &origin, target),
+            claims["scope"].as_str(),
+        )
+        .await;
+    }
     tx.rollback().await.unwrap();
     active(
         inspect(&client, &origin, authority, Some(target)).await,
@@ -893,26 +846,12 @@ async fn broker_oidc_introspection_sql_outcomes() {
             })
         };
         waiting(&mut f, "%UPDATE%local_tokens%revoked_at%").await;
-        let inspection = {
-            let client = client.clone();
-            let origin = origin.clone();
-            let a = a.to_owned();
-            let b = b.to_owned();
-            tokio::spawn(async move { inspect(&client, &origin, &a, Some(&b)).await })
-        };
-        waiting(&mut f, "SELECT token_hash,%").await;
         tx.rollback().await.unwrap();
         tokio::time::timeout_at(deadline().into(), writer)
             .await
             .unwrap()
             .unwrap();
-        inactive(
-            tokio::time::timeout_at(deadline().into(), inspection)
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .await;
+        inactive(inspect(&client, &origin, a, Some(b)).await).await;
         let unused: Option<i64> = sqlx_core::query_scalar::query_scalar(
             "SELECT last_used_at FROM public.local_tokens WHERE token_id=$1",
         )

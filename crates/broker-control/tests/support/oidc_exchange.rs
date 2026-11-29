@@ -1,10 +1,11 @@
 //! Genuinely admitted P2a → password → LOCAL completion → P2b code for P3 fixtures.
 use crate::support::{self, Fixture, deadline, n};
 use broker_control::{
-    AuthorizedOidcAuthorization, ConnectionLimits, LocalAuthStep, LocalLogin, LocalPasswordEngine,
+    BrokerAccessIssuer, BrokerAccessVerifier, ConnectionLimits, Control, DeviceAuthorizationPolicy,
+    LocalAuthStep, LocalLogin, LocalPasswordEngine, Oidc, OidcAuthorizationCode,
     OidcAuthorizationConfiguration, OidcAuthorizationInput, OidcAuthorizationLimits,
-    OidcAuthorizationPolicy, PostgresConfig, PostgresControlStore, PostgresCredentials,
-    PostgresEndpoint, PreparedOidcLogin,
+    OidcAuthorizationPolicy, OidcTokenExchangePolicy, PostgresConfig, PostgresControlStore,
+    PostgresCredentials, PostgresEndpoint, PreparedOidcLogin, UpstreamBearerVerifier,
 };
 use broker_security::{CredentialDigester, DigestLimits, LocalAuthBinding, LocalPasswordHasher};
 use sqlx_core::{connection::Connection, executor::Executor};
@@ -75,17 +76,46 @@ pub fn config_at(f: &Fixture, port: u16) -> PostgresConfig {
     )
     .unwrap()
 }
+/// An OpenID Provider over `store`, signing with `key`, trusting `native` and `upstream`.
+pub fn provider(
+    store: &PostgresControlStore,
+    key: &[u8],
+    native: Option<Arc<BrokerAccessVerifier>>,
+    upstream: Option<Arc<UpstreamBearerVerifier>>,
+) -> Control {
+    store
+        .control(native)
+        .with_upstream(upstream)
+        .with_oidc(Oidc {
+            authorization: policy(),
+            tokens: OidcTokenExchangePolicy::new(
+                Duration::from_secs(600),
+                Duration::from_secs(86400),
+            )
+            .unwrap(),
+            issuer: BrokerAccessIssuer::new(ISSUER, AUDIENCE, "fixture-key", key).unwrap(),
+            device: Some(
+                DeviceAuthorizationPolicy::new(
+                    Duration::from_secs(600),
+                    Duration::from_secs(5),
+                    Duration::from_secs(600),
+                )
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+}
 pub struct OidcFixture {
     pub fixture: Fixture,
     pub store: Arc<PostgresControlStore>,
     pub admin: PgConnection,
-    pub policy: Arc<OidcAuthorizationPolicy>,
+    /// The provider over `store`; it creates and completes authorization requests.
+    pub control: Arc<Control>,
     #[allow(
         dead_code,
         reason = "device consumers build an MFA login over the same engine"
     )]
     pub engine: Arc<LocalPasswordEngine>,
-    digester: CredentialDigester,
     /// Local sign-in without MFA over `engine`.
     pub login: Arc<LocalLogin>,
 }
@@ -120,17 +150,30 @@ impl OidcFixture {
             .bind(hash.as_str()).bind(micros()).execute(&mut admin).await.unwrap();
         sqlx_core::query::query("INSERT INTO public.oauth_dynamic_clients(client_id,client_name,redirect_uris_json,scopes_json,application_type,created_at) VALUES('web-client','Client','[\"https://client.example/cb\"]','[\"openid\",\"offline_access\"]','web',$1)")
             .bind(micros()).execute(&mut admin).await.unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
+            .unwrap()
+            .serialize_der();
         Self {
+            control: Arc::new(provider(&store, &key, None, None)),
             fixture,
             store,
             admin,
-            policy: Arc::new(policy()),
-            digester: digester(),
             login: broker_test_support::control::local_login_with(engine.clone(), false),
             engine,
         }
     }
-    pub async fn code(&self, dynamic: bool, offline: bool) -> AuthorizedOidcAuthorization {
+    /// A provider over the store that trusts `verifier` for access tokens and ID hints.
+    #[allow(
+        dead_code,
+        reason = "only the lifecycle contracts verify tokens directly"
+    )]
+    pub fn verifying(&self, verifier: BrokerAccessVerifier) -> Control {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
+            .unwrap()
+            .serialize_der();
+        provider(&self.store, &key, Some(Arc::new(verifier)), None)
+    }
+    pub async fn code(&self, dynamic: bool, offline: bool) -> OidcAuthorizationCode {
         self.code_for("alice", dynamic, offline).await
     }
     pub async fn code_for(
@@ -138,37 +181,32 @@ impl OidcFixture {
         username: &str,
         dynamic: bool,
         offline: bool,
-    ) -> AuthorizedOidcAuthorization {
+    ) -> OidcAuthorizationCode {
         // SHA-256/base64url fixture vector for VERIFIER; the actual SDK verifies it.
         let challenge = "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE";
-        let service = self
-            .store
-            .oidc_authorization_service(&self.digester, &self.policy);
-        let pending = service
-            .create(
-                OidcAuthorizationInput {
-                    client_id: if dynamic { "web-client" } else { "graphit-cli" },
-                    redirect_uri: if dynamic {
-                        "https://client.example/cb"
-                    } else {
-                        "http://localhost:49152/oauth/callback"
-                    },
-                    response_type: "code",
-                    scope: if offline {
-                        "openid profile email offline_access"
-                    } else {
-                        "openid profile email"
-                    },
-                    state: "literal-state",
-                    nonce: "literal-nonce",
-                    code_challenge: challenge,
-                    code_challenge_method: "S256",
-                    response_mode: Some("query"),
-                    resources: if dynamic { &[RESOURCE] } else { &[] },
-                    prompts: &[],
+        let pending = self
+            .control
+            .create_oidc_authorization(OidcAuthorizationInput {
+                client_id: if dynamic { "web-client" } else { "graphit-cli" },
+                redirect_uri: if dynamic {
+                    "https://client.example/cb"
+                } else {
+                    "http://localhost:49152/oauth/callback"
                 },
-                deadline(),
-            )
+                response_type: "code",
+                scope: if offline {
+                    "openid profile email offline_access"
+                } else {
+                    "openid profile email"
+                },
+                state: "literal-state",
+                nonce: "literal-nonce",
+                code_challenge: challenge,
+                code_challenge_method: "S256",
+                response_mode: Some("query"),
+                resources: if dynamic { &[RESOURCE] } else { &[] },
+                prompts: &[],
+            })
             .await
             .unwrap();
         let step = self
@@ -185,11 +223,10 @@ impl OidcFixture {
         let LocalAuthStep::Complete(login) = step else {
             panic!("fixture must produce genuine completed LOCAL login")
         };
-        service
-            .complete(
+        self.control
+            .complete_oidc_authorization(
                 pending.request(),
                 PreparedOidcLogin::try_from(login).unwrap(),
-                deadline(),
             )
             .await
             .unwrap()

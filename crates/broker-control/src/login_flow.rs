@@ -7,8 +7,8 @@
 //! the same browser can) and exchanges the authorization code.
 use crate::{
     Control, ControlError, FlowContinuation, FlowPurpose, IssuedUpstreamAuthorization, OidcFlow,
-    UpstreamBearerVerifier, UpstreamLoginCallback, UpstreamLoginError, UpstreamLoginFailure,
-    VerifiedUpstreamLogin,
+    UpstreamBearerVerifier, UpstreamLogin, UpstreamLoginCallback, UpstreamLoginError,
+    UpstreamLoginFailure,
     db::{Row, Sql},
     error::Error,
     flow::{FLOW_TTL_MICROS, now},
@@ -63,7 +63,6 @@ fn failure(error: Error) -> ControlError {
 pub(crate) struct ConsumedUpstreamFlow {
     flow: OidcFlow,
     original: Instant,
-    binding: Zeroizing<String>,
     expires_mono: Instant,
 }
 impl ConsumedUpstreamFlow {
@@ -73,14 +72,8 @@ impl ConsumedUpstreamFlow {
     pub(crate) fn original(&self) -> Instant {
         self.original
     }
-    pub(crate) fn expires_mono(&self) -> Instant {
-        self.expires_mono
-    }
     pub(crate) fn check(&self) -> Result<(), ControlError> {
         temporal_gate(self.original, self.flow.expires_at(), self.expires_mono)
-    }
-    pub(crate) fn into_binding(self) -> Zeroizing<String> {
-        self.binding
     }
 }
 
@@ -265,7 +258,7 @@ impl Control {
         binding: &str,
         callback: UpstreamLoginCallback<'_>,
         original: Instant,
-    ) -> Result<VerifiedUpstreamLogin, UpstreamLoginError> {
+    ) -> Result<UpstreamLogin, UpstreamLoginError> {
         let refused = |failure| UpstreamLoginError::new(failure, None);
         gate(original).map_err(|e| refused(e.into()))?;
         let hint = upstream_login_purpose_hint(state);
@@ -307,7 +300,6 @@ impl Control {
         let consumed = ConsumedUpstreamFlow {
             flow,
             original,
-            binding: Zeroizing::new(binding.to_owned()),
             expires_mono,
         };
         let result = match callback {
@@ -318,9 +310,9 @@ impl Control {
         };
         gate(original).map_err(|e| consumed_error(e.into()))?;
         let login = result.map_err(consumed_error)?;
-        login
-            .check(verifier)
-            .map_err(|e| consumed_error(e.into()))?;
+        if login.expired() {
+            return Err(consumed_error(ControlError::Expired.into()));
+        }
         Ok(login)
     }
 }

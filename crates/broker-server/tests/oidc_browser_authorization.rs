@@ -617,24 +617,20 @@ async fn broker_oidc_browser_authorization_mfa_recovery() {
         };
         // The direct P2 API remains literal; the HTTP initial-admission guard is not this proof.
         let p2 = f
-            .store
-            .browser_oidc_authorizations(&f.policy)
-            .create(
-                broker_control::OidcAuthorizationInput {
-                    client_id: &client_id,
-                    redirect_uri: REDIRECT,
-                    response_type: "code",
-                    scope: "openid profile email offline_access",
-                    state: raw_state,
-                    nonce: "browser nonce",
-                    code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
-                    code_challenge_method: "S256",
-                    response_mode: Some("form_post"),
-                    resources: &[RESOURCE],
-                    prompts: &[],
-                },
-                deadline(),
-            )
+            .control
+            .create_oidc_authorization(broker_control::OidcAuthorizationInput {
+                client_id: &client_id,
+                redirect_uri: REDIRECT,
+                response_type: "code",
+                scope: "openid profile email offline_access",
+                state: raw_state,
+                nonce: "browser nonce",
+                code_challenge: "RqIZl4LIgn8KxW9QO-nTnv7pf0CnNrksx9fF-CXP2FE",
+                code_challenge_method: "S256",
+                response_mode: Some("form_post"),
+                resources: &[RESOURCE],
+                prompts: &[],
+            })
             .await
             .unwrap();
         let path = format!("/oauth/login?id={}", p2.request());

@@ -1,5 +1,5 @@
 pub use broker_test_support::browser;
-pub use broker_test_support::sqlite_oidc as fixture;
+pub use broker_test_support::oidc as fixture;
 #[path = "../../../broker-server/tests/support/upstream.rs"]
 pub mod upstream;
 use broker_control::*;
@@ -9,8 +9,8 @@ use fixture::*;
 pub async fn jwt(f: &Fixture) -> Zeroizing<String> {
     let code = f.code(false, false).await;
     let tokens = f
-        .producer()
-        .exchange(exchange(code.code(), false), end())
+        .control
+        .exchange_oidc_code(exchange(code.code(), false))
         .await
         .unwrap();
     Zeroizing::new(tokens.access_token().to_owned())
@@ -98,7 +98,7 @@ pub async fn h1(
     v: &UpstreamBearerVerifier,
     purpose: FlowPurpose,
     original: Instant,
-) -> VerifiedUpstreamLogin {
+) -> UpstreamLogin {
     let id = v.browser_options(end()).unwrap()[0].id.clone();
     let continuation = match purpose {
         FlowPurpose::Admin => FlowContinuation::Admin { provider_id: id },
@@ -107,7 +107,7 @@ pub async fn h1(
             request_id: "genuine-request".into(),
         },
     };
-    let login = f.store.control(None);
+    let login = &f.control;
     let issued = login
         .begin_upstream_login(v, continuation, original)
         .await
@@ -135,6 +135,6 @@ pub fn persisted_opaque(f: &Fixture) -> Zeroizing<String> {
         .unwrap()
         .to_sql_hex();
     let principal=json!({"issuer":"local","subject":"alice-subject","username":"alice","auth_method":"local-token","name":"persisted fixture","roles":[],"teams":[],"local_user_revision":1}).to_string();
-    f.db.execute("INSERT INTO local_tokens(token_hash,token_id,token_kind,subject,oidc_subject,principal_json,client_id,audience,resource,scopes_json,local_user_revision,family_id,auth_time,expires_at,created_at)VALUES(?1,'persisted-opaque','access','alice-subject','opaque-pseudonym',?2,'client','admin-api','','[\"admin:session\"]',1,'',0,?3,0)",params![hash,principal,utc()+120_000_000]).unwrap();
+    f.sqlite().execute("INSERT INTO local_tokens(token_hash,token_id,token_kind,subject,oidc_subject,principal_json,client_id,audience,resource,scopes_json,local_user_revision,family_id,auth_time,expires_at,created_at)VALUES(?1,'persisted-opaque','access','alice-subject','opaque-pseudonym',?2,'client','admin-api','','[\"admin:session\"]',1,'',0,?3,0)",params![hash,principal,utc()+120_000_000]).unwrap();
     raw
 }

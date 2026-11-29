@@ -1,9 +1,17 @@
-pub use broker_test_support::sqlite_oidc as fixture;
+use broker_test_support::backend::Backend;
+pub use broker_test_support::oidc as fixture;
 use fixture::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sqlite_token_http_code_refresh_and_reuse() {
-    let f = Fixture::new().await;
+    let f = Fixture::with(
+        Backend::Sqlite,
+        Settings {
+            device: false,
+            ..Settings::default()
+        },
+    )
+    .await;
     let server = Server::new(&f, Duration::from_secs(10)).await;
     let code = f.code(false, true).await;
     let result = server.form(&code_form(code.code())).await;
@@ -55,12 +63,11 @@ async fn sqlite_token_http_code_refresh_and_reuse() {
         .await
         .error(400, "invalid_grant");
     assert_eq!(
-        f.db.query_row(
+        f.count(
             "SELECT count(*) FROM local_tokens WHERE revoked_at IS NULL",
-            [],
-            |r| r.get::<_, i64>(0)
+            &[]
         )
-        .unwrap(),
+        .await,
         0
     );
     server
@@ -75,7 +82,7 @@ async fn sqlite_token_http_code_refresh_and_reuse() {
     f.close().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_token_http_form_guards_and_configuration() {
+async fn sqlite_token_http_form_guards() {
     let f = Fixture::new().await;
     let server = Server::new(&f, Duration::from_secs(10)).await;
     for body in [
@@ -132,7 +139,7 @@ async fn sqlite_token_http_form_guards_and_configuration() {
         .await;
     response.error(401, "invalid_client");
     assert!(response.headers.contains_key(header::WWW_AUTHENTICATE));
-    assert_eq!(f.tokens(), 0);
+    assert_eq!(f.tokens().await, 0);
     let code = f.code(false, false).await;
     let mut wrong = code_form(code.code());
     wrong.retain(|(k, _)| *k != "code_verifier");
@@ -141,44 +148,10 @@ async fn sqlite_token_http_form_guards_and_configuration() {
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     ));
     server.form(&wrong).await.error(400, "invalid_grant");
-    assert_eq!(f.tokens(), 0);
+    assert_eq!(f.tokens().await, 0);
     assert_eq!(
         server.form(&code_form(code.code())).await.status,
         StatusCode::OK
-    );
-    let device = Arc::new(
-        broker_control::DeviceAuthorizationPolicy::new(
-            Duration::from_secs(600),
-            Duration::from_secs(5),
-            Duration::from_secs(600),
-        )
-        .unwrap(),
-    );
-    assert!(
-        sqlite_local_oidc_token_router(
-            f.store.clone(),
-            f.issuer.clone(),
-            f.authorization.clone(),
-            f.policy.clone(),
-            OidcTokenHttpConfig::new(Duration::from_secs(10), n(8192))
-                .unwrap()
-                .with_device(device)
-        )
-        .is_ok()
-    );
-    let upstream =
-        Arc::new(broker_control::UpstreamBearerVerifier::new(ISSUER, n(8192), Vec::new()).unwrap());
-    assert!(
-        sqlite_local_oidc_token_router(
-            f.store.clone(),
-            f.issuer.clone(),
-            f.authorization.clone(),
-            f.policy.clone(),
-            OidcTokenHttpConfig::new(Duration::from_secs(10), n(8192))
-                .unwrap()
-                .with_upstream(upstream)
-        )
-        .is_err()
     );
     server.close().await;
     f.close().await;
@@ -188,14 +161,15 @@ async fn sqlite_token_http_deadline_and_closed_owner() {
     let f = Fixture::new().await;
     let server = Server::new(&f, Duration::from_millis(100)).await;
     let code = f.code(false, false).await;
-    f.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let lock = f.sqlite();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     server
         .form(&code_form(code.code()))
         .await
         .error(504, "temporarily_unavailable");
-    f.db.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(f.tokens(), 0);
-    f.store.shutdown(end()).await.unwrap();
+    lock.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(f.tokens().await, 0);
+    f.db.close(end()).await.unwrap();
     server
         .form(&code_form(code.code()))
         .await

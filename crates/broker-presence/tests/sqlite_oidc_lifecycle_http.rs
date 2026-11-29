@@ -1,26 +1,20 @@
 use broker_presence::{
     OidcEndSessionHttpConfig, OidcIntrospectionHttpConfig, OidcRevocationHttpConfig,
-    sqlite_oidc_end_session_router, sqlite_oidc_introspection_router,
-    sqlite_oidc_revocation_router,
+    oidc_end_session_router, oidc_introspection_router, oidc_revocation_router,
 };
-pub use broker_test_support::sqlite_oidc as fixture;
+use broker_test_support::backend::Backend;
+pub use broker_test_support::oidc as fixture;
 use fixture::*;
 
 async fn server(f: &Fixture, timeout: Duration) -> Server {
-    let verifier = f.verifier();
-    let router = sqlite_local_oidc_token_router(
-        f.store.clone(),
-        f.issuer.clone(),
-        f.authorization.clone(),
-        f.policy.clone(),
+    let control = f.control.clone();
+    let router = oidc_token_router(
+        control.clone(),
         OidcTokenHttpConfig::new(timeout, n(8192)).unwrap(),
     )
-    .unwrap()
     .merge(
-        sqlite_oidc_introspection_router(
-            f.store.clone(),
-            verifier.clone(),
-            f.authorization.clone(),
+        oidc_introspection_router(
+            control.clone(),
             OidcIntrospectionHttpConfig {
                 request_timeout: timeout,
                 body_bytes: n(8192),
@@ -29,10 +23,8 @@ async fn server(f: &Fixture, timeout: Duration) -> Server {
         .unwrap(),
     )
     .merge(
-        sqlite_oidc_revocation_router(
-            f.store.clone(),
-            verifier.clone(),
-            f.authorization.clone(),
+        oidc_revocation_router(
+            control.clone(),
             OidcRevocationHttpConfig {
                 request_timeout: timeout,
                 body_bytes: n(8192),
@@ -41,10 +33,8 @@ async fn server(f: &Fixture, timeout: Duration) -> Server {
         .unwrap(),
     )
     .merge(
-        sqlite_oidc_end_session_router(
-            f.store.clone(),
-            verifier,
-            f.authorization.clone(),
+        oidc_end_session_router(
+            control,
             OidcEndSessionHttpConfig {
                 request_timeout: timeout,
                 body_bytes: n(8192),
@@ -278,8 +268,8 @@ async fn sqlite_lifecycle_http_authority_wire_and_disposal() {
     .await
     .error(400, "invalid_request");
     // Corruption is a server error, never an inactive credential oracle.
-    let prior:String=f.db.query_row("SELECT principal_json FROM local_tokens WHERE token_kind='oidc_access' ORDER BY created_at LIMIT 1",[],|r|r.get(0)).unwrap();
-    f.db.execute("UPDATE local_tokens SET principal_json='{}' WHERE token_kind='oidc_access' AND client_id='graphit-cli' AND subject='alice-subject'",[]).unwrap();
+    let prior:String=f.sqlite().query_row("SELECT principal_json FROM local_tokens WHERE token_kind='oidc_access' ORDER BY created_at LIMIT 1",[],|r|r.get(0)).unwrap();
+    f.sqlite().execute("UPDATE local_tokens SET principal_json='{}' WHERE token_kind='oidc_access' AND client_id='graphit-cli' AND subject='alice-subject'",[]).unwrap();
     form(
         &server,
         "/oauth/introspect",
@@ -288,12 +278,13 @@ async fn sqlite_lifecycle_http_authority_wire_and_disposal() {
     )
     .await
     .error(500, "server_error");
-    f.db.execute("UPDATE local_tokens SET principal_json=?1 WHERE token_kind='oidc_access' AND client_id='graphit-cli' AND subject='alice-subject'",[prior]).unwrap();
-    f.db.execute(
-        "UPDATE local_users SET enabled=0,revision=revision+1 WHERE username='alice'",
-        [],
-    )
-    .unwrap();
+    f.sqlite().execute("UPDATE local_tokens SET principal_json=?1 WHERE token_kind='oidc_access' AND client_id='graphit-cli' AND subject='alice-subject'",[prior]).unwrap();
+    f.sqlite()
+        .execute(
+            "UPDATE local_users SET enabled=0,revision=revision+1 WHERE username='alice'",
+            [],
+        )
+        .unwrap();
     assert_eq!(
         form(
             &server,
@@ -319,9 +310,7 @@ async fn sqlite_lifecycle_http_authority_wire_and_disposal() {
     revoked.policy();
     assert_eq!(revoked.status, StatusCode::OK);
     assert!(revoked.body.is_empty());
-    f.verifier()
-        .verify(raw(&a, "access_token"), &[], end())
-        .unwrap();
+    f.verifier().verify(raw(&a, "access_token"), &[]).unwrap();
     assert_eq!(
         form(
             &server,
@@ -333,11 +322,12 @@ async fn sqlite_lifecycle_http_authority_wire_and_disposal() {
         .json(),
         serde_json::json!({"active":false})
     );
-    f.db.execute(
-        "UPDATE local_users SET enabled=1,revision=1 WHERE username='alice'",
-        [],
-    )
-    .unwrap();
+    f.sqlite()
+        .execute(
+            "UPDATE local_users SET enabled=1,revision=1 WHERE username='alice'",
+            [],
+        )
+        .unwrap();
     let rotated = form(
         &server,
         "/oauth/token",
@@ -388,11 +378,12 @@ async fn sqlite_lifecycle_http_authority_wire_and_disposal() {
         .json(),
         serde_json::json!({"active":false})
     );
-    f.db.execute(
-        "DELETE FROM oauth_dynamic_clients WHERE client_id=?1",
-        [DYNAMIC],
-    )
-    .unwrap();
+    f.sqlite()
+        .execute(
+            "DELETE FROM oauth_dynamic_clients WHERE client_id=?1",
+            [DYNAMIC],
+        )
+        .unwrap();
     form(
         &server,
         "/oauth/revoke",
@@ -422,9 +413,7 @@ async fn sqlite_lifecycle_http_authority_wire_and_disposal() {
     .await;
     repeated.policy();
     assert_eq!(repeated.status, StatusCode::NO_CONTENT);
-    f.verifier()
-        .verify(raw(&b, "access_token"), &[], end())
-        .unwrap();
+    f.verifier().verify(raw(&b, "access_token"), &[]).unwrap();
     assert_eq!(
         form(
             &server,
@@ -448,7 +437,7 @@ async fn sqlite_lifecycle_http_authority_wire_and_disposal() {
     )
     .await
     .error(400, "invalid_grant");
-    f.store.shutdown(end()).await.unwrap();
+    f.db.close(end()).await.unwrap();
     form(
         &server,
         "/oauth/revoke",
@@ -464,10 +453,15 @@ async fn sqlite_lifecycle_http_authority_wire_and_disposal() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "genuine SQLite expired ID hint over HTTP GET and physical lock deadline"]
 async fn sqlite_lifecycle_http_expired_hint_and_original() {
-    let mut f = Fixture::new().await;
-    f.policy = Arc::new(
-        OidcTokenExchangePolicy::new(Duration::from_secs(60), Duration::from_secs(120)).unwrap(),
-    );
+    let f = Fixture::with(
+        Backend::Sqlite,
+        Settings {
+            access: Duration::from_secs(60),
+            refresh: Duration::from_secs(120),
+            ..Settings::default()
+        },
+    )
+    .await;
     let short = server(&f, Duration::from_secs(10)).await;
     let tokens = issue(&short, &f, true, "alice").await;
     let expiry = claims(&f.issuer, raw(&tokens, "id_token"), DYNAMIC)["exp"]
@@ -477,22 +471,24 @@ async fn sqlite_lifecycle_http_expired_hint_and_original() {
     while utc() / 1_000_000 <= expiry {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    f.db.execute(
-        "DELETE FROM oauth_dynamic_clients WHERE client_id=?1",
-        [DYNAMIC],
-    )
-    .unwrap();
+    f.sqlite()
+        .execute(
+            "DELETE FROM oauth_dynamic_clients WHERE client_id=?1",
+            [DYNAMIC],
+        )
+        .unwrap();
     let server = server(&f, Duration::from_millis(100)).await;
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("id_token_hint", raw(&tokens, "id_token"))
         .finish();
     let url = Zeroizing::new(format!("/oauth/end-session?{query}"));
-    f.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let lock = f.sqlite();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     server
         .send_method("GET", &url, b"", None, "application/x-www-form-urlencoded")
         .await
         .error(504, "temporarily_unavailable");
-    f.db.execute_batch("ROLLBACK").unwrap();
+    lock.execute_batch("ROLLBACK").unwrap();
     let result = server
         .send_method("GET", &url, b"", None, "application/x-www-form-urlencoded")
         .await;
@@ -500,12 +496,13 @@ async fn sqlite_lifecycle_http_expired_hint_and_original() {
     assert_eq!(result.status, StatusCode::NO_CONTENT);
     assert!(result.body.is_empty());
     assert_eq!(
-        f.db.query_row(
-            "SELECT count(*) FROM local_tokens WHERE revoked_at IS NULL",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
+        f.sqlite()
+            .query_row(
+                "SELECT count(*) FROM local_tokens WHERE revoked_at IS NULL",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
         0
     );
     server.close().await;

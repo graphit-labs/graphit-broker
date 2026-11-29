@@ -1,15 +1,14 @@
 use broker_control::{
-    BrokerAccessIssuer, BrokerAccessVerifier, DeviceAuthorizationPolicy, FlowLimits,
+    BrokerAccessIssuer, BrokerAccessVerifier, Control, DeviceAuthorizationPolicy, FlowLimits,
     LocalAuthPolicy, LocalAuthStep, LocalCaptcha, LocalCaptchaConfiguration, LocalCaptchaProvider,
     LocalMfaAttemptLimiter, LocalMfaAttemptPolicy, LocalPasswordAdmission,
-    LocalPasswordAdmissionPolicy, LocalPasswordEngine, OidcAuthorizationConfiguration,
+    LocalPasswordAdmissionPolicy, LocalPasswordEngine, Oidc, OidcAuthorizationConfiguration,
     OidcAuthorizationLimits, OidcAuthorizationPolicy, OidcTokenExchangePolicy, SqliteControlConfig,
     SqliteControlStore,
 };
 use broker_presence::{
     BrokerProjectAuthorizationHttpConfig, OidcDeviceHttpConfig, OidcTokenHttpConfig,
-    broker_project_authorization_router, sqlite_local_oidc_device_router,
-    sqlite_local_oidc_token_router,
+    broker_project_authorization_router, oidc_device_router, oidc_token_router,
 };
 use broker_security::{
     CredentialDigester, DigestLimits, LocalAuthBinding, LocalMfaProtector, LocalPasswordHasher,
@@ -42,6 +41,7 @@ const ISSUER: &str = "https://broker.example";
 const AUDIENCE: &str = "graphit-broker";
 const RESOURCE: &str = "https://broker.example/v1";
 const VERIFY: &str = "https://Broker.Example:443/oauth/device";
+const KID: &str = "sqlite-browser-key";
 fn n(v: usize) -> NonZeroUsize {
     NonZeroUsize::new(v).unwrap()
 }
@@ -108,10 +108,8 @@ struct Fixture {
     store: Arc<SqliteControlStore>,
     db: Connection,
     runtime: Arc<broker_control::LocalLogin>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    tokens: Arc<OidcTokenExchangePolicy>,
-    device: Arc<DeviceAuthorizationPolicy>,
-    issuer: Arc<BrokerAccessIssuer>,
+    key: Vec<u8>,
+    issuer: BrokerAccessIssuer,
 }
 impl Fixture {
     async fn new(mfa: bool, change: bool, captcha: bool) -> Self {
@@ -194,45 +192,60 @@ impl Fixture {
             )
             .unwrap(),
         );
-        let authorization = Arc::new(
-            OidcAuthorizationPolicy::new(
-                OidcAuthorizationConfiguration {
-                    cli_client_id: "graphit-cli".into(),
-                    cli_redirect_path: "/oauth/callback".into(),
-                    api_audience: AUDIENCE.into(),
-                    accepted_resources: vec![RESOURCE.into()],
-                    dynamic_registration: true,
-                    authorization_ttl: Duration::from_secs(60),
-                },
-                OidcAuthorizationLimits::new(n(8192), n(8192)).unwrap(),
-            )
-            .unwrap(),
-        );
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-        let issuer = Arc::new(
-            BrokerAccessIssuer::new(ISSUER, AUDIENCE, "sqlite-browser-key", &key.serialize_der())
-                .unwrap(),
-        );
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
+            .unwrap()
+            .serialize_der();
         Self {
             _temp: temp,
             store,
             db,
             runtime,
+            issuer: BrokerAccessIssuer::new(ISSUER, AUDIENCE, KID, &key).unwrap(),
+            key,
+        }
+    }
+    fn verifier(&self) -> Arc<BrokerAccessVerifier> {
+        Arc::new(
+            BrokerAccessVerifier::new(ISSUER, AUDIENCE, None, self.issuer.jwks(), n(8192)).unwrap(),
+        )
+    }
+    /// The provider over the store; `device` offers the device grant (1-second polls).
+    fn control(&self, device: bool) -> Arc<Control> {
+        let authorization = OidcAuthorizationPolicy::new(
+            OidcAuthorizationConfiguration {
+                cli_client_id: "graphit-cli".into(),
+                cli_redirect_path: "/oauth/callback".into(),
+                api_audience: AUDIENCE.into(),
+                accepted_resources: vec![RESOURCE.into()],
+                dynamic_registration: true,
+                authorization_ttl: Duration::from_secs(60),
+            },
+            OidcAuthorizationLimits::new(n(8192), n(8192)).unwrap(),
+        )
+        .unwrap();
+        let oidc = Oidc {
             authorization,
-            tokens: Arc::new(
-                OidcTokenExchangePolicy::new(Duration::from_secs(600), Duration::from_secs(86400))
-                    .unwrap(),
-            ),
-            device: Arc::new(
+            tokens: OidcTokenExchangePolicy::new(
+                Duration::from_secs(600),
+                Duration::from_secs(86400),
+            )
+            .unwrap(),
+            issuer: BrokerAccessIssuer::new(ISSUER, AUDIENCE, KID, &self.key).unwrap(),
+            device: device.then(|| {
                 DeviceAuthorizationPolicy::new(
                     Duration::from_secs(600),
                     Duration::from_secs(1),
                     Duration::from_secs(60),
                 )
+                .unwrap()
+            }),
+        };
+        Arc::new(
+            self.store
+                .control(Some(self.verifier()))
+                .with_oidc(oidc)
                 .unwrap(),
-            ),
-            issuer,
-        }
+        )
     }
     fn count(&self, sql: &str) -> i64 {
         self.db.query_row(sql, [], |r| r.get(0)).unwrap()
@@ -253,23 +266,10 @@ impl Server {
         local: Option<Arc<broker_control::LocalLogin>>,
         timeout: Duration,
     ) -> Self {
-        let enabled = local.is_some();
-        let http = OidcTokenHttpConfig::new(timeout, n(8192)).unwrap();
-        let http = if enabled {
-            http.with_device(f.device.clone())
-        } else {
-            http
-        };
-        let verifier = Arc::new(
-            BrokerAccessVerifier::new(ISSUER, AUDIENCE, None, f.issuer.jwks(), n(8192)).unwrap(),
-        );
-        let router = sqlite_local_oidc_device_router(
-            Arc::new(f.store.control(None)),
-            f.store.clone(),
+        let control = f.control(local.is_some());
+        let router = oidc_device_router(
+            control.clone(),
             OidcDeviceHttpConfig {
-                authorization: f.authorization.clone(),
-                policy: f.device.clone(),
-                issuer: f.issuer.clone(),
                 verification_uri: VERIFY.parse().unwrap(),
                 body_bytes: n(8192),
                 request_timeout: timeout,
@@ -277,19 +277,13 @@ impl Server {
             local,
         )
         .unwrap()
-        .merge(
-            sqlite_local_oidc_token_router(
-                f.store.clone(),
-                f.issuer.clone(),
-                f.authorization.clone(),
-                f.tokens.clone(),
-                http,
-            )
-            .unwrap(),
-        )
+        .merge(oidc_token_router(
+            control.clone(),
+            OidcTokenHttpConfig::new(timeout, n(8192)).unwrap(),
+        ))
         .merge(
             broker_project_authorization_router(
-                Arc::new(f.store.control(Some(verifier))),
+                control,
                 BrokerProjectAuthorizationHttpConfig {
                     required_scopes: Vec::new(),
                     body_bytes: n(8192),

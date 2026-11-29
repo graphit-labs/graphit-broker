@@ -9,10 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{MethodFilter, on},
 };
-use broker_control::{
-    BrokerAccessVerifier, ControlError, OidcAuthorizationPolicy, OidcUserInfoError as Error,
-    PostgresControlStore, SqliteControlStore, UpstreamBearerVerifier,
-};
+use broker_control::{Control, Error, oauth_error};
 use headers::{Authorization, ContentType, Header, authorization::Bearer};
 use std::{
     num::NonZeroUsize,
@@ -25,23 +22,14 @@ pub struct OidcUserInfoHttpConfig {
     pub request_timeout: Duration,
     pub body_bytes: NonZeroUsize,
 }
-enum Backend {
-    Postgres(Arc<PostgresControlStore>),
-    Sqlite(Arc<SqliteControlStore>),
-}
 struct UserInfoState {
-    backend: Backend,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    verifier: Arc<BrokerAccessVerifier>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
+    control: Arc<Control>,
     parameter_bytes: usize,
     config: OidcUserInfoHttpConfig,
 }
+/// `GET|POST /oauth/userinfo`.
 pub fn oidc_userinfo_router(
-    store: Arc<PostgresControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
+    control: Arc<Control>,
     config: OidcUserInfoHttpConfig,
 ) -> Result<Router, OidcTokenHttpConfigurationError> {
     if !crate::http::valid_timeout(config.request_timeout)
@@ -49,100 +37,27 @@ pub fn oidc_userinfo_router(
     {
         return Err(OidcTokenHttpConfigurationError);
     }
-    let parameter_bytes = store
-        .oidc_userinfo(&authorization, &verifier)
-        .map_err(|_| OidcTokenHttpConfigurationError)?
-        .parameter_bytes();
+    let parameter_bytes = control
+        .oidc_parameter_bytes()
+        .ok_or(OidcTokenHttpConfigurationError)?;
     Ok(Router::new()
         .route(
             "/oauth/userinfo",
             on(MethodFilter::GET.or(MethodFilter::POST), userinfo),
         )
         .with_state(Arc::new(UserInfoState {
-            backend: Backend::Postgres(store),
-            authorization,
-            verifier,
-            upstream,
+            control: Arc::new(control.with_timeout(config.request_timeout)),
             parameter_bytes,
             config,
         }))
         .layer(middleware::map_response(private_response)))
-}
-/// Compose explicit UserInfo over the actual SQLite grant snapshot producer.
-pub fn sqlite_oidc_userinfo_router(
-    store: Arc<SqliteControlStore>,
-    verifier: Arc<BrokerAccessVerifier>,
-    authorization: Arc<OidcAuthorizationPolicy>,
-    upstream: Option<Arc<UpstreamBearerVerifier>>,
-    config: OidcUserInfoHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
-    if !crate::http::valid_timeout(config.request_timeout)
-        || isize::try_from(config.body_bytes.get()).is_err()
-    {
-        return Err(OidcTokenHttpConfigurationError);
-    }
-    let parameter_bytes = store
-        .oidc_userinfo(authorization.clone(), verifier.clone())
-        .map_err(|_| OidcTokenHttpConfigurationError)?
-        .parameter_bytes();
-    Ok(Router::new()
-        .route(
-            "/oauth/userinfo",
-            on(MethodFilter::GET.or(MethodFilter::POST), userinfo),
-        )
-        .with_state(Arc::new(UserInfoState {
-            backend: Backend::Sqlite(store),
-            authorization,
-            verifier,
-            upstream,
-            parameter_bytes,
-            config,
-        }))
-        .layer(middleware::map_response(private_response)))
-}
-impl UserInfoState {
-    async fn profile(
-        &self,
-        token: &str,
-        end: Instant,
-    ) -> Result<broker_control::OidcUserInfo, Error> {
-        match &self.backend {
-            Backend::Postgres(store) => {
-                let producer = store.oidc_userinfo(&self.authorization, &self.verifier)?;
-                let producer = match self.upstream.as_deref() {
-                    Some(v) => producer.with_upstream(v),
-                    None => producer,
-                };
-                producer.profile(token, end).await
-            }
-            Backend::Sqlite(store) => {
-                let producer =
-                    store.oidc_userinfo(self.authorization.clone(), self.verifier.clone())?;
-                let producer = match &self.upstream {
-                    Some(v) => producer.with_upstream(v.clone()),
-                    None => producer,
-                };
-                producer.profile(token, end).await
-            }
-        }
-    }
 }
 async fn private_response(response: Response) -> Response {
     no_store(response)
 }
 fn failure(error: Error) -> Response {
-    let (status, code) = match error {
-        Error::InvalidToken => (StatusCode::UNAUTHORIZED, "invalid_token"),
-        Error::Control(ControlError::Deadline) => {
-            (StatusCode::GATEWAY_TIMEOUT, "temporarily_unavailable")
-        }
-        Error::Control(ControlError::Closed | ControlError::OutcomeUncertain) => {
-            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
-        }
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
-    };
-    let response = crate::http::oauth_error(status, code);
-    if status == StatusCode::UNAUTHORIZED {
+    let response = crate::http::oauth_failure(&error);
+    if response.status() == StatusCode::UNAUTHORIZED {
         return crate::http::challenge(
             response,
             "Bearer realm=\"graphit-broker\", error=\"invalid_token\"",
@@ -157,9 +72,7 @@ async fn userinfo(State(state): State<Arc<UserInfoState>>, request: Request) -> 
     if !matches!(*request.method(), Method::GET | Method::POST) {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
-    let Some(end) = Instant::now().checked_add(state.config.request_timeout) else {
-        return failure(Error::InvalidConfiguration);
-    };
+    let end = Instant::now() + state.config.request_timeout;
     let token = match credential(
         request,
         end,
@@ -177,7 +90,8 @@ async fn userinfo(State(state): State<Arc<UserInfoState>>, request: Request) -> 
         }
         Err(error) => return error.response(),
     };
-    match state.profile(&token, end).await {
+    let timeout = state.config.request_timeout + crate::http::COMMIT_GRACE;
+    match crate::http::within(timeout, state.control.oidc_userinfo(&token)).await {
         Ok(profile) => Json(profile).into_response(),
         Err(error) => failure(error),
     }
@@ -191,8 +105,8 @@ impl CredentialError {
     fn response(self) -> Response {
         match self {
             Self::Request => invalid_request(),
-            Self::Token => failure(Error::InvalidToken),
-            Self::Deadline => failure(ControlError::Deadline.into()),
+            Self::Token => failure(oauth_error("invalid_token")),
+            Self::Deadline => failure(Error::deadline()),
         }
     }
 }

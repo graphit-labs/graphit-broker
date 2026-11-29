@@ -181,25 +181,22 @@ impl WebSettings {
     fn authorization(
         &self,
         resources: &[String],
-    ) -> Result<Arc<broker_control::OidcAuthorizationPolicy>, Failure> {
+    ) -> Result<broker_control::OidcAuthorizationPolicy, Failure> {
         use broker_control::{
             OidcAuthorizationConfiguration, OidcAuthorizationLimits, OidcAuthorizationPolicy,
         };
-        Ok(Arc::new(
-            OidcAuthorizationPolicy::new(
-                OidcAuthorizationConfiguration {
-                    cli_client_id: CLIENT_ID.into(),
-                    cli_redirect_path: REDIRECT.into(),
-                    api_audience: API_AUDIENCE.into(),
-                    accepted_resources: resources.to_vec(),
-                    dynamic_registration: true,
-                    authorization_ttl: self.authorization_ttl,
-                },
-                OidcAuthorizationLimits::new(n(65536), n(8192))
-                    .map_err(|_| Failure::InvalidCommand)?,
-            )
-            .map_err(|_| Failure::InvalidCommand)?,
-        ))
+        OidcAuthorizationPolicy::new(
+            OidcAuthorizationConfiguration {
+                cli_client_id: CLIENT_ID.into(),
+                cli_redirect_path: REDIRECT.into(),
+                api_audience: API_AUDIENCE.into(),
+                accepted_resources: resources.to_vec(),
+                dynamic_registration: true,
+                authorization_ttl: self.authorization_ttl,
+            },
+            OidcAuthorizationLimits::new(n(65536), n(8192)).map_err(|_| Failure::InvalidCommand)?,
+        )
+        .map_err(|_| Failure::InvalidCommand)
     }
 }
 struct Setup {
@@ -621,7 +618,7 @@ impl WebRuntime {
     async fn prepare(
         store: Arc<PostgresControlStore>,
         control: &mut PgConnection,
-        issuer: Arc<BrokerAccessIssuer>,
+        key: &[u8],
         verifier: Arc<BrokerAccessVerifier>,
         origin: &str,
         resource: &str,
@@ -640,10 +637,8 @@ impl WebRuntime {
         use broker_security::{LocalMfaProtector, LocalPasswordHasher};
         let resources = [resource.to_owned()];
         let authorization = settings.authorization(&resources)?;
-        let token_policy = Arc::new(
-            OidcTokenExchangePolicy::new(settings.access_ttl, settings.refresh_ttl)
-                .map_err(|_| Failure::Setup)?,
-        );
+        let token_policy = OidcTokenExchangePolicy::new(settings.access_ttl, settings.refresh_ttl)
+            .map_err(|_| Failure::Setup)?;
         let mut pepper = Zeroizing::new(vec![0u8; 32].into_boxed_slice());
         getrandom::fill(pepper.as_mut()).map_err(|_| Failure::Setup)?;
         let hasher = LocalPasswordHasher::new(pepper.clone()).map_err(|_| Failure::Setup)?;
@@ -719,29 +714,40 @@ impl WebRuntime {
             } else {
                 None
             };
+            let provider = Arc::new(
+                store
+                    .control(Some(verifier))
+                    .with_oidc(broker_control::Oidc {
+                        authorization,
+                        tokens: token_policy,
+                        issuer: BrokerAccessIssuer::new(
+                            origin,
+                            API_AUDIENCE,
+                            "hub-storage-fixture",
+                            key,
+                        )
+                        .map_err(|_| Failure::Setup)?,
+                        device: None,
+                    })
+                    .map_err(|_| Failure::Setup)?,
+            );
             let browser = oidc_browser_router(
-                Arc::new(store.control(None)),
-                store.clone(),
+                provider.clone(),
                 OidcBrowserHttpConfig {
-                    authorization: authorization.clone(),
                     body_bytes: n(65536),
                     request_timeout: Duration::from_secs(10),
                     cookie_secure: false,
                 },
                 Some(local.clone()),
-                None,
             )
             .map_err(|_| Failure::Setup)?;
             let registration = oidc_registration_router(
-                store.clone(),
-                authorization.clone(),
+                provider.clone(),
                 OidcRegistrationHttpConfig::new(Duration::from_secs(10))
                     .map_err(|_| Failure::Setup)?,
             );
             let introspection = broker_presence::oidc_introspection_router(
-                store.clone(),
-                verifier.clone(),
-                authorization.clone(),
+                provider.clone(),
                 broker_presence::OidcIntrospectionHttpConfig {
                     request_timeout: Duration::from_secs(10),
                     body_bytes: n(65536),
@@ -749,10 +755,7 @@ impl WebRuntime {
             )
             .map_err(|_| Failure::Setup)?;
             let userinfo = broker_presence::oidc_userinfo_router(
-                store.clone(),
-                verifier.clone(),
-                authorization.clone(),
-                None,
+                provider.clone(),
                 broker_presence::OidcUserInfoHttpConfig {
                     request_timeout: Duration::from_secs(10),
                     body_bytes: n(65536),
@@ -760,9 +763,7 @@ impl WebRuntime {
             )
             .map_err(|_| Failure::Setup)?;
             let end_session = broker_presence::oidc_end_session_router(
-                store.clone(),
-                verifier.clone(),
-                authorization.clone(),
+                provider.clone(),
                 broker_presence::OidcEndSessionHttpConfig {
                     request_timeout: Duration::from_secs(10),
                     body_bytes: n(65536),
@@ -770,9 +771,7 @@ impl WebRuntime {
             )
             .map_err(|_| Failure::Setup)?;
             let revocation = broker_presence::oidc_revocation_router(
-                store.clone(),
-                verifier,
-                authorization.clone(),
+                provider.clone(),
                 broker_presence::OidcRevocationHttpConfig {
                     request_timeout: Duration::from_secs(10),
                     body_bytes: n(65536),
@@ -780,15 +779,16 @@ impl WebRuntime {
             )
             .map_err(|_| Failure::Setup)?;
             let tokens = oidc_token_router(
-                store,
-                issuer.clone(),
-                authorization,
-                token_policy,
+                provider,
                 OidcTokenHttpConfig::new(Duration::from_secs(10), n(65536))
                     .map_err(|_| Failure::Setup)?,
+            );
+            let keys = serde_json::to_value(
+                BrokerAccessIssuer::new(origin, API_AUDIENCE, "hub-storage-fixture", key)
+                    .map_err(|_| Failure::Setup)?
+                    .jwks(),
             )
             .map_err(|_| Failure::Setup)?;
-            let keys = serde_json::to_value(issuer.jwks()).map_err(|_| Failure::Setup)?;
             let router = browser
                 .merge(registration)
                 .merge(tokens)
@@ -1230,7 +1230,7 @@ impl LiveFixture {
                 .map_err(|_| Failure::Setup)?,
         );
         verifier
-            .verify(&bearer, &["fixture".into()], deadline())
+            .verify(&bearer, &["fixture".into()])
             .map_err(|_| Failure::Setup)?;
         let required_scope = if setup.web.is_some() {
             "openid"
@@ -1308,7 +1308,7 @@ impl LiveFixture {
                 let (router, runtime) = WebRuntime::prepare(
                     store.clone(),
                     &mut control,
-                    issuer,
+                    &key,
                     verifier.clone(),
                     &origin,
                     &resource,
@@ -1400,7 +1400,7 @@ impl LiveFixture {
     }
     fn emit_ready(&self, output: &mut impl Write) -> Result<(), Failure> {
         self.verifier
-            .verify(&self.bearer, &["fixture".into()], deadline())
+            .verify(&self.bearer, &["fixture".into()])
             .map_err(|_| Failure::Setup)?;
         emit(
             output,

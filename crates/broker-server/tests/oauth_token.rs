@@ -243,7 +243,7 @@ async fn broker_oidc_authorization_code_http_contract() {
         n(8192),
     )
     .unwrap()
-    .verify(&access, &[], deadline())
+    .verify(&access, &[])
     .unwrap();
     assert_eq!(storage(addr, &access).await.status(), 200);
     assert_eq!(storage(addr, &id).await.status(), 401);
@@ -703,8 +703,7 @@ async fn broker_oidc_registration_http_contract() {
         yaml(addr, f.fixture.port).replace("request_timeout: 10s", "request_timeout: 3s");
     let path = write(root.path(), &configuration);
     let child = start(&path, addr).await;
-    let d = oidc::digester();
-    let service = f.store.oidc_authorization_service(&d, &f.policy);
+    let service = &f.control;
     let cases = [
         (
             json!({"redirect_uris":[" HTTPS://Client.example:443/cb?q=%2F ","HTTPS://Client.example:443/cb?q=%2F"],"client_name":" Cliente ","scope":"openid profile openid"}),
@@ -776,11 +775,11 @@ async fn broker_oidc_registration_http_contract() {
         assert_eq!(scopes.join(" "), wire["scope"]);
         for redirect in &redirects {
             let pending = service
-                .create(registration_authorization(id, redirect), deadline())
+                .create_oidc_authorization(registration_authorization(id, redirect))
                 .await
                 .unwrap();
             let loaded = service
-                .load(pending.request(), deadline())
+                .load_oidc_authorization(pending.request())
                 .await
                 .unwrap()
                 .unwrap();
@@ -792,10 +791,10 @@ async fn broker_oidc_registration_http_contract() {
         }
         if kind == "native" {
             service
-                .create(
-                    registration_authorization(id, "http://127.0.0.1:54322/cb"),
-                    deadline(),
-                )
+                .create_oidc_authorization(registration_authorization(
+                    id,
+                    "http://127.0.0.1:54322/cb",
+                ))
                 .await
                 .unwrap();
         }
@@ -809,10 +808,11 @@ async fn broker_oidc_registration_http_contract() {
             ] {
                 assert_eq!(
                     service
-                        .create(registration_authorization(id, changed), deadline())
+                        .create_oidc_authorization(registration_authorization(id, changed))
                         .await
-                        .unwrap_err(),
-                    broker_control::OidcAuthorizationError::InvalidRedirect
+                        .unwrap_err()
+                        .code,
+                    "invalid_redirect"
                 );
             }
         }
@@ -820,16 +820,17 @@ async fn broker_oidc_registration_http_contract() {
     let mut cli =
         registration_authorization("graphit-cli", "http://localhost:49152/oauth/callback");
     cli.resources = &[];
-    service.create(cli, deadline()).await.unwrap();
+    service.create_oidc_authorization(cli).await.unwrap();
     assert_eq!(
         service
-            .create(
-                registration_authorization("unknown-client", "https://app.example/cb"),
-                deadline()
-            )
+            .create_oidc_authorization(registration_authorization(
+                "unknown-client",
+                "https://app.example/cb"
+            ))
             .await
-            .unwrap_err(),
-        broker_control::OidcAuthorizationError::InvalidClient
+            .unwrap_err()
+            .code,
+        "invalid_client"
     );
     let before = registration_count(&mut f.admin).await;
     let invalid=[

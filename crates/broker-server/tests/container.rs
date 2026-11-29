@@ -413,7 +413,7 @@ async fn broker_native_container_contract() {
         support::n(8192),
     )
     .unwrap();
-    assert!(verifier.verify(access, &[], deadline()).is_ok());
+    assert!(verifier.verify(access, &[]).is_ok());
     assert_eq!(f.token_count().await, before + 2);
     // ENTRYPOINT must exec the native process as PID1 so both signals arrive.
     assert_eq!(

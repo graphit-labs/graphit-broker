@@ -14,10 +14,7 @@ default-filter = """
     | test(=global_hub_storage_credentials_http_contract)
     | test(=project_hub_metadata_events_storage_contract)))
 | (package(broker-control) & (
-      binary(db_conformance) | binary(postgres) | binary(postgres_oidc_token_exchange)
-    | binary(postgres_oidc_refresh) | binary(embedding_cache)
-    | binary(postgres_oidc_federated) | binary(postgres_oidc_revocation)
-    | binary(postgres_device) | binary(postgres_oidc_authorization)))
+      binary(db_conformance) | binary(postgres)))
 | (package(broker-server) & (
       binary(local_admin_bootstrap) | binary(oidc_federated) | binary(oidc_browser_callback)
     | binary(oauth_revocation) | binary(oauth_userinfo) | binary(oauth_introspection)

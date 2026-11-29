@@ -1,10 +1,6 @@
 use super::{Result, SqliteControlError};
 use crate::FlowLimits;
-use std::{
-    fmt,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{fmt, path::PathBuf, time::Duration};
 
 /// Explicit file and budgets. Path expansion belongs to the configuration caller.
 #[derive(Clone)]
@@ -53,14 +49,4 @@ impl SqliteControlConfig {
             flows,
         })
     }
-}
-pub(crate) fn deadline(caller: Instant, budget: Duration) -> Result<Instant> {
-    let end = Instant::now()
-        .checked_add(budget)
-        .ok_or(SqliteControlError::Configuration)?
-        .min(caller);
-    if end <= Instant::now() {
-        return Err(SqliteControlError::Deadline);
-    }
-    Ok(end)
 }
