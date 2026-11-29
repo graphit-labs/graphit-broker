@@ -10,10 +10,6 @@ use broker_control::{
     Accept, AdminAccess, AdminCredential, AdminSession, Control, Error, ErrorKind, SystemAction,
     SystemPermission,
 };
-use graphit_core::{
-    file_lock::Cancellation,
-    local_files::{atomic_replace, read_regular},
-};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -107,16 +103,40 @@ fn deadline(timeout: std::time::Duration) -> Result<std::time::Instant, HttpFail
         .checked_add(timeout)
         .ok_or_else(unavailable)
 }
+/// Writes a sibling temporary file, syncs it and renames it over `path`.
+fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
 fn unavailable() -> HttpFailure {
     HttpFailure::new(StatusCode::SERVICE_UNAVAILABLE, "instructions_unavailable")
 }
 
 fn load(path: &Path) -> Result<Document, HttpFailure> {
-    let document = read_regular(path, MAX_BYTES)
-        .map_err(|_| unavailable())?
-        .map(|(bytes, _)| serde_json::from_slice(&bytes).map_err(|_| unavailable()))
-        .transpose()
-        .map(Option::unwrap_or_default)?;
+    use std::io::Read;
+    let document = match std::fs::File::open(path) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take(MAX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| unavailable())?;
+            if bytes.len() > MAX_BYTES {
+                return Err(unavailable());
+            }
+            serde_json::from_slice(&bytes).map_err(|_| unavailable())?
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Document::default(),
+        Err(_) => return Err(unavailable()),
+    };
     validate(&document).map_err(|_| unavailable())?;
     Ok(document)
 }
@@ -135,7 +155,7 @@ fn save(path: &Path, mut next: Document) -> Result<Document, HttpFailure> {
             "instruction_document_too_large",
         ));
     }
-    atomic_replace(path, &bytes, None, &Cancellation::default()).map_err(|_| unavailable())?;
+    replace(path, &bytes).map_err(|_| unavailable())?;
     Ok(next)
 }
 
