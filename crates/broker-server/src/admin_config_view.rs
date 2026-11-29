@@ -48,18 +48,8 @@ struct ServerView {
 #[derive(Serialize)]
 #[serde(tag = "backend", rename_all = "lowercase")]
 enum DatabaseView {
-    Postgres {
-        host: String,
-        port: NonZeroU16,
-        database: String,
-        username: String,
-        password: &'static str,
-        ca_file: PathBuf,
-        text_bytes: NonZeroUsize,
-        ca_bytes: NonZeroUsize,
-        pool: Box<PoolView>,
-        flows: FlowsView,
-    },
+    Postgres(NetworkView),
+    Mysql(NetworkView),
     Sqlite {
         path: PathBuf,
         startup_timeout: Time,
@@ -67,6 +57,19 @@ enum DatabaseView {
         shutdown_timeout: Time,
         flows: FlowsView,
     },
+}
+#[derive(Serialize)]
+struct NetworkView {
+    host: String,
+    port: NonZeroU16,
+    database: String,
+    username: String,
+    password: &'static str,
+    ca_file: PathBuf,
+    text_bytes: NonZeroUsize,
+    ca_bytes: NonZeroUsize,
+    pool: Box<PoolView>,
+    flows: FlowsView,
 }
 #[derive(Serialize)]
 struct PoolView {
@@ -444,47 +447,8 @@ impl Deployment {
                 body_bytes: s.body_bytes,
             },
             database: match db {
-                Database::Postgres {
-                    host,
-                    port,
-                    database,
-                    username,
-                    password,
-                    ca_file,
-                    text_bytes,
-                    ca_bytes,
-                    pool: p,
-                    flows,
-                } => DatabaseView::Postgres {
-                    host: host.clone(),
-                    port: *port,
-                    database: database.clone(),
-                    username: username.clone(),
-                    password: mark(password),
-                    ca_file: resolve(base, ca_file.clone())?,
-                    text_bytes: *text_bytes,
-                    ca_bytes: *ca_bytes,
-                    pool: Box::new(PoolView {
-                        max_connections: p.max_connections,
-                        min_connections: p.min_connections,
-                        statement_cache_capacity: p.statement_cache_capacity,
-                        connect_timeout: Time(p.connect_timeout.0),
-                        acquire_timeout: Time(p.acquire_timeout.0),
-                        operation_timeout: Time(p.operation_timeout.0),
-                        startup_timeout: Time(p.startup_timeout.0),
-                        shutdown_timeout: Time(p.shutdown_timeout.0),
-                        max_lifetime: Time(p.max_lifetime.0),
-                        idle_timeout: Time(p.idle_timeout.0),
-                        statement_timeout: Time(p.statement_timeout.0),
-                        lock_timeout: Time(p.lock_timeout.0),
-                        idle_transaction_timeout: Time(p.idle_transaction_timeout.0),
-                    }),
-                    flows: FlowsView {
-                        provider_bytes: flows.provider_bytes,
-                        request_bytes: flows.request_bytes,
-                        continuation_bytes: flows.continuation_bytes,
-                    },
-                },
+                Database::Postgres(network) => DatabaseView::Postgres(network.view(base)?),
+                Database::Mysql(network) => DatabaseView::Mysql(network.view(base)?),
                 Database::Sqlite {
                     path,
                     startup_timeout,
@@ -740,4 +704,41 @@ pub(super) fn provider_command(public_url: &str, provider: &str, profile: &str) 
     format!(
         "graphit --non-interactive provider add {provider} --type broker --broker-endpoint {url}\n\ngraphit login --provider {provider} --profile {profile}"
     )
+}
+
+impl Network {
+    fn view(&self, base: &Path) -> Result<NetworkView, ServerError> {
+        let p = &self.pool;
+        let flows = &self.flows;
+        Ok(NetworkView {
+            host: self.host.clone(),
+            port: self.port,
+            database: self.database.clone(),
+            username: self.username.clone(),
+            password: mark(&self.password),
+            ca_file: resolve(base, self.ca_file.clone())?,
+            text_bytes: self.text_bytes,
+            ca_bytes: self.ca_bytes,
+            pool: Box::new(PoolView {
+                max_connections: p.max_connections,
+                min_connections: p.min_connections,
+                statement_cache_capacity: p.statement_cache_capacity,
+                connect_timeout: Time(p.connect_timeout.0),
+                acquire_timeout: Time(p.acquire_timeout.0),
+                operation_timeout: Time(p.operation_timeout.0),
+                startup_timeout: Time(p.startup_timeout.0),
+                shutdown_timeout: Time(p.shutdown_timeout.0),
+                max_lifetime: Time(p.max_lifetime.0),
+                idle_timeout: Time(p.idle_timeout.0),
+                statement_timeout: Time(p.statement_timeout.0),
+                lock_timeout: Time(p.lock_timeout.0),
+                idle_transaction_timeout: Time(p.idle_transaction_timeout.0),
+            }),
+            flows: FlowsView {
+                provider_bytes: flows.provider_bytes,
+                request_bytes: flows.request_bytes,
+                continuation_bytes: flows.continuation_bytes,
+            },
+        })
+    }
 }

@@ -11,7 +11,7 @@ embeddings cache. Choose the backend with `database.backend`; there is no defaul
 |---|---|---|
 | PostgreSQL | Supported | Production and anything with more than one replica |
 | SQLite | Supported | A single server, development, small teams |
-| MySQL | Planned | Not accepted by the server yet; `backend: mysql` fails `check-config` |
+| MySQL 8 / MariaDB | Supported | Teams that already run MySQL or MariaDB; `backend: mysql` |
 
 The Broker creates its tables on first start and applies any newer numbered migrations on
 every start, recording them in `schema_migrations`. Concurrent starters wait for each other,
@@ -22,6 +22,12 @@ migrated by a newer Broker is refused at startup; upgrade the Broker or restore 
 Broker its own login that owns its schema (it does not need superuser). Size
 `pool.max_connections` for your replica count and keep `statement_timeout` and
 `lock_timeout` short so a stuck query fails instead of piling up.
+
+**MySQL 8 and MariaDB.** `backend: mysql` takes the same keys as PostgreSQL. The connection
+always uses TLS and verifies the server name against `database.ca_file`. Sessions run at READ
+COMMITTED with `utf8mb4_bin` and UTC. Give the Broker its own database and a login that can
+create tables there. MySQL DDL is not transactional, so each migration is small and
+idempotent; a crash between a migration and its record re-runs it harmlessly.
 
 **SQLite.** `database.path` must be a file on local disk with working file locks; network
 filesystems are not supported, and only one Broker process may use a file. The Broker creates

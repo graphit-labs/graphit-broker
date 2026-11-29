@@ -21,7 +21,7 @@ broker-server ── config, CLI, runtime composition
 |---|---|
 | `broker-server` | Parses and validates `config.yaml`, builds every enabled route, owns startup, readiness and shutdown, implements the CLI (`serve`, `check-config`, `bootstrap-admin`, `healthcheck`) and the discovery documents |
 | `broker-presence` | Axum routers for every HTTP endpoint: OAuth/OIDC, admin API and console, storage credentials, Hub catalog, project access, embeddings, rerank, inventory and realtime. Holds the console HTML and the OAuth page templates |
-| `broker-control` | Database access for PostgreSQL and SQLite (MySQL is a library only for now): users, sessions, roles, grants, OAuth codes and tokens, device codes, registrations. Also token signing and verification, upstream OIDC verification and the resource-policy evaluator |
+| `broker-control` | Database access for PostgreSQL, MySQL 8/MariaDB and SQLite: users, sessions, roles, grants, OAuth codes and tokens, device codes, registrations. Also token signing and verification, upstream OIDC verification and the resource-policy evaluator |
 | `broker-storage` | Turns an admitted storage request into STS credentials with an inline session policy; reads Hub project metadata for the catalog |
 | `broker-security` | Argon2id password hashing with the pepper, TOTP secret encryption, keyed digests for tokens and codes |
 | `broker-store` | The SQL schema as data, for all three dialects, and the schema version check |
@@ -61,9 +61,9 @@ client ──HTTPS──> broker-presence router
 
 ## Storage backends
 
-- **SQL** holds all mutable state. PostgreSQL and SQLite are selected by `database.backend`;
-  each has its own store implementation in `broker-control` behind the same operations. MySQL
-  has a library implementation that the server does not select yet.
+- **SQL** holds all mutable state. `database.backend` selects PostgreSQL, MySQL 8/MariaDB or
+  SQLite. `Control::open` opens it and runs the numbered migrations; every feature is written
+  once as SQL with `$N` placeholders that `broker-control` rewrites per dialect.
 - **Object storage** is S3 or an S3-compatible service and is never proxied. The Broker only
   issues short-lived STS credentials scoped to the caller's grants; clients talk to S3 directly.
 - **Memory** holds the rerank response cache, upstream JWKS caches, the realtime hub and the

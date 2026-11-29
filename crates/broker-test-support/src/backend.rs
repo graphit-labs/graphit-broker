@@ -89,6 +89,38 @@ impl Harness {
             Server::My(fixture) => fixture.config(),
         }
     }
+    /// The `database:` block of a server configuration for this harness. The server's CA is
+    /// written to `dir/database-ca.pem`.
+    pub fn server_yaml(&self, dir: &Path) -> serde_json::Value {
+        let network = |backend: &str,
+                       port: u16,
+                       database: &str,
+                       user: &str,
+                       password: &str,
+                       ca: &[u8]| {
+            std::fs::write(dir.join("database-ca.pem"), ca).unwrap();
+            serde_json::json!({
+                "backend": backend, "host": if backend == "mysql" { "localhost" } else { "127.0.0.1" },
+                "port": port, "database": database, "username": user, "password": password,
+                "ca_file": "database-ca.pem", "pool": {"max_connections": 4}
+            })
+        };
+        match &self.server {
+            Server::Sqlite(_) => serde_json::json!({
+                "backend": "sqlite", "path": self.sqlite_path(), "startup_timeout": "20s",
+                "operation_timeout": "20s", "shutdown_timeout": "5s"
+            }),
+            Server::Postgres(f) => network(
+                "postgres",
+                f.port,
+                "postgres",
+                "postgres",
+                "ephemeral-fixture",
+                &f.ca,
+            ),
+            Server::My(f) => network("mysql", f.port, "broker", "root", PASSWORD, &f.ca),
+        }
+    }
     pub fn sqlite_path(&self) -> PathBuf {
         match &self.server {
             Server::Sqlite(dir) => dir.path().join("private").join("broker.db"),

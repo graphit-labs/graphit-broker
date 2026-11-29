@@ -198,7 +198,6 @@ async fn actual_cli_configuration_without_effects() {
     assert!(default.status.success());
     for bad in [
         config.replace("backend: postgres", "backend: sqlite"),
-        config.replace("backend: postgres", "backend: mysql"),
         config.replace(
             "      bucket: native-storage",
             "      driver: s3\n      bucket: native-storage",

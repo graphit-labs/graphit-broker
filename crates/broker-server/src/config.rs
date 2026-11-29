@@ -70,7 +70,7 @@ impl fmt::Display for ServerError {
             Self::Configuration => "invalid server configuration",
             Self::ConfigurationIo => "configuration file unavailable",
             Self::Key => "invalid configured signing key",
-            Self::Certificate => "invalid configured PostgreSQL CA",
+            Self::Certificate => "invalid configured database CA",
             Self::Database(code) => return write!(f, "database startup failed: {code}"),
             Self::Bind => "listener bind failed",
             Self::Startup => "server startup deadline",
@@ -722,22 +722,9 @@ pub(crate) struct Server {
 #[derive(Deserialize)]
 #[serde(tag = "backend", rename_all = "lowercase", deny_unknown_fields)]
 enum Database {
-    Postgres {
-        host: String,
-        port: NonZeroU16,
-        database: String,
-        username: String,
-        password: Secret,
-        ca_file: PathBuf,
-        #[serde(default = "bytes::<256>")]
-        text_bytes: NonZeroUsize,
-        #[serde(default = "bytes::<8192>")]
-        ca_bytes: NonZeroUsize,
-        #[serde(default)]
-        pool: Box<Pool>,
-        #[serde(default)]
-        flows: Flows,
-    },
+    Postgres(Network),
+    /// MySQL 8 or MariaDB.
+    Mysql(Network),
     Sqlite {
         path: PathBuf,
         startup_timeout: Budget,
@@ -746,6 +733,25 @@ enum Database {
         #[serde(default)]
         flows: Flows,
     },
+}
+/// A PostgreSQL or MySQL/MariaDB server reached over verified TLS.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Network {
+    host: String,
+    port: NonZeroU16,
+    database: String,
+    username: String,
+    password: Secret,
+    ca_file: PathBuf,
+    #[serde(default = "bytes::<256>")]
+    text_bytes: NonZeroUsize,
+    #[serde(default = "bytes::<8192>")]
+    ca_bytes: NonZeroUsize,
+    #[serde(default)]
+    pool: Box<Pool>,
+    #[serde(default)]
+    flows: Flows,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1180,73 +1186,21 @@ struct Route {
     allow_loopback_http: Option<bool>,
     conditional_delete: Option<bool>,
 }
+impl Flows {
+    fn limits(&self) -> FlowLimits {
+        FlowLimits {
+            provider_bytes: self.provider_bytes,
+            request_bytes: self.request_bytes,
+            continuation_bytes: self.continuation_bytes,
+        }
+    }
+}
 impl Database {
+    /// The one place the configured backend is matched.
     fn prepare(self, base: &Path) -> Result<(DbConfig, Duration), ServerError> {
         match self {
-            Self::Postgres {
-                host,
-                port,
-                database,
-                username,
-                password,
-                ca_file,
-                text_bytes,
-                ca_bytes,
-                pool,
-                flows,
-            } => {
-                let ca = read_bounded(
-                    &resolve(base, ca_file)?,
-                    ca_bytes.get(),
-                    ServerError::Certificate,
-                )?;
-                let mut roots = rustls::RootCertStore::empty();
-                for certificate in CertificateDer::pem_slice_iter(&ca) {
-                    roots
-                        .add(certificate.map_err(|_| ServerError::Certificate)?)
-                        .map_err(|_| ServerError::Certificate)?;
-                }
-                if roots.is_empty() {
-                    return Err(ServerError::Certificate);
-                }
-                let p = pool;
-                let startup_timeout = p.startup_timeout.0;
-                let database = DbConfig::postgres(
-                    Endpoint {
-                        host,
-                        port,
-                        database,
-                    },
-                    Credentials::new(username, password.0),
-                    ca.to_vec(),
-                    ConnectionLimits {
-                        text_bytes,
-                        ca_bytes,
-                    },
-                    PoolConfig {
-                        max_connections: p.max_connections,
-                        min_connections: p.min_connections,
-                        statement_cache_capacity: p.statement_cache_capacity,
-                        connect_timeout: p.connect_timeout.0,
-                        acquire_timeout: p.acquire_timeout.0,
-                        operation_timeout: p.operation_timeout.0,
-                        startup_timeout: p.startup_timeout.0,
-                        shutdown_timeout: p.shutdown_timeout.0,
-                        max_lifetime: p.max_lifetime.0,
-                        idle_timeout: p.idle_timeout.0,
-                        statement_timeout: p.statement_timeout.0,
-                        lock_timeout: p.lock_timeout.0,
-                        idle_transaction_timeout: p.idle_transaction_timeout.0,
-                    },
-                    FlowLimits {
-                        provider_bytes: flows.provider_bytes,
-                        request_bytes: flows.request_bytes,
-                        continuation_bytes: flows.continuation_bytes,
-                    },
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                Ok((database, startup_timeout))
-            }
+            Self::Postgres(network) => network.prepare(base, DbConfig::postgres),
+            Self::Mysql(network) => network.prepare(base, DbConfig::mysql),
             Self::Sqlite {
                 path,
                 startup_timeout,
@@ -1256,30 +1210,78 @@ impl Database {
             } => {
                 // Validate the configured spelling before base-path resolution so URI
                 // and in-memory forms cannot turn into ordinary relative filenames.
-                let limits = FlowLimits {
-                    provider_bytes: flows.provider_bytes,
-                    request_bytes: flows.request_bytes,
-                    continuation_bytes: flows.continuation_bytes,
+                let open = |path| {
+                    DbConfig::sqlite(
+                        path,
+                        startup_timeout.0,
+                        operation_timeout.0,
+                        shutdown_timeout.0,
+                        flows.limits(),
+                    )
+                    .map_err(|_| ServerError::Configuration)
                 };
-                DbConfig::sqlite(
-                    path.clone(),
-                    startup_timeout.0,
-                    operation_timeout.0,
-                    shutdown_timeout.0,
-                    limits,
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                let database = DbConfig::sqlite(
-                    resolve(base, path)?,
-                    startup_timeout.0,
-                    operation_timeout.0,
-                    shutdown_timeout.0,
-                    limits,
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                Ok((database, startup_timeout.0))
+                open(path.clone())?;
+                Ok((open(resolve(base, path)?)?, startup_timeout.0))
             }
         }
+    }
+}
+type Connect = fn(
+    Endpoint,
+    Credentials,
+    Vec<u8>,
+    ConnectionLimits,
+    PoolConfig,
+    FlowLimits,
+) -> Result<DbConfig, broker_control::Error>;
+impl Network {
+    fn prepare(self, base: &Path, connect: Connect) -> Result<(DbConfig, Duration), ServerError> {
+        let ca = read_bounded(
+            &resolve(base, self.ca_file)?,
+            self.ca_bytes.get(),
+            ServerError::Certificate,
+        )?;
+        let mut roots = rustls::RootCertStore::empty();
+        for certificate in CertificateDer::pem_slice_iter(&ca) {
+            roots
+                .add(certificate.map_err(|_| ServerError::Certificate)?)
+                .map_err(|_| ServerError::Certificate)?;
+        }
+        if roots.is_empty() {
+            return Err(ServerError::Certificate);
+        }
+        let p = self.pool;
+        let database = connect(
+            Endpoint {
+                host: self.host,
+                port: self.port,
+                database: self.database,
+            },
+            Credentials::new(self.username, self.password.0),
+            ca.to_vec(),
+            ConnectionLimits {
+                text_bytes: self.text_bytes,
+                ca_bytes: self.ca_bytes,
+            },
+            PoolConfig {
+                max_connections: p.max_connections,
+                min_connections: p.min_connections,
+                statement_cache_capacity: p.statement_cache_capacity,
+                connect_timeout: p.connect_timeout.0,
+                acquire_timeout: p.acquire_timeout.0,
+                operation_timeout: p.operation_timeout.0,
+                startup_timeout: p.startup_timeout.0,
+                shutdown_timeout: p.shutdown_timeout.0,
+                max_lifetime: p.max_lifetime.0,
+                idle_timeout: p.idle_timeout.0,
+                statement_timeout: p.statement_timeout.0,
+                lock_timeout: p.lock_timeout.0,
+                idle_transaction_timeout: p.idle_transaction_timeout.0,
+            },
+            self.flows.limits(),
+        )
+        .map_err(|_| ServerError::Configuration)?;
+        Ok((database, p.startup_timeout.0))
     }
 }
 
@@ -2105,6 +2107,25 @@ mod database_config_tests {
         assert_eq!(pool.statement_cache_capacity, 100);
     }
     #[test]
+    fn mysql_and_postgres_share_one_network_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = rcgen::CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .self_signed(&rcgen::KeyPair::generate().unwrap())
+            .unwrap();
+        std::fs::write(dir.path().join("ca.pem"), ca.pem()).unwrap();
+        for backend in ["mysql", "postgres"] {
+            let value = serde_json::json!({"backend":backend,"host":"db.internal","port":3306,"database":"broker","username":"broker","password":"secret","ca_file":"ca.pem","pool":{"max_connections":4}});
+            let db: Database = serde_json::from_value(value.clone()).unwrap();
+            let (config, startup) = db.prepare(dir.path()).unwrap();
+            assert!(config.sqlite_path().is_none());
+            assert_eq!(startup, Duration::from_secs(15));
+            let mut sqlite_key = value;
+            sqlite_key["path"] = serde_json::json!("broker.db");
+            assert!(serde_json::from_value::<Database>(sqlite_key).is_err());
+        }
+    }
+    #[test]
     fn sqlite_requires_its_own_explicit_shape_and_valid_path_budgets() {
         let good = value();
         let db: Database = serde_json::from_value(good.clone()).unwrap();
@@ -2144,7 +2165,7 @@ mod database_config_tests {
                 "foreign {field}"
             );
         }
-        for backend in ["SQLite", "postgresql", "mysql", "invented"] {
+        for backend in ["SQLite", "postgresql", "invented"] {
             let mut v = good.clone();
             v["backend"] = serde_json::json!(backend);
             assert!(serde_json::from_value::<Database>(v).is_err());

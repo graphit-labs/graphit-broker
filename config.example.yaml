@@ -1,4 +1,4 @@
-# PostgreSQL deployment. Supply the PostgreSQL CA, the Ed25519 signing key and the
+# PostgreSQL deployment. Supply the database CA, the Ed25519 signing key and the
 # referenced secrets before use. See docs/configuration.md for every key and its default.
 server:
   address: 127.0.0.1:8080
@@ -6,6 +6,8 @@ server:
   # Optional writable path for overrides edited in the administration console.
   # instruction_overrides_file: agent-instructions.json
 database:
+  # `backend: mysql` (MySQL 8 or MariaDB) takes the same keys, usually with port 3306.
+  # `backend: sqlite` uses one private file instead; see examples/health-only.yaml.
   backend: postgres
   host: postgres.example.test
   port: 5432

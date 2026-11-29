@@ -36,7 +36,7 @@ server:
   public_url: https://broker.example.com # public origin; HTTP only for loopback hosts
 
 database:
-  backend: postgres                      # postgres | sqlite (required, no default)
+  backend: postgres                      # postgres | mysql | sqlite (required, no default)
   host: db.internal
   port: 5432
   database: graphit
@@ -211,17 +211,33 @@ be omitted. Keys marked "optional" turn a feature on when present.
 | Backend | Keys |
 |---|---|
 | `postgres` | `host`, `port`, `database`, `username`, `password`, `ca_file` required; `text_bytes` (256), `ca_bytes` (8192), `pool`, `flows` optional |
+| `mysql` | MySQL 8 or MariaDB; the same keys as `postgres` |
 | `sqlite` | `path`, `startup_timeout`, `operation_timeout`, `shutdown_timeout` required; `flows` optional |
 
-`pool` (PostgreSQL) defaults: `max_connections` 8, `min_connections` 0,
+```yaml
+database:
+  backend: mysql
+  host: mysql.internal
+  port: 3306
+  database: graphit
+  username: graphit_owner
+  password: ${BROKER_DATABASE_PASSWORD:?required}
+  ca_file: mysql-ca.pem
+```
+
+`pool` (PostgreSQL and MySQL) defaults: `max_connections` 8, `min_connections` 0,
 `statement_cache_capacity` 100, `connect_timeout` 8s, `acquire_timeout` 5s,
 `operation_timeout` 8s, `startup_timeout` 15s, `shutdown_timeout` 5s, `max_lifetime` 30m,
 `idle_timeout` 5m, `statement_timeout` 10s, `lock_timeout` 10s, `idle_transaction_timeout` 15s.
+`statement_timeout` and `idle_transaction_timeout` apply to PostgreSQL only; on MySQL
+`lock_timeout` becomes `innodb_lock_wait_timeout` (whole seconds) and `operation_timeout`
+bounds every statement.
 
-`flows` defaults: `provider_bytes` 128, `request_bytes` 1024, `continuation_bytes` 4096.
+`flows` defaults: `provider_bytes` 128, `request_bytes` 1024, `continuation_bytes` 4096. On
+MySQL `continuation_bytes` is capped at 65535, the size of a `TEXT` column.
 
-Connection URIs and in-memory SQLite paths are rejected. MySQL is not accepted yet; see
-[operations](operations.md#databases).
+Connection URIs and in-memory SQLite paths are rejected. See
+[operations](operations.md#databases) for choosing a backend.
 
 ### `auth`
 
