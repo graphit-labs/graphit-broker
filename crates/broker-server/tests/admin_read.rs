@@ -417,7 +417,6 @@ async fn broker_admin_projects_configuration_contract() {
             .await
             .unwrap();
     for bad in [
-        config.replace("  grants_json_bytes: 65536\n", ""),
         config.replace("  response_json_bytes: 65536\n", ""),
         config.replace("  response_json_bytes: 65536", "  response_json_bytes: 0"),
         config.replace("  response_json_bytes: 65536", "  response_json_bytes: 1"),

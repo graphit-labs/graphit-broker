@@ -621,7 +621,7 @@ async fn broker_admin_local_login_configuration_contract() {
 async fn wait_password_locks(admin: &mut sqlx_postgres::PgConnection, count: i64) {
     let end = support::deadline();
     loop {
-        let found:i64=sqlx_core::query_scalar::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE usename='admin_cookie_owner' AND wait_event_type='Lock' AND query LIKE '%FROM public.local_users WHERE subject=%FOR SHARE%'").fetch_one(&mut *admin).await.unwrap();
+        let found:i64=sqlx_core::query_scalar::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE usename='admin_cookie_owner' AND wait_event_type='Lock' AND query LIKE '%FROM local_users WHERE subject=%FOR UPDATE%'").fetch_one(&mut *admin).await.unwrap();
         if found >= count {
             return;
         }
@@ -905,7 +905,7 @@ async fn broker_admin_local_login_failure_contract() {
 async fn wait_cookie_role_pid(admin: &mut sqlx_postgres::PgConnection) -> i32 {
     let end = support::deadline();
     loop {
-        let pid:Option<i32>=sqlx_core::query_scalar::query_scalar("SELECT pid FROM pg_stat_activity WHERE usename='admin_cookie_owner' AND wait_event_type='Lock' AND query LIKE '%octet_length(u.username)%' LIMIT 1").fetch_optional(&mut *admin).await.unwrap();
+        let pid:Option<i32>=sqlx_core::query_scalar::query_scalar("SELECT pid FROM pg_stat_activity WHERE usename='admin_cookie_owner' AND wait_event_type='Lock' AND query LIKE '%FROM role_permissions%' LIMIT 1").fetch_optional(&mut *admin).await.unwrap();
         if let Some(pid) = pid {
             return pid;
         }

@@ -214,7 +214,7 @@ pub struct Control {
     upstream: Option<Arc<UpstreamBearerVerifier>>,
     flows: FlowLimits,
     timeout: Duration,
-    policy: Mutex<Option<Arc<Policy>>>,
+    policy: Arc<Mutex<Option<Arc<Policy>>>>,
 }
 broker_security::redacted!(Control);
 
@@ -233,13 +233,25 @@ impl Control {
             upstream: None,
             flows: FlowLimits::default(),
             timeout,
-            policy: Mutex::new(None),
+            policy: Arc::default(),
         }
     }
     /// Trusts the configured upstream OIDC providers for routes that accept them.
     pub fn with_upstream(mut self, upstream: Option<Arc<UpstreamBearerVerifier>>) -> Self {
         self.upstream = upstream;
         self
+    }
+    /// The same control with each transaction bounded by `timeout`; the policy cache is shared.
+    pub fn with_timeout(&self, timeout: Duration) -> Self {
+        Self {
+            db: self.db.clone(),
+            digester: Arc::clone(&self.digester),
+            native: self.native.clone(),
+            upstream: self.upstream.clone(),
+            flows: self.flows,
+            timeout,
+            policy: Arc::clone(&self.policy),
+        }
     }
     /// Bounds the stored browser login flows.
     pub fn with_flows(mut self, flows: FlowLimits) -> Self {

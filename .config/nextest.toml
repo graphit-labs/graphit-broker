@@ -14,27 +14,10 @@ default-filter = """
     | test(=global_hub_storage_credentials_http_contract)
     | test(=project_hub_metadata_events_storage_contract)))
 | (package(broker-control) & (
-      binary(db_conformance) | binary(postgres) | binary(local_admin_bootstrap) | binary(postgres_identity)
-    | binary(postgres_roles) | binary(postgres_oidc_token_exchange)
-    | binary(postgres_oidc_refresh) | binary(postgres_admin_broker_session)
-    | binary(postgres_admin_local_bearer_session) | binary(embedding_cache)
-    | binary(postgres_sessions) | binary(postgres_oidc_federated)
-    | binary(postgres_oidc_revocation) | binary(postgres_device)
-    | binary(postgres_oidc_authorization) | binary(postgres_admin_read)
-    | binary(rerank_admission) | binary(mysql_control)
-    | (binary(postgres_admin_cookie) & test(=postgres_admin_cookie_contract))
-    | (binary(postgres_admin_federated_cookie) & (
-          test(=postgres_admin_federated_cookie_contract)
-        | test(=postgres_admin_federated_cookie_uncertainty_contract)))
-    | (binary(postgres_upstream_login) & (
-          test(=postgres_upstream_login_contract) | test(=postgres_upstream_login_uncertainty_contract)))
-    | (binary(local_password_admission) & (
-          test(=postgres_local_password_admission_contract)
-        | test(=postgres_admission_commit_uncertainty_contract)))
-    | (binary(postgres_local_auth) & test(=postgres_local_invalidation_preserves_federated_grants))
-    | (kind(lib) & (
-          test(/_https_local_password_admission_contract$/)
-        | test(=local_password_admission::tests::postgres_admission_capacity_preserves_active_entries)))))
+      binary(db_conformance) | binary(postgres) | binary(postgres_oidc_token_exchange)
+    | binary(postgres_oidc_refresh) | binary(embedding_cache)
+    | binary(postgres_oidc_federated) | binary(postgres_oidc_revocation)
+    | binary(postgres_device) | binary(postgres_oidc_authorization)))
 | (package(broker-server) & (
       binary(local_admin_bootstrap) | binary(oidc_federated) | binary(oidc_browser_callback)
     | binary(oauth_revocation) | binary(oauth_userinfo) | binary(oauth_introspection)

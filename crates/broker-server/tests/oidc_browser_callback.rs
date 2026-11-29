@@ -511,7 +511,7 @@ async fn broker_oidc_browser_callback_uncertainty_contract() {
     let unlock = async {
         let end = deadline();
         loop {
-            let waiting:i64=sqlx_core::query_scalar::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE usename='exchange_owner' AND wait_event_type='Lock' AND query LIKE '%public.oidc_flows%'").fetch_one(&mut f.admin).await.unwrap();
+            let waiting:i64=sqlx_core::query_scalar::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE usename='exchange_owner' AND wait_event_type='Lock' AND query LIKE '%oidc_flows%'").fetch_one(&mut f.admin).await.unwrap();
             if waiting >= 2 {
                 break;
             }

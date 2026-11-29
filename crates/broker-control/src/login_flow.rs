@@ -143,10 +143,18 @@ impl Control {
         tx.commit().await.map_err(failure)
     }
     /// Removes the flow and returns it; an expired flow is removed and refused.
-    async fn consume_flow(&self, state: &[u8], binding: &[u8]) -> Result<OidcFlow, ControlError> {
+    /// Reads and deletes one flow; the transaction ends by `original` so a request that runs
+    /// out of time before COMMIT leaves the flow in place.
+    async fn consume_flow(
+        &self,
+        state: &[u8],
+        binding: &[u8],
+        original: Instant,
+    ) -> Result<OidcFlow, ControlError> {
         let (state, binding) = self.flow_digests(state, binding)?;
         let keys = [state.into(), binding.into()];
-        let mut tx = self.db().write(self.deadline()).await.map_err(failure)?;
+        let deadline = self.deadline().min(original);
+        let mut tx = self.db().write(deadline).await.map_err(failure)?;
         let row: Row = tx
             .one(&FLOW, &keys)
             .await
@@ -267,7 +275,7 @@ impl Control {
         let mono = Instant::now();
         let wall = SystemTime::now();
         let flow = match self
-            .consume_flow(state.as_bytes(), binding.as_bytes())
+            .consume_flow(state.as_bytes(), binding.as_bytes(), original)
             .await
         {
             Err(ControlError::OutcomeUncertain) => {
@@ -360,15 +368,33 @@ mod tests {
             Err(ControlError::FlowExists)
         );
         assert_eq!(
-            control.consume_flow(b"state", b"other").await.unwrap_err(),
+            control
+                .consume_flow(
+                    b"state",
+                    b"other",
+                    Instant::now() + std::time::Duration::from_secs(60)
+                )
+                .await
+                .unwrap_err(),
             ControlError::Unavailable
         );
-        let flow_back = control.consume_flow(b"state", b"binding").await.unwrap();
+        let flow_back = control
+            .consume_flow(
+                b"state",
+                b"binding",
+                Instant::now() + std::time::Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
         assert_eq!(flow_back.nonce(), "nonce");
         assert_eq!(flow_back.continuation().request_id(), Some("request"));
         assert_eq!(
             control
-                .consume_flow(b"state", b"binding")
+                .consume_flow(
+                    b"state",
+                    b"binding",
+                    Instant::now() + std::time::Duration::from_secs(60)
+                )
                 .await
                 .unwrap_err(),
             ControlError::Unavailable
@@ -387,14 +413,22 @@ mod tests {
         tx.commit().await.unwrap();
         assert_eq!(
             control
-                .consume_flow(b"stale", b"binding")
+                .consume_flow(
+                    b"stale",
+                    b"binding",
+                    Instant::now() + std::time::Duration::from_secs(60)
+                )
                 .await
                 .unwrap_err(),
             ControlError::Expired
         );
         assert_eq!(
             control
-                .consume_flow(b"stale", b"binding")
+                .consume_flow(
+                    b"stale",
+                    b"binding",
+                    Instant::now() + std::time::Duration::from_secs(60)
+                )
                 .await
                 .unwrap_err(),
             ControlError::Unavailable

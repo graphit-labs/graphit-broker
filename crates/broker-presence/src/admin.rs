@@ -134,7 +134,7 @@ pub fn admin_router(
         router = router.route("/admin/auth/logout", post(logout));
     }
     Ok(router.with_state(Arc::new(AdminState {
-        control,
+        control: Arc::new(control.with_timeout(config.request_timeout)),
         engine,
         access: config.access(),
         config,
@@ -229,7 +229,8 @@ async fn respond(
         Ok(id) => id,
         Err(error) => return failure(&error, ""),
     };
-    let mut response = match within(state.config.request_timeout, work).await {
+    let limit = state.config.request_timeout + crate::http::COMMIT_GRACE;
+    let mut response = match within(limit, work).await {
         Ok(response) => response,
         Err(error) => return failure(&error, &id),
     };

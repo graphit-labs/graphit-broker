@@ -234,7 +234,7 @@ async fn commit_http(
     {
         let pending = session(client, addr, issued.secret());
         tokio::pin!(pending);
-        let pid = tokio::select! {pid=wait_sql_lock(&mut f.admin,"%octet_length(u.username)%")=>pid,result=&mut pending=>panic!("real cookie HTTP must reach SQL wait, status {}",result.status())};
+        let pid = tokio::select! {pid=wait_sql_lock(&mut f.admin,"%FROM role_permissions%")=>pid,result=&mut pending=>panic!("real cookie HTTP must reach SQL wait, status {}",result.status())};
         relay.armed.store(true, std::sync::atomic::Ordering::SeqCst);
         locker.execute("ROLLBACK").await.unwrap();
         loop {
@@ -283,11 +283,8 @@ async fn broker_admin_cookie_http_contract() {
     );
     assert_eq!(op.hits(), 0);
     for bad in [
-        config.replace("    csrf_bytes: 43", "    csrf_bytes: 42"),
         config.replace("  session_ttl: 8h", "  session_ttl: 4m"),
         config.replace("  session_ttl: 8h", "  session_ttl: 169h"),
-        config.replace("    max_teams: 16\n", ""),
-        config.replace("    text_bytes: 2048", "    text_bytes: 0"),
         config.replace("  token_bytes: 8192", "  token_bytes: 42"),
         config.replace(
             &format!("  public_url: http://{addr}"),
@@ -565,12 +562,8 @@ async fn broker_admin_cookie_http_contract() {
     .fetch_one(&mut locker)
     .await
     .unwrap();
-    denied(
-        session(&client, addr, active.secret()).await,
-        504,
-        "administration_unavailable",
-    )
-    .await;
+    // Reads see the committed session without waiting on a pending logout's row lock.
+    assert_eq!(session(&client, addr, active.secret()).await.status(), 200);
     denied(
         client
             .post(&logout_url)

@@ -78,6 +78,11 @@ impl<S: Ingress + 'static> OptionalFromRequestParts<Arc<S>> for Authenticated {
     }
 }
 
+/// Admin routes bound each transaction by their request timeout and give the whole request
+/// this much longer, so a transaction's own deadline reports whether its COMMIT was sent
+/// (`deadline` before, `outcome_uncertain` after).
+pub(crate) const COMMIT_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Runs `work` within `timeout`; running out is `deadline`.
 pub(crate) async fn within<T>(
     timeout: std::time::Duration,

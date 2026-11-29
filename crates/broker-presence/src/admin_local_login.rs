@@ -90,7 +90,7 @@ pub fn admin_local_login_router(
         .route("/admin/auth/local/continue", post(continuation))
         .layer(DefaultBodyLimit::max(config.body_bytes.get()))
         .with_state(Arc::new(LoginState {
-            control,
+            control: Arc::new(control.with_timeout(config.request_timeout)),
             local,
             config,
         })))
@@ -447,12 +447,13 @@ async fn login(state: Arc<LoginState>, request: Request, continuing: bool) -> Re
         Err(value) => error(value, &id, continuing, end, state.config.body_bytes.get()),
     }
 }
-/// Runs a login step until `end`.
+/// Runs a login step until `end`, plus the grace that lets its own transactions report
+/// whether a COMMIT was sent.
 async fn within<T>(
     end: Instant,
     work: impl Future<Output = Result<T, LoginError>>,
 ) -> Result<T, LoginError> {
-    tokio::time::timeout_at(end.into(), work)
+    tokio::time::timeout_at((end + crate::http::COMMIT_GRACE).into(), work)
         .await
         .unwrap_or_else(|_| Err(LoginError::Failed(Error::deadline())))
 }

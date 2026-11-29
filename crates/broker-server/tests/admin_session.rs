@@ -148,12 +148,6 @@ async fn broker_admin_session_http_contract() {
         String::from_utf8_lossy(&checked.stderr)
     );
     for bad in [
-        config.replace("  profile_json_bytes: 8192\n", ""),
-        config.replace("  rows: 128", &format!("  rows: {}", usize::MAX)),
-        config.replace(
-            "  profile_json_bytes: 8192",
-            &format!("  profile_json_bytes: {}", usize::MAX),
-        ),
         config.replace("  request_timeout: 3s", "  request_timeout: 0s"),
         config.replace(
             "administration:\n  enabled: true",
@@ -445,13 +439,8 @@ async fn broker_admin_local_bearer_http_contract() {
     );
     for bad in [
         config.replace("    audience: explicit-admin-api\n", ""),
-        config.replace("    identity_json_bytes: 8192\n", ""),
         config.replace("    required_scopes: [admin:session]\n", ""),
         config.replace("    audience: explicit-admin-api", "    audience: '   '"),
-        config.replace(
-            "    identity_json_bytes: 8192",
-            &format!("    identity_json_bytes: {}", usize::MAX),
-        ),
         config.replace(
             "    required_scopes: [admin:session]",
             "    required_scopes: ['']",

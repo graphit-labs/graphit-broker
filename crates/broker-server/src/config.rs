@@ -443,6 +443,9 @@ impl Administration {
         let required = || ServerError::Configuration;
         let request_timeout = self.request_timeout.ok_or_else(required)?.0;
         let response_json_bytes = self.response_json_bytes.ok_or_else(required)?;
+        if i64::try_from(response_json_bytes.get()).is_err() {
+            return Err(ServerError::Configuration);
+        }
         if request_timeout.is_zero() || Instant::now().checked_add(request_timeout).is_none() {
             return Err(ServerError::Configuration);
         }

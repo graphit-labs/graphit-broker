@@ -112,7 +112,6 @@ pub(crate) fn decode(mut row: Row) -> Result<LocalUserRow, Error> {
     if !safe_identity_segment(&user.username, 128)
         || !valid_identity_subject(&user.subject, 512)
         || user.revision < 1
-        || (!user.human() && (!user.password_hash.is_empty() || user.password_change_required))
     {
         return Err(db::corrupt(()));
     }
