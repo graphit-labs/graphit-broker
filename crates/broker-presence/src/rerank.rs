@@ -42,14 +42,6 @@ pub struct RerankHttpConfig {
     pub cache_ttl: Duration,
     pub cache_entries: usize,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RerankConfigurationError;
-impl std::fmt::Display for RerankConfigurationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("invalid rerank configuration")
-    }
-}
-impl std::error::Error for RerankConfigurationError {}
 
 struct RerankState {
     control: Arc<Control>,
@@ -63,14 +55,14 @@ pub fn rerank_router(
     control: Arc<Control>,
     config: RerankHttpConfig,
     backend: Arc<RerankBackend>,
-) -> Result<Router, RerankConfigurationError> {
+) -> Result<Router, broker_control::Error> {
     router(control, config, backend)
 }
 fn router(
     control: Arc<Control>,
     config: RerankHttpConfig,
     backend: Arc<RerankBackend>,
-) -> Result<Router, RerankConfigurationError> {
+) -> Result<Router, broker_control::Error> {
     if [&config.model, &config.model_revision, &config.recipe]
         .iter()
         .any(|value| {
@@ -84,7 +76,7 @@ fn router(
         || config.local_audience.trim().is_empty()
         || config.required_scopes.iter().any(|s| s.trim().is_empty())
     {
-        return Err(RerankConfigurationError);
+        return Err(broker_control::Error::configuration());
     }
     for bytes in [
         config.request_body_bytes,
@@ -92,11 +84,11 @@ fn router(
         config.max_document_bytes,
     ] {
         if bytes.get() > isize::MAX as usize {
-            return Err(RerankConfigurationError);
+            return Err(broker_control::Error::configuration());
         }
     }
-    let revision_header =
-        HeaderValue::from_str(&config.revision).map_err(|_| RerankConfigurationError)?;
+    let revision_header = HeaderValue::from_str(&config.revision)
+        .map_err(|_| broker_control::Error::configuration())?;
     let cache = moka::sync::Cache::builder()
         .max_capacity(config.cache_entries as u64)
         // Moka rejects TTLs over 1,000 years; a year is already effectively unbounded.

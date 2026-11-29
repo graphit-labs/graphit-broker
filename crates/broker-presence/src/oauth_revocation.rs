@@ -1,8 +1,5 @@
 //! Explicit RFC7009 route using the same native store and verifier as the server.
-use crate::{
-    http::no_store,
-    oauth_token::{OidcTokenHttpConfigurationError, failure},
-};
+use crate::{http::no_store, oauth_token::failure};
 use axum::{
     Router,
     extract::{Request, State},
@@ -30,12 +27,12 @@ struct RevocationState {
 pub fn oidc_revocation_router(
     control: Arc<Control>,
     config: OidcRevocationHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
+) -> Result<Router, broker_control::Error> {
     if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
         || control.oidc_parameter_bytes().is_none()
     {
-        return Err(OidcTokenHttpConfigurationError);
+        return Err(broker_control::Error::configuration());
     }
     Ok(Router::new()
         .route("/oauth/revoke", post(revoke))

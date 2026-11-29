@@ -13,7 +13,7 @@ use broker_control::{
 };
 use broker_now_wire::MapOnly;
 use serde::{Deserialize, Serialize};
-use std::{fmt, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 pub struct InventoryPublishConfig {
     pub required_scopes: Vec<String>,
@@ -29,14 +29,6 @@ pub struct InventoryListConfig {
     pub query_bytes: NonZeroUsize,
     pub request_timeout: Duration,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct InventoryHttpConfigurationError;
-impl fmt::Display for InventoryHttpConfigurationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid instance inventory HTTP configuration")
-    }
-}
-impl std::error::Error for InventoryHttpConfigurationError {}
 
 struct Route<C> {
     control: Arc<Control>,
@@ -77,7 +69,7 @@ pub fn inventory_router(
     publish: InventoryPublishConfig,
     read: InventoryReadConfig,
     list: Option<InventoryListConfig>,
-) -> Result<Router, InventoryHttpConfigurationError> {
+) -> Result<Router, broker_control::Error> {
     let valid = |scopes: &[String], timeout| {
         crate::http::valid_timeout(timeout) && !scopes.iter().any(|s| s.trim().is_empty())
     };
@@ -90,7 +82,7 @@ pub fn inventory_router(
             .as_deref()
             .is_some_and(|a| a.trim().is_empty())
     {
-        return Err(InventoryHttpConfigurationError);
+        return Err(broker_control::Error::configuration());
     }
     let publish = route(
         &control,

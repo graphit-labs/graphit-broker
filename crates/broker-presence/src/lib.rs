@@ -1,17 +1,18 @@
-//! The Broker's HTTP routes over one shared [`broker_control::Control`].
+//! The Broker's HTTP routes over one shared [`broker_control::Control`]. The server mounts
+//! [`app`]; the per-group routers stay public for tests that serve one group.
+mod app;
+pub use app::{AdminHttp, HttpConfig, OidcHttp, PresenceHttp, StorageHttp, app};
 mod http;
 mod rerank;
-pub use rerank::{
-    RerankConfigurationError, RerankHttpConfig, disabled_rerank_router, rerank_router,
-};
+pub use rerank::{RerankHttpConfig, disabled_rerank_router, rerank_router};
 mod local_model;
 pub use local_model::{LocalEmbeddingConfig, LocalRerankConfig};
 mod rerank_backend;
 pub use rerank_backend::{RemoteRerankConfig, RerankBackend, RerankBackendError, RerankResult};
 mod embeddings;
 pub use embeddings::{
-    EmbeddingBackend, EmbeddingsError, EmbeddingsHttpConfig, RemoteEmbeddingsConfig,
-    disabled_embeddings_router, embeddings_router,
+    EmbeddingBackend, EmbeddingsHttpConfig, RemoteEmbeddingsConfig, disabled_embeddings_router,
+    embeddings_router,
 };
 mod instruction_overrides;
 pub use instruction_overrides::{InstructionHttpConfig, instruction_overrides_router};
@@ -25,9 +26,7 @@ pub use admin_upstream_login::{
 mod admin_local_login;
 pub use admin_local_login::{AdminLocalLoginHttpConfig, admin_local_login_router};
 mod oauth_registration;
-pub use oauth_registration::{
-    OidcRegistrationHttpConfig, OidcRegistrationHttpConfigurationError, oidc_registration_router,
-};
+pub use oauth_registration::{OidcRegistrationHttpConfig, oidc_registration_router};
 mod oauth_browser;
 mod oauth_response;
 pub use oauth_browser::{OidcBrowserHttpConfig, oidc_browser_router};
@@ -44,7 +43,7 @@ mod oauth_device;
 mod oauth_token;
 pub use oauth_device::{OidcDeviceHttpConfig, oidc_device_router};
 mod realtime;
-pub use oauth_token::{OidcTokenHttpConfig, OidcTokenHttpConfigurationError, oidc_token_router};
+pub use oauth_token::{OidcTokenHttpConfig, oidc_token_router};
 pub use realtime::{
     RealtimeHttpConfig, RealtimeServerError, RealtimeServerRuntime, realtime_router,
 };
@@ -55,18 +54,14 @@ pub use realtime_hub::{
 };
 mod inventory;
 pub use inventory::{
-    InventoryHttpConfigurationError, InventoryListConfig, InventoryPublishConfig,
-    InventoryReadConfig, inventory_router,
+    InventoryListConfig, InventoryPublishConfig, InventoryReadConfig, inventory_router,
 };
 mod storage_credentials;
-pub use storage_credentials::{
-    StorageCredentialsHttpConfig, StorageCredentialsHttpConfigError, storage_credentials_router,
-};
+pub use storage_credentials::{StorageCredentialsHttpConfig, storage_credentials_router};
 mod project_authorization;
 pub use project_authorization::{
-    BrokerProjectAuthorizationHttpConfig, ProjectAuthorizationHttpConfigurationError,
-    broker_project_authorization_router,
+    BrokerProjectAuthorizationHttpConfig, broker_project_authorization_router,
 };
 
 mod hub_catalog;
-pub use hub_catalog::{HubAccessHttpConfigurationError, HubCatalogHttpConfig, hub_catalog_router};
+pub use hub_catalog::{HubCatalogHttpConfig, hub_catalog_router};

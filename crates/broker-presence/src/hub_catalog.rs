@@ -8,16 +8,7 @@ use axum::{
 };
 use broker_control::{Accept, Control, Error};
 use broker_storage::{HubCatalogError, HubCatalogQuery, HubCatalogReader};
-use std::{fmt, num::NonZeroUsize, sync::Arc, time::Duration};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HubAccessHttpConfigurationError;
-impl fmt::Display for HubAccessHttpConfigurationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid Hub access HTTP configuration")
-    }
-}
-impl std::error::Error for HubAccessHttpConfigurationError {}
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 /// Anonymous callers, Broker JWTs and local bearers of `audience` are accepted.
 pub struct HubCatalogHttpConfig {
@@ -44,12 +35,12 @@ pub fn hub_catalog_router(
     control: Arc<Control>,
     reader: Arc<HubCatalogReader>,
     config: HubCatalogHttpConfig,
-) -> Result<Router, HubAccessHttpConfigurationError> {
+) -> Result<Router, broker_control::Error> {
     if config.default_route.is_empty()
         || config.audience.trim().is_empty()
         || !crate::http::valid_timeout(config.request_timeout)
     {
-        return Err(HubAccessHttpConfigurationError);
+        return Err(broker_control::Error::configuration());
     }
     let state = CatalogState {
         control,

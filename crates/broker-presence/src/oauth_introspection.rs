@@ -1,5 +1,5 @@
 //! RFC7662 inspection authorized by a Broker access Bearer, never a public client identifier.
-use crate::{http::no_store, oauth_token::OidcTokenHttpConfigurationError};
+use crate::http::no_store;
 use axum::{
     Json, Router,
     extract::{Request, State},
@@ -29,15 +29,15 @@ struct IntrospectionState {
 pub fn oidc_introspection_router(
     control: Arc<Control>,
     config: OidcIntrospectionHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
+) -> Result<Router, broker_control::Error> {
     if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
     {
-        return Err(OidcTokenHttpConfigurationError);
+        return Err(broker_control::Error::configuration());
     }
     let parameter_bytes = control
         .oidc_parameter_bytes()
-        .ok_or(OidcTokenHttpConfigurationError)?;
+        .ok_or_else(broker_control::Error::configuration)?;
     Ok(Router::new()
         .route("/oauth/introspect", post(introspect))
         .with_state(Arc::new(IntrospectionState {

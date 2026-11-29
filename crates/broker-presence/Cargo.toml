@@ -9,7 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-tower-http = { version = "=0.6.11", default-features = false, features = ["set-header"] }
+tower-http = { version = "=0.6.11", default-features = false, features = ["set-header", "cors"] }
 cookie = { version = "=0.18.2", default-features = false }
 moka = { version = "=0.12.16", default-features = false, features = ["sync"] }
 graphit-auth = { workspace = true }

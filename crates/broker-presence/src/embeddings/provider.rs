@@ -100,7 +100,7 @@ pub(super) struct Outcome {
     pub failure: Option<Failure>,
 }
 impl EmbeddingBackend {
-    pub fn remote(mut config: RemoteEmbeddingsConfig) -> Result<Self, super::EmbeddingsError> {
+    pub fn remote(mut config: RemoteEmbeddingsConfig) -> Result<Self, broker_control::Error> {
         config.protocol = config.protocol.trim().to_ascii_lowercase();
         let protocol = match config.protocol.as_str() {
             "openai" | "openai-embeddings-v1" => Protocol::OpenAi,
@@ -111,10 +111,10 @@ impl EmbeddingBackend {
                 Protocol::Google(
                     config
                         .google_family
-                        .ok_or(super::EmbeddingsError::Configuration)?,
+                        .ok_or_else(broker_control::Error::configuration)?,
                 )
             }
-            _ => return Err(super::EmbeddingsError::Configuration),
+            _ => return Err(broker_control::Error::configuration()),
         };
         if config.headers.contains_key(header::CONTENT_TYPE)
             || (!matches!(protocol, Protocol::Google(_))
@@ -122,7 +122,7 @@ impl EmbeddingBackend {
             || (!matches!(protocol, Protocol::OpenAi | Protocol::Google(_))
                 && config.request_dimensions.is_some())
         {
-            return Err(super::EmbeddingsError::Configuration);
+            return Err(broker_control::Error::configuration());
         }
         match protocol {
             Protocol::OpenAi => OpenAiEmbeddings::new(
@@ -157,7 +157,7 @@ impl EmbeddingBackend {
                     batch: config
                         .batch_endpoint
                         .as_deref()
-                        .ok_or(super::EmbeddingsError::Configuration)?,
+                        .ok_or_else(broker_control::Error::configuration)?,
                 },
                 &config.model,
                 config.dimensions,
@@ -167,7 +167,7 @@ impl EmbeddingBackend {
             )
             .map(|_| ()),
         }
-        .map_err(|_| super::EmbeddingsError::Configuration)?;
+        .map_err(|_| broker_control::Error::configuration())?;
         let mut source_identity = config.endpoint.clone();
         if let Protocol::Google(family) = protocol {
             source_identity.push('\0');

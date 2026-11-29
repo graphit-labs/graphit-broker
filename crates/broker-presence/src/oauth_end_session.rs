@@ -1,8 +1,5 @@
 //! RP-initiated disposal using a signed Broker ID hint; no redirect or alternate authority.
-use crate::{
-    http::no_store,
-    oauth_token::{OidcTokenHttpConfigurationError, failure},
-};
+use crate::{http::no_store, oauth_token::failure};
 use axum::{
     Router,
     body::to_bytes,
@@ -32,15 +29,15 @@ struct EndSessionState {
 pub fn oidc_end_session_router(
     control: Arc<Control>,
     config: OidcEndSessionHttpConfig,
-) -> Result<Router, OidcTokenHttpConfigurationError> {
+) -> Result<Router, broker_control::Error> {
     if !crate::http::valid_timeout(config.request_timeout)
         || isize::try_from(config.body_bytes.get()).is_err()
     {
-        return Err(OidcTokenHttpConfigurationError);
+        return Err(broker_control::Error::configuration());
     }
     let parameter_bytes = control
         .oidc_parameter_bytes()
-        .ok_or(OidcTokenHttpConfigurationError)?;
+        .ok_or_else(broker_control::Error::configuration)?;
     Ok(Router::new()
         .route("/oauth/end-session", any(end_session))
         .with_state(Arc::new(EndSessionState {

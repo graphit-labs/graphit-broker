@@ -9,7 +9,6 @@ use axum::{
 };
 use broker_control::{Control, Error, OIDC_REGISTRATION_BODY_BYTES, invalid_client_metadata};
 use std::{
-    fmt,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -18,18 +17,10 @@ use std::{
 pub struct OidcRegistrationHttpConfig {
     request_timeout: Duration,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OidcRegistrationHttpConfigurationError;
-impl fmt::Display for OidcRegistrationHttpConfigurationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid OIDC registration HTTP configuration")
-    }
-}
-impl std::error::Error for OidcRegistrationHttpConfigurationError {}
 impl OidcRegistrationHttpConfig {
-    pub fn new(request_timeout: Duration) -> Result<Self, OidcRegistrationHttpConfigurationError> {
+    pub fn new(request_timeout: Duration) -> Result<Self, broker_control::Error> {
         if !crate::http::valid_timeout(request_timeout) {
-            return Err(OidcRegistrationHttpConfigurationError);
+            return Err(broker_control::Error::configuration());
         }
         Ok(Self { request_timeout })
     }

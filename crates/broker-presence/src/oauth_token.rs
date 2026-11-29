@@ -9,30 +9,22 @@ use axum::{
 };
 use broker_control::{Control, Error, OidcRefreshInput, OidcTokenExchangeInput, oauth_error};
 use serde::Serialize;
-use std::{fmt, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug)]
 pub struct OidcTokenHttpConfig {
     request_timeout: Duration,
     body_bytes: usize,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OidcTokenHttpConfigurationError;
-impl fmt::Display for OidcTokenHttpConfigurationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid OIDC token HTTP configuration")
-    }
-}
-impl std::error::Error for OidcTokenHttpConfigurationError {}
 impl OidcTokenHttpConfig {
     pub fn new(
         request_timeout: Duration,
         body_bytes: NonZeroUsize,
-    ) -> Result<Self, OidcTokenHttpConfigurationError> {
+    ) -> Result<Self, broker_control::Error> {
         if !crate::http::valid_timeout(request_timeout)
             || isize::try_from(body_bytes.get()).is_err()
         {
-            return Err(OidcTokenHttpConfigurationError);
+            return Err(broker_control::Error::configuration());
         }
         Ok(Self {
             request_timeout,

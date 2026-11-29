@@ -9,16 +9,7 @@ use axum::{
 };
 use broker_control::{Accept, Action, Capability, Control, Error, Module};
 use serde::{Deserialize, Serialize};
-use std::{fmt, num::NonZeroUsize, sync::Arc, time::Duration};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ProjectAuthorizationHttpConfigurationError;
-impl fmt::Display for ProjectAuthorizationHttpConfigurationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid project authorization HTTP configuration")
-    }
-}
-impl std::error::Error for ProjectAuthorizationHttpConfigurationError {}
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 /// Broker JWTs carrying `required_scopes` are accepted.
 pub struct BrokerProjectAuthorizationHttpConfig {
@@ -50,9 +41,9 @@ impl Ingress for ProjectState {
 pub fn broker_project_authorization_router(
     control: Arc<Control>,
     config: BrokerProjectAuthorizationHttpConfig,
-) -> Result<Router, ProjectAuthorizationHttpConfigurationError> {
+) -> Result<Router, broker_control::Error> {
     if !valid_broker_config(&config) {
-        return Err(ProjectAuthorizationHttpConfigurationError);
+        return Err(broker_control::Error::configuration());
     }
     let state = ProjectState {
         control,

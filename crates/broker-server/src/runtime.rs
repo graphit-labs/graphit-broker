@@ -3,13 +3,10 @@ use crate::{PreparedConfig, ServerError};
 use axum::{Json, Router, http::StatusCode, routing::get};
 use broker_control::{Control, LocalLogin, LocalPasswordEngine};
 use broker_presence::{
-    AdminHttpConfig, AdminLocalLoginHttpConfig, AdminUpstreamLoginHttpConfig,
-    OidcBrowserHttpConfig, OidcRevocationHttpConfig, OidcUpstreamLoginHttpConfig,
-    OidcUserInfoHttpConfig, RealtimeServerRuntime, StorageCredentialsHttpConfig,
-    UpstreamLoginHttpConfig, admin_local_login_router, admin_router,
-    broker_project_authorization_router, inventory_router, oidc_browser_router,
-    oidc_registration_router, oidc_revocation_router, oidc_token_router, oidc_userinfo_router,
-    realtime_router, storage_credentials_router, upstream_login_router,
+    AdminHttp, AdminHttpConfig, AdminLocalLoginHttpConfig, AdminUpstreamLoginHttpConfig,
+    HttpConfig, HubCatalogHttpConfig, InstructionHttpConfig, OidcHttp, OidcUpstreamLoginHttpConfig,
+    PresenceHttp, RealtimeServerRuntime, StorageCredentialsHttpConfig, StorageHttp,
+    UpstreamLoginHttpConfig,
 };
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -344,37 +341,7 @@ async fn serve_inner(
         }
     };
     let prepared = (|| {
-        let catalog_router = match &credentials {
-            Some(service) => broker_presence::hub_catalog_router(
-                control.clone(),
-                Arc::new(broker_storage::HubCatalogReader::new(
-                    service.clone(),
-                    server.body_bytes(),
-                )),
-                broker_presence::HubCatalogHttpConfig {
-                    audience: audience.clone(),
-                    default_route: default_route.clone(),
-                    query_bytes: storage.head_bytes,
-                    request_timeout: storage.request_timeout(),
-                },
-            )
-            .map_err(|_| ServerError::Configuration)?,
-            None => Router::new(),
-        };
-        let credentials_router = storage_credentials_router(
-            control.clone(),
-            credentials,
-            StorageCredentialsHttpConfig {
-                required_scopes: storage.required_scopes(),
-                audience: audience.clone(),
-                default_route,
-                body_bytes: server.body_bytes(),
-                request_timeout: storage.request_timeout(),
-                enabled: storage.enabled,
-            },
-        )
-        .map_err(|_| ServerError::Configuration)?;
-        let upstream_config = UpstreamLoginHttpConfig {
+        let upstream_login = UpstreamLoginHttpConfig {
             input_bytes: server.body_bytes(),
             cookie_secure: upstream_cookie_secure,
             administration: administration
@@ -388,70 +355,8 @@ async fn serve_inner(
                 request_timeout: config.request_timeout,
             }),
         };
-        let upstream_login = upstream_login_router(control.clone(), upstream_config)
-            .map_err(|_| ServerError::Configuration)?;
-        let token_router = match oidc {
+        let oidc = match oidc {
             Some(config) => {
-                let device_available = local_login.is_some();
-                let device = broker_presence::oidc_device_router(
-                    control.clone(),
-                    broker_presence::OidcDeviceHttpConfig {
-                        verification_uri: config
-                            .device_verification_uri
-                            .as_str()
-                            .parse()
-                            .map_err(|_| ServerError::Configuration)?,
-                        body_bytes: config.body_bytes,
-                        request_timeout: config.request_timeout,
-                    },
-                    local_login.clone(),
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                let browser = oidc_browser_router(
-                    control.clone(),
-                    OidcBrowserHttpConfig {
-                        body_bytes: config.body_bytes,
-                        request_timeout: config.request_timeout,
-                        cookie_secure: upstream_cookie_secure,
-                    },
-                    local_login.clone(),
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                let registration =
-                    oidc_registration_router(control.clone(), config.registration_http);
-                let introspection = broker_presence::oidc_introspection_router(
-                    control.clone(),
-                    broker_presence::OidcIntrospectionHttpConfig {
-                        request_timeout: config.request_timeout,
-                        body_bytes: config.body_bytes,
-                    },
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                let userinfo = oidc_userinfo_router(
-                    control.clone(),
-                    OidcUserInfoHttpConfig {
-                        request_timeout: config.request_timeout,
-                        body_bytes: config.body_bytes,
-                    },
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                let end_session = broker_presence::oidc_end_session_router(
-                    control.clone(),
-                    broker_presence::OidcEndSessionHttpConfig {
-                        request_timeout: config.request_timeout,
-                        body_bytes: config.body_bytes,
-                    },
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                let revocation = oidc_revocation_router(
-                    control.clone(),
-                    OidcRevocationHttpConfig {
-                        request_timeout: config.request_timeout,
-                        body_bytes: config.body_bytes,
-                    },
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                let router = oidc_token_router(control.clone(), config.http);
                 let mut discovery = config.discovery;
                 discovery.storage(storage_enabled);
                 if let Some(http) = embeddings_http.as_ref() {
@@ -460,139 +365,110 @@ async fn serve_inner(
                 if let Some(http) = rerank_http.as_ref() {
                     discovery.rerank(http);
                 }
-                discovery.device_authorization_endpoint = device_available
+                discovery.device_authorization_endpoint = local_login
+                    .is_some()
                     .then(|| format!("{}/authorize", config.device_verification_uri));
-                let router = router
-                    .merge(introspection)
-                    .merge(userinfo)
-                    .merge(revocation)
-                    .merge(end_session)
-                    .merge(registration)
-                    .merge(browser)
-                    .merge(device)
-                    .merge(discovery.router());
-                match config.cors {
-                    Some(layer) => router.layer(layer),
-                    None => router,
-                }
+                Some(OidcHttp {
+                    request_timeout: config.request_timeout,
+                    body_bytes: config.body_bytes,
+                    cookie_secure: upstream_cookie_secure,
+                    verification_uri: config
+                        .device_verification_uri
+                        .parse()
+                        .map_err(|_| ServerError::Configuration)?,
+                    token: config.http,
+                    registration: config.registration_http,
+                    discovery: discovery.router(),
+                    cors: config.cors,
+                })
             }
-            None => Router::new(),
+            None => None,
         };
-        let token_router = token_router.merge(services_metadata);
-        let embeddings_router = match embeddings {
-            Some(prepared) => {
-                broker_presence::embeddings_router(control.clone(), prepared.http, prepared.backend)
-                    .map_err(|_| ServerError::Configuration)?
-            }
-            None => broker_presence::disabled_embeddings_router(),
+        let administration = match administration {
+            Some(config) => Some(AdminHttp {
+                instructions: Some(InstructionHttpConfig {
+                    file: instruction_overrides_file,
+                    timeout: config.request_timeout,
+                    audience: audience.clone(),
+                }),
+                local_login: AdminLocalLoginHttpConfig {
+                    body_bytes: server.body_bytes(),
+                    response_json_bytes: config.response_json_bytes,
+                    request_timeout: config.request_timeout,
+                    cookie: config.cookie,
+                },
+                passwords: local_password.clone().ok_or(ServerError::Configuration)?,
+                api: AdminHttpConfig {
+                    request_timeout: config.request_timeout,
+                    body_bytes: server.body_bytes(),
+                    response_json_bytes: config.response_json_bytes,
+                    local_audience: config.local_audience,
+                    local_scopes: config.local_scopes,
+                    cookie: config.cookie,
+                    provider_command: config.provider_command,
+                    configuration_yaml: configuration_yaml.ok_or(ServerError::Configuration)?,
+                    routes: grant_routes,
+                    service_credential_audience: audience.clone(),
+                    service_credential_max_ttl,
+                },
+            }),
+            None => None,
         };
-        let rerank_router = match rerank {
-            Some(prepared) => {
-                broker_presence::rerank_router(control.clone(), prepared.http, prepared.backend)
-                    .map_err(|_| ServerError::Configuration)?
-            }
-            None => broker_presence::disabled_rerank_router(),
-        };
-        let administration_router = match administration {
+        let presence = match presence {
             Some(config) => {
-                let instructions = match config.cookie {
-                    Some(_) => broker_presence::instruction_overrides_router(
-                        control.clone(),
-                        broker_presence::InstructionHttpConfig {
-                            file: instruction_overrides_file,
-                            timeout: config.request_timeout,
-                            audience: audience.clone(),
-                        },
-                    ),
-                    None => Router::new(),
-                };
-                let engine = local_password
-                    .as_ref()
-                    .ok_or(ServerError::Configuration)?
-                    .clone();
-                let api = admin_router(
-                    control.clone(),
-                    engine,
-                    AdminHttpConfig {
-                        request_timeout: config.request_timeout,
-                        body_bytes: server.body_bytes(),
-                        response_json_bytes: config.response_json_bytes,
-                        local_audience: config.local_audience.clone(),
-                        local_scopes: config.local_scopes.clone(),
-                        cookie: config.cookie,
-                        provider_command: config.provider_command.clone(),
-                        configuration_yaml: configuration_yaml.ok_or(ServerError::Configuration)?,
-                        routes: grant_routes,
-                        service_credential_audience: audience,
-                        service_credential_max_ttl,
-                    },
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                let login = admin_local_login_router(
-                    control.clone(),
-                    AdminLocalLoginHttpConfig {
-                        body_bytes: server.body_bytes(),
-                        response_json_bytes: config.response_json_bytes,
-                        request_timeout: config.request_timeout,
-                        cookie: config.cookie,
-                    },
-                    config.cookie.and(local_login.clone()),
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                api.merge(login).merge(instructions)
-            }
-            None => Router::new(),
-        };
-        let project_router = match project_access {
-            Some(config) => broker_project_authorization_router(control.clone(), config)
-                .map_err(|_| ServerError::Configuration)?
-                .reset_fallback(),
-            None => Router::new(),
-        };
-        let project_router = project_router.merge(embeddings_router).merge(rerank_router);
-        let (inventory_router, realtime_router) = match presence {
-            Some(config) => {
-                let runtime = realtime_runtime
-                    .as_ref()
-                    .ok_or(ServerError::Configuration)?;
-                let (local, list) = match config.authentication {
+                let (local_audience, list) = match config.authentication {
                     PreparedPresenceAuthentication::BrokerJwt => (None, None),
                     PreparedPresenceAuthentication::LocalOpaque { audience, list } => {
                         (Some(audience), Some(list))
                     }
                 };
-                let inventory = inventory_router(
-                    control.clone(),
-                    local.clone(),
-                    config.publish,
-                    config.read,
+                Some(PresenceHttp {
+                    local_audience,
+                    publish: config.publish,
+                    read: config.read,
                     list,
-                )
-                .map_err(|_| ServerError::Configuration)?;
-                let realtime = realtime_router(control.clone(), local, config.realtime, runtime)
-                    .map_err(|_| ServerError::Configuration)?;
-                (inventory.reset_fallback(), realtime)
+                    realtime: config.realtime,
+                    runtime: realtime_runtime
+                        .as_ref()
+                        .ok_or(ServerError::Configuration)?,
+                })
             }
-            None => (Router::new(), Router::new()),
+            None => None,
         };
-        Ok::<_, ServerError>((
-            credentials_router.merge(catalog_router.reset_fallback()),
-            token_router,
-            administration_router.merge(upstream_login),
-            project_router,
-            inventory_router,
-            realtime_router,
-        ))
+        let http = HttpConfig {
+            storage: StorageHttp {
+                service: credentials,
+                credentials: StorageCredentialsHttpConfig {
+                    required_scopes: storage.required_scopes(),
+                    audience: audience.clone(),
+                    default_route: default_route.clone(),
+                    body_bytes: server.body_bytes(),
+                    request_timeout: storage.request_timeout(),
+                    enabled: storage.enabled,
+                },
+                catalog: HubCatalogHttpConfig {
+                    audience,
+                    default_route,
+                    query_bytes: storage.head_bytes,
+                    request_timeout: storage.request_timeout(),
+                },
+                object_bytes: server.body_bytes(),
+            },
+            upstream_login,
+            oidc,
+            embeddings: embeddings.map(|e| (e.http, e.backend)),
+            rerank: rerank.map(|r| (r.http, r.backend)),
+            administration,
+            project_access,
+            presence,
+            local_login: local_login.clone(),
+        };
+        broker_presence::app(control.clone(), http)
+            .map(|app| app.merge(services_metadata))
+            .map_err(|_| ServerError::Configuration)
     })();
-    let (
-        credentials_router,
-        token_router,
-        administration_router,
-        project_router,
-        inventory_router,
-        realtime_router,
-    ) = match prepared {
-        Ok(value) => value,
+    let routes = match prepared {
+        Ok(routes) => routes,
         Err(error) => {
             if let Some(backend) = embeddings_backend.as_ref() {
                 backend.stop();
@@ -654,12 +530,7 @@ async fn serve_inner(
                 async move { Json(keys) }
             }),
         )
-        .merge(credentials_router)
-        .merge(token_router)
-        .merge(administration_router)
-        .merge(project_router)
-        .merge(inventory_router)
-        .merge(realtime_router)
+        .merge(routes)
         .layer(RequestBodyTimeoutLayer::new(server.read_timeout()))
         .layer(ResponseBodyTimeoutLayer::new(server.write_timeout()));
     let listener =

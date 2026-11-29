@@ -21,23 +21,11 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    fmt,
     io::{self, Write},
     num::NonZeroUsize,
     sync::Arc,
     time::{Duration, Instant},
 };
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EmbeddingsError {
-    Configuration,
-}
-impl fmt::Display for EmbeddingsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid embeddings configuration")
-    }
-}
-impl std::error::Error for EmbeddingsError {}
 
 #[derive(Clone)]
 pub struct EmbeddingsHttpConfig {
@@ -81,7 +69,7 @@ pub fn embeddings_router(
     control: Arc<Control>,
     config: EmbeddingsHttpConfig,
     backend: Arc<EmbeddingBackend>,
-) -> Result<Router, EmbeddingsError> {
+) -> Result<Router, broker_control::Error> {
     if [&config.model, &config.model_revision, &config.recipe]
         .iter()
         .any(|value| {
@@ -100,7 +88,7 @@ pub fn embeddings_router(
             .iter()
             .any(|scope| scope.trim().is_empty())
     {
-        return Err(EmbeddingsError::Configuration);
+        return Err(broker_control::Error::configuration());
     }
     for bytes in [
         config.request_body_bytes.get(),
@@ -108,7 +96,7 @@ pub fn embeddings_router(
         config.max_input_bytes.get(),
     ] {
         if bytes > isize::MAX as usize {
-            return Err(EmbeddingsError::Configuration);
+            return Err(broker_control::Error::configuration());
         }
     }
     let metadata = backend
@@ -117,18 +105,18 @@ pub fn embeddings_router(
         .checked_add(backend.model().len())
         .and_then(|n| n.checked_add(config.revision.len()))
         .and_then(|n| n.checked_add("document".len()))
-        .ok_or(EmbeddingsError::Configuration)?;
+        .ok_or_else(broker_control::Error::configuration)?;
     if metadata > config.cache_limits.metadata_bytes.get() {
-        return Err(EmbeddingsError::Configuration);
+        return Err(broker_control::Error::configuration());
     }
-    let revision_header =
-        HeaderValue::from_str(&config.revision).map_err(|_| EmbeddingsError::Configuration)?;
+    let revision_header = HeaderValue::from_str(&config.revision)
+        .map_err(|_| broker_control::Error::configuration())?;
     let dimensions_header = HeaderValue::from_str(&config.dimensions.to_string())
-        .map_err(|_| EmbeddingsError::Configuration)?;
+        .map_err(|_| broker_control::Error::configuration())?;
     config
         .cache_limits
         .validate()
-        .map_err(|_| EmbeddingsError::Configuration)?;
+        .map_err(|_| broker_control::Error::configuration())?;
     let state = EmbeddingsState {
         control: Arc::new(control.with_timeout(config.request_timeout)),
         config,

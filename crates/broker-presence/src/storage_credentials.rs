@@ -12,7 +12,7 @@ use broker_control::{Accept, Control, Error, Module, StorageGrant, StorageScope}
 use broker_now_wire::MapOnly;
 use broker_storage::{IssuedStorageCredentials, StorageCredentialsService, StorageIssueError};
 use serde::{Deserialize, Serialize};
-use std::{fmt, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
 /// Broker JWTs and local bearers of `audience`, each carrying `required_scopes`.
@@ -25,14 +25,6 @@ pub struct StorageCredentialsHttpConfig {
     pub enabled: bool,
 }
 broker_security::redacted!(StorageCredentialsHttpConfig);
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct StorageCredentialsHttpConfigError;
-impl fmt::Display for StorageCredentialsHttpConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid storage credentials HTTP configuration")
-    }
-}
-impl std::error::Error for StorageCredentialsHttpConfigError {}
 
 struct CredentialsState {
     control: Arc<Control>,
@@ -55,11 +47,11 @@ pub fn storage_credentials_router(
     control: Arc<Control>,
     issuer: Option<Arc<StorageCredentialsService>>,
     config: StorageCredentialsHttpConfig,
-) -> Result<Router, StorageCredentialsHttpConfigError> {
+) -> Result<Router, broker_control::Error> {
     if !crate::http::valid_timeout(config.request_timeout)
         || config.required_scopes.iter().any(|s| s.trim().is_empty())
     {
-        return Err(StorageCredentialsHttpConfigError);
+        return Err(broker_control::Error::configuration());
     }
     if !config.enabled {
         return Ok(finish(Router::new().route(
@@ -68,7 +60,7 @@ pub fn storage_credentials_router(
         )));
     }
     if config.default_route.trim().is_empty() || config.audience.trim().is_empty() {
-        return Err(StorageCredentialsHttpConfigError);
+        return Err(broker_control::Error::configuration());
     }
     let state = CredentialsState {
         control,
@@ -78,7 +70,7 @@ pub fn storage_credentials_router(
             upstream: false,
             scopes: config.required_scopes.clone(),
         },
-        issuer: issuer.ok_or(StorageCredentialsHttpConfigError)?,
+        issuer: issuer.ok_or_else(broker_control::Error::configuration)?,
         config,
     };
     Ok(finish(Router::new().route(
