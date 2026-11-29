@@ -368,7 +368,7 @@ mod tests {
                     // Keep the real result and worker-owned permit until the
                     // caller has expired. Sender drop also unblocks a failed test.
                     let _ = released.recv();
-                    Ok::<_, Error>(hash.map_err(super::password)?)
+                    hash.map_err(super::password)
                 })
                 .await
         });
