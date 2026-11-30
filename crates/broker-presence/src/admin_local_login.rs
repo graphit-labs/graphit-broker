@@ -88,6 +88,8 @@ pub fn admin_local_login_router(
             get(|| async { axum::response::Redirect::permanent("/admin/") }),
         )
         .route("/admin/", get(page))
+        // The console routes in the browser; a reload or a shared link on any page gets it too.
+        .route("/admin/{*page}", get(page))
         .route("/admin/api/v1/login-options", get(options))
         .route("/admin/auth/local", post(password))
         .route("/admin/auth/local/continue", post(continuation))
@@ -338,6 +340,11 @@ async fn page(State(state): State<Arc<LoginState>>, request: Request) -> Respons
         Ok(id) => id,
         Err(e) => return failure(&e, ""),
     };
+    // API and sign-in paths that matched no route stay JSON 404s.
+    let path = request.uri().path();
+    if path.starts_with("/admin/api/") || path.starts_with("/admin/auth/") {
+        return error_body(StatusCode::NOT_FOUND, "not_found", "no such route", &id);
+    }
     let provider = state.challenge().map(|challenge| challenge.provider());
     use broker_control::LocalCaptchaProvider;
     let (scripts, frames, connect) = match provider {

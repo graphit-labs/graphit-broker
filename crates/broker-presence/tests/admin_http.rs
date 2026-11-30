@@ -384,6 +384,28 @@ async fn the_console_reads_rights_removal_impact_status_and_field_errors(backend
         )
     };
 
+    // Every console page loads the console; unknown API paths stay JSON 404s.
+    let page = reqwest::get(format!("{base}/admin/people/bob"))
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(
+        page.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    let reply = call(
+        &base,
+        Method::GET,
+        "/admin/api/v1/nothing-here",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(code(&reply), "not_found");
+
     // A refused grant names the field and why.
     let reply = post(grant("team-read", "team", "", &["task:read"])).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
