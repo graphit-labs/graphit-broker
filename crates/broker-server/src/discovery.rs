@@ -82,13 +82,15 @@ impl Discovery {
                 .expect("constant grant list")
                 .push(json!(broker_control::DEVICE_GRANT_TYPE));
         }
-        Router::new().route(
-            "/.well-known/openid-configuration",
-            get(move || {
-                let document = self.openid.clone();
-                async move { Json(document) }
-            }),
-        )
+        // The same document answers OpenID discovery and OAuth authorization server metadata
+        // (RFC 8414), which MCP clients such as web connectors look up first.
+        let document = get(move || {
+            let document = self.openid.clone();
+            async move { Json(document) }
+        });
+        Router::new()
+            .route("/.well-known/openid-configuration", document.clone())
+            .route("/.well-known/oauth-authorization-server", document)
     }
 }
 
@@ -146,6 +148,42 @@ mod tests {
             document["graphit"],
             json!({"client_id":"graphit-code","audience":"broker-api","redirect_path":"/callback",
                 "resources":["https://mcp.example/mcp"],"services":{"storage":true}})
+        );
+    }
+
+    #[tokio::test]
+    async fn oauth_authorization_server_metadata_matches_openid_discovery() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let discovery = Discovery::new(
+            "https://broker.example",
+            "broker-api",
+            "graphit-code",
+            "/callback",
+            &["https://mcp.example/mcp".into()],
+            true,
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, discovery.router()).await.unwrap();
+        });
+        let mut documents = Vec::new();
+        for path in ["openid-configuration", "oauth-authorization-server"] {
+            let response = reqwest::get(format!("http://{address}/.well-known/{path}"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::OK, "{path}");
+            documents
+                .push(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap());
+        }
+        server.abort();
+        assert_eq!(documents[0], documents[1]);
+        assert_eq!(
+            documents[1]["registration_endpoint"],
+            "https://broker.example/oauth/register"
+        );
+        assert_eq!(
+            documents[1]["code_challenge_methods_supported"],
+            json!(["S256"])
         );
     }
 

@@ -203,7 +203,12 @@ impl OidcAuthorizationPolicy {
         if OidcClientId::parse(input.client_id).map(|id| id.as_str()) != Some(client.id.as_str()) {
             return Err(invalid_client());
         }
-        if input.state.trim().is_empty() || input.state.len() > 512 || input.nonce.trim().is_empty()
+        // Graphit Code always sends a nonce. Other clients may omit it, as plain OAuth 2.1
+        // clients such as web MCP connectors do; PKCE S256 still binds their code.
+        let cli = input.client_id == self.cli_client_id;
+        if input.state.trim().is_empty()
+            || input.state.len() > 512
+            || (cli && input.nonce.trim().is_empty())
         {
             return Err(invalid_request());
         }
@@ -246,6 +251,10 @@ impl OidcAuthorizationPolicy {
             {
                 scopes.push(scope.to_owned())
             }
+        }
+        // A client that names no scope gets `openid`; one that names others must include it.
+        if !cli && input.scope.trim().is_empty() {
+            scopes.push("openid".to_owned());
         }
         if !scopes.iter().any(|s| s == "openid") {
             return Err(invalid_scope());
@@ -995,6 +1004,46 @@ mod tests {
             p.admit(&i, &c, Instant::now() + Duration::from_secs(2))
                 .is_ok()
         );
+    }
+    #[test]
+    fn registered_clients_may_omit_nonce_and_scope_but_not_pkce_or_resource() {
+        let p = policy();
+        let c = ClientData {
+            id: "web-connector".into(),
+            redirects: vec!["https://claude.ai/api/mcp/auth_callback".into()],
+            native: false,
+        };
+        let admit = |i: &OidcAuthorizationInput<'_>| {
+            p.admit(i, &c, Instant::now() + Duration::from_secs(2))
+        };
+        let mut i = input();
+        i.client_id = "web-connector";
+        i.redirect_uri = "https://claude.ai/api/mcp/auth_callback";
+        i.resources = &["https://broker.example/v1"];
+        i.nonce = "";
+        i.scope = "";
+        let fields = admit(&i).unwrap();
+        assert_eq!(fields.nonce, "");
+        assert_eq!(
+            fields.resource.as_deref(),
+            Some("https://broker.example/v1")
+        );
+        i.scope = "profile";
+        assert_eq!(admit(&i).err(), Some(invalid_scope()));
+        i.scope = "openid offline_access";
+        assert!(admit(&i).is_ok());
+        i.code_challenge_method = "plain";
+        assert_eq!(admit(&i).err(), Some(invalid_request()));
+        i.code_challenge_method = "S256";
+        i.resources = &[];
+        assert_eq!(admit(&i).err(), Some(invalid_target()));
+        // Graphit Code's own client keeps nonce and scope required.
+        let mut i = input();
+        i.nonce = "";
+        assert_eq!(super::tests::admit(&i).err(), Some(invalid_request()));
+        let mut i = input();
+        i.scope = "";
+        assert_eq!(super::tests::admit(&i).err(), Some(invalid_scope()));
     }
     #[test]
     fn original_uri_matching_rejects_normalization_widening() {

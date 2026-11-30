@@ -41,6 +41,7 @@ These are mounted when `oidc.enabled: true`:
 | Endpoint | Purpose |
 |---|---|
 | `GET /.well-known/openid-configuration` | OpenID Provider metadata; its `graphit` member holds the Graphit client settings: client ID, audience, redirect path, MCP resources, services |
+| `GET /.well-known/oauth-authorization-server` | The same document as OAuth authorization server metadata (RFC 8414) |
 | `GET /v1/oidc/keys` | JWKS (always mounted) |
 | `GET, POST /oauth/authorize` | Start sign-in (`response_type=code`, PKCE `S256`) |
 | `GET, POST /oauth/login` | Sign-in page and its local password, password change and TOTP steps |
@@ -61,7 +62,28 @@ a refresh token.
 The public client is `oidc.cli_client_id`. Its redirect URI must be an `http://127.0.0.1` or
 `http://[::1]` loopback address with an explicit port and the path `oidc.cli_redirect_path`.
 PKCE `S256`, `state` and `nonce` are required. With `oidc.dynamic_registration: true`, other
-public clients can register themselves. Only `none` client authentication is supported.
+public clients can register themselves (RFC 7591). Only `none` client authentication is
+supported. Registered clients need PKCE `S256`, `state` and a `resource` from
+`oidc.accepted_resources`; `nonce` is optional for them, and a request without `scope` gets
+`openid`.
+
+### Web MCP clients
+
+Claude custom connectors, ChatGPT connectors and other remote MCP clients sign people in to a
+Graphit Code server through the Broker:
+
+1. The client calls the MCP URL (for example `https://graphit.example.com/mcp`) and gets `401`
+   with `WWW-Authenticate: Bearer resource_metadata=…`.
+2. The protected resource metadata names this Broker as the authorization server; the client
+   reads `/.well-known/oauth-authorization-server` (or the OpenID document).
+3. It registers itself at `POST /oauth/register`, then runs the authorization code flow with
+   PKCE and `resource=<MCP URL>`. The person signs in on the Broker's page.
+4. The access token carries the MCP URL in `aud`; Graphit Code accepts it on `/mcp`.
+
+For this the Broker needs a public HTTPS `server.public_url`, the MCP URL in
+`oidc.accepted_resources`, and `oidc.dynamic_registration: true`. Registration is open to anyone
+who can reach the Broker: a registered client still needs a person to sign in, and gets only
+that person's access. Leave it `false` when no web client connects.
 
 Browser clients on other origins need their origin in `oidc.allowed_origins` (CORS).
 

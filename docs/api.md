@@ -38,6 +38,7 @@ include tokens, provider responses or secrets.
 | GET | `/healthz` | always | `{"status":"ok"}` while serving, 503 `{"status":"draining"}` during shutdown |
 | GET | `/v1/oidc/keys` | always | JWKS of the Broker signing key |
 | GET | `/.well-known/openid-configuration` | `oidc` | OpenID Provider metadata and Graphit client discovery |
+| GET | `/.well-known/oauth-authorization-server` | `oidc` | The same document, as OAuth authorization server metadata (RFC 8414) |
 | | `/oauth/*` | `oidc` | OAuth and OIDC endpoints, see [authentication](authentication.md#endpoints) |
 | POST | `/v1/s3/credentials` | `storage` | Temporary S3 credentials |
 | GET | `/v1/hub/catalog/projects` | `storage` | Projects visible to the caller |
@@ -51,8 +52,10 @@ include tokens, provider responses or secrets.
 
 ## Discovery
 
-`GET /.well-known/openid-configuration` is the standard OpenID Provider metadata. Its
-`graphit` member tells Graphit Code how to sign in and which services exist:
+`GET /.well-known/openid-configuration` is the standard OpenID Provider metadata;
+`GET /.well-known/oauth-authorization-server` returns the same document for OAuth clients
+such as web MCP connectors. Its `graphit` member tells Graphit Code how to sign in and which
+services exist:
 
 ```json
 {
