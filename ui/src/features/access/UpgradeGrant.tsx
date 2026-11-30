@@ -6,6 +6,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { useToast } from '@/components/ui/toast'
 import { nearestPreset } from '@/lib/access'
 import { errorMessage } from '@/lib/errors'
+import { useAudienceLabel } from './audience'
 
 /**
  * One-click move of a hand-made (or old-preset) grant to the nearest current preset.
@@ -15,6 +16,7 @@ export function UpgradeGrant({ rule, onClose }: { rule: GrantRule | null; onClos
   const { t } = useTranslation()
   const save = useSaveGrant()
   const toast = useToast()
+  const audience = useAudienceLabel()
   const upgrade = rule ? nearestPreset(rule) : null
   const presetName = upgrade ? t(`presets.${upgrade.preset}.name`) : ''
 
@@ -53,6 +55,7 @@ export function UpgradeGrant({ rule, onClose }: { rule: GrantRule | null; onClos
         upgrade && (
           <div className="grid gap-3">
             <p>{t('upgrade.body', { name: rule.name, preset: presetName })}</p>
+            <p className="text-sm">{t('upgrade.audience', { who: audience(rule) })}</p>
             {lines.length === 0 ? (
               <p>{t('upgrade.noChange')}</p>
             ) : (

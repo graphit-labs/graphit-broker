@@ -170,6 +170,9 @@ export function PeoplePage() {
                         <span className="min-w-0 flex-1">
                           <span className={cn('block truncate font-medium', !u.enabled && 'text-fg-muted line-through')}>{displayName(u)}</span>
                           <span className="block truncate font-mono text-xs text-fg-muted">{u.username}</span>
+                          <span className="mt-1 flex flex-wrap gap-1 empty:hidden sm:hidden">
+                            <UserBadges user={u} />
+                          </span>
                         </span>
                         <span className="hidden flex-wrap justify-end gap-1 sm:flex">
                           <UserBadges user={u} />

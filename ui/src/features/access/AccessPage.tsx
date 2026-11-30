@@ -348,6 +348,12 @@ function RemoveGrant({ rule, onClose, users }: { rule: GrantRule | null; onClose
   const toast = useToast()
   const label = useAudienceLabel()
   const projectName = (project: ProjectRef | null) => (project ? project.name || project.id : t('remove.everywhere'))
+  // People come labelled by the Broker; audiences (`team:x`, `authenticated`…) read as in the list.
+  const who = ({ principal, label: text }: { principal: string; label: string }) => {
+    const [kind, ...rest] = principal.split(':')
+    if (kind === 'user') return text
+    return label({ access: kind as GrantRule['access'], principal: rest.join(':') || undefined }, users)
+  }
 
   return (
     <ConfirmDialog
@@ -382,7 +388,7 @@ function RemoveGrant({ rule, onClose, users }: { rule: GrantRule | null; onClose
               <ul className="grid max-h-56 gap-3 overflow-y-auto rounded-md bg-surface-2 p-3 text-sm" aria-label={t('remove.whoLoses')}>
                 {impact.data.affected.map((person) => (
                   <li key={person.principal}>
-                    <span className="font-medium text-fg">{t('remove.loses', { who: person.label })}</span>
+                    <span className="font-medium text-fg">{t('remove.loses', { who: who(person) })}</span>
                     <ul className="mt-1 grid gap-1">
                       {person.lost.map(({ project, capabilities }) => (
                         <li key={project?.id ?? '*'}>

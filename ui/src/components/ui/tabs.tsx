@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 export const Tabs = TabsPrimitive.Root
 
 export function TabsList({ className, ...props }: ComponentProps<typeof TabsPrimitive.List>) {
-  return <TabsPrimitive.List className={cn('flex min-w-0 items-center gap-1 overflow-x-auto border-b scrollbar-thin', className)} {...props} />
+  return <TabsPrimitive.List className={cn('flex min-w-0 items-center gap-1 overflow-x-auto overflow-y-hidden border-b scrollbar-thin', className)} {...props} />
 }
 
 export function TabsTrigger({ className, ...props }: ComponentProps<typeof TabsPrimitive.Trigger>) {

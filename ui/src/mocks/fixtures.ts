@@ -47,7 +47,7 @@ export const users: LocalUser[] = [
   },
   {
     username: 'carla.dias', subject: 'identity-c4d802', kind: 'human', name: 'Carla Dias', email: 'carla@acme.dev',
-    organization: 'acme', teams: ['platform', 'docs'], roles: ['user'], enabled: true,
+    organization: 'acme', teams: ['platform', 'docs'], roles: ['auditor', 'user'], enabled: true,
     password_change_required: true, mfa_enabled: false, created_at: ts(2), updated_at: ts(2),
   },
   {

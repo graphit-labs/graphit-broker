@@ -399,7 +399,8 @@
     "op": "armazenamento: {{op}}",
     "noChange": "Nada muda; o acesso só ganha o formato do modelo.",
     "confirm": "Atualizar para {{preset}}",
-    "done": "Acesso atualizado"
+    "done": "Acesso atualizado",
+    "audience": "Vale para: {{who}}."
   },
   "people": {
     "title": "Pessoas e serviços",

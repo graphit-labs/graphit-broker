@@ -399,7 +399,8 @@
     "op": "storage: {{op}}",
     "noChange": "Nothing changes; the grant only gets the preset's shape.",
     "confirm": "Upgrade to {{preset}}",
-    "done": "Grant upgraded"
+    "done": "Grant upgraded",
+    "audience": "Applies to: {{who}}."
   },
   "people": {
     "title": "People & services",

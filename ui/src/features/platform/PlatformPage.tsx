@@ -72,7 +72,7 @@ export function PlatformPage() {
               <Card>
                 <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg bg-border sm:grid-cols-4">
                   {(['projects', 'people', 'services', 'admins', 'grants', 'artifacts', 'instances'] as const).map((key) => (
-                    <div key={key} className="bg-surface p-3">
+                    <div key={key} className="bg-surface p-3 last:col-span-2">
                       <dt className="text-xs font-medium text-fg-muted">{t(`platform.count.${key}`)}</dt>
                       <dd className="mt-0.5 text-lg font-semibold tabular">{number(status.data.counts[key])}</dd>
                     </div>

@@ -134,7 +134,9 @@ function AddAdmin({ open, onOpenChange, users }: { open: boolean; onOpenChange: 
   const roles = useRoles(open)
   const assign = useAssign()
   const toast = useToast()
-  const [mode, setMode] = useState<'local' | 'external'>(users.length ? 'local' : 'external')
+  const [chosen, setMode] = useState<'local' | 'external' | null>(null)
+  // Local accounts first when there are any; the list may load after the dialog mounts.
+  const mode = chosen ?? (users.length ? 'local' : 'external')
   const [username, setUsername] = useState('')
   const [external, setExternal] = useState('')
   const [role, setRole] = useState('admin')
@@ -144,6 +146,7 @@ function AddAdmin({ open, onOpenChange, users }: { open: boolean; onOpenChange: 
     setUsername('')
     setExternal('')
     setRole('admin')
+    setMode(null)
     onOpenChange(false)
   }
   const submit = (event: FormEvent) => {
