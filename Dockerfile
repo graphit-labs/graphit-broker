@@ -1,23 +1,25 @@
-FROM buildpack-deps:noble-curl AS certificates
-FROM certificates AS package
-COPY installer-package/graphit-broker-linux-amd64.tar.gz /tmp/broker.tar.gz
-RUN mkdir /package && tar -xzf /tmp/broker.tar.gz -C /package \
-    && chmod 0755 /package/graphit-broker-linux-amd64/graphit-broker
+# syntax=docker/dockerfile:1.7
 
-FROM ubuntu:24.04
+# Packages the Linux installer archive made by `xtask package` (installer-package/);
+# nothing is compiled here. The archive bundles its runtime libraries in graphit-runtime/,
+# so the base only supplies glibc and CA certificates. Debian 13 (trixie, glibc 2.41) runs
+# releases built on Ubuntu 24.04 (glibc 2.39), the release CI runner.
+ARG BASE_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
-COPY --from=certificates /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+FROM ${BASE_IMAGE} AS package
+ADD installer-package/graphit-broker-linux-amd64.tar.gz /package/
 
-RUN groupadd --gid 10001 graphit \
+FROM ${BASE_IMAGE}
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 graphit \
     && useradd --uid 10001 --gid graphit --home-dir /home/graphit --create-home --shell /usr/sbin/nologin graphit \
-    && install -d -o graphit -g graphit -m 0700 \
-        /home/graphit/.graphit \
-        /home/graphit/.graphit/broker \
-        /var/lib/graphit
+    && install -d -o graphit -g graphit -m 0700 /home/graphit/.graphit /home/graphit/.graphit/broker
 
-# Preserve the release layout: optional module, relative runtime and notices.
-COPY --from=package --chown=graphit:graphit /package/graphit-broker-linux-amd64/ /usr/local/bin/
-COPY --chown=graphit:graphit --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+# Keep the release layout: the executable next to its graphit-runtime/ directory.
+COPY --from=package /package/graphit-broker-linux-amd64/ /usr/local/bin/
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 ENV GRAPHIT_GLOBAL_DIR=/home/graphit/.graphit \
     GRAPHIT_BROKER_CONFIG=/home/graphit/.graphit/broker/config.yaml \

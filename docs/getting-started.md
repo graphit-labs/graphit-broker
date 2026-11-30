@@ -42,27 +42,43 @@ fetching. Add `--features cuda` to a Cargo build to include the CUDA backend; se
 
 ### Docker
 
-Releases publish the image `ghcr.io/graphit-labs/graphit-broker`, tagged by version. To
-build it from a checkout instead:
+Releases publish the image `ghcr.io/graphit-labs/graphit-broker`, tagged by version and
+`latest`. The image holds the release package on Debian 13 (`debian:trixie-slim`, pinned by
+digest); nothing is compiled inside it. To build it from a checkout:
 
 ```sh
-make docker-build                               # builds graphit-broker:dev
+make docker-build                               # package, then build graphit-broker:dev
 ```
 
-The image runs as `graphit:graphit` (UID/GID 10001). Its working directory,
-`/home/graphit/.graphit/broker`, is a volume that holds `config.yaml`, the signing key and,
-with SQLite, the database.
+The package's executable needs glibc 2.41 or older at build time, so on a newer distribution
+build it in an Ubuntu 24.04 or Debian 13 container (the release builds on Ubuntu 24.04), then
+`xtask package --binary … --output installer-package` and `docker build .`.
+
+The image runs as `graphit:graphit` (UID/GID 10001) and listens on 8080. Its working
+directory, `/home/graphit/.graphit/broker`, is the one volume: it holds `config.yaml`, the
+signing key and, with SQLite, the database. Make it writable by UID 10001.
 
 ```sh
-docker run --rm --name graphit-broker -p 127.0.0.1:8080:8080 \
-  --mount type=bind,src=/srv/graphit-broker,dst=/home/graphit/.graphit/broker \
-  graphit-broker:dev
+# config.yaml and signing.pk8 (see below) in /srv/graphit-broker, owned by 10001
+sudo chown -R 10001:10001 /srv/graphit-broker && sudo chmod 0700 /srv/graphit-broker
+broker() { docker run --env BROKER_PEPPER \
+  --mount type=bind,src=/srv/graphit-broker,dst=/home/graphit/.graphit/broker "$@"; }
+broker --rm ghcr.io/graphit-labs/graphit-broker:latest check-config
+broker --rm -i ghcr.io/graphit-labs/graphit-broker:latest bootstrap-admin < first-admin-password
+broker -d --name graphit-broker --restart unless-stopped -p 127.0.0.1:8080:8080 \
+  ghcr.io/graphit-labs/graphit-broker:latest
 ```
 
-Inside the container, set `server.address: 0.0.0.0:8080` (the default). The image sets
+Inside the container keep `server.address: 0.0.0.0:8080` (the default) and set
+`server.public_url` to the HTTPS address of the reverse proxy in front of it. The image sets
 `GRAPHIT_BROKER_CONFIG` to the config path and has a `HEALTHCHECK` that probes `/healthz`
-(change `GRAPHIT_BROKER_HEALTHCHECK_URL` if you change the port). The entrypoint execs the
-Broker as PID 1, so `docker stop` triggers a normal shutdown.
+(change `GRAPHIT_BROKER_HEALTHCHECK_URL` if you change the port). The entrypoint checks the
+volume and config, then execs the Broker as PID 1, so `docker stop` triggers a normal
+shutdown. `help`, `--version` and `healthcheck` run without a config.
+
+Graphit Code's repository has a Docker Compose example that runs the Broker, a Graphit Code
+server and MinIO behind Caddy for TLS:
+[docker/server](https://github.com/graphit-labs/graphit-code/tree/main/docker/server).
 
 Startup hooks: mount scripts read-only at `/docker-entrypoint.d/init.d/` (run before the
 config checks) or `/docker-entrypoint.d/pre-start.d/` (run right before the Broker). They run
