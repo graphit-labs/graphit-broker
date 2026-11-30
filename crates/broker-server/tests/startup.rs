@@ -258,18 +258,11 @@ async fn actual_cli_configuration_without_effects() {
                 65536
             }
         );
-        let invalid = config.replace(&old, &format!("  {field}: {}", usize::MAX as u128));
-        write_config(root.path(), &invalid);
-        let out = check(&path).await;
-        assert!(!out.status.success());
-        assert_eq!(
-            String::from_utf8(out.stderr)
-                .unwrap()
-                .lines()
-                .find(|line| line.starts_with("Error:"))
-                .unwrap(),
-            format!("Error: {}.", ServerError::Configuration)
-        );
+        // Retired caps are accepted and ignored, whatever their value.
+        let retired = config.replace(&old, &format!("  {field}: {}", usize::MAX as u128));
+        assert_ne!(retired, config);
+        write_config(root.path(), &retired);
+        assert!(check(&path).await.status.success());
         assert!(TcpStream::connect(address).await.is_err());
     }
     write_config(root.path(), &config);
