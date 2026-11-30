@@ -21,9 +21,9 @@ fn valid() -> Value {
         "project_id":PROJECT,"generated_at":"1000000",
         "sections":{
             "tasks":available(json!([{"id":TASK,"session_id":SESSION,"title":"Task",
-                "owner":actor,"lease_expires_at":"2000000","updated_at":"1000000"}])),
+                "owner":actor,"updated_at":"1000000"}])),
             "sessions":available(json!([{"id":SESSION,"title":"Session","owner":actor,
-                "lease_expires_at":"2000000","updated_at":"1000000",
+                "updated_at":"1000000",
                 "completed_tasks":1,"total_tasks":2}])),
             "memories":available(json!([{"id":MEMORY,"title":" memory ",
                 "updated_by":actor,"updated_at":"1000000"}])),
@@ -60,13 +60,11 @@ fn exact_allowlist_roundtrip_getters_and_redacted_models() {
     assert_eq!(row.session_id(), SESSION);
     assert_eq!(row.title(), "Task");
     assert_eq!(row.owner(), ACTOR);
-    assert_eq!(row.lease_expires_at(), "2000000");
     assert_eq!(row.updated_at(), "1000000");
     let session = &sections.sessions().items()[0];
     assert_eq!(session.id(), SESSION);
     assert_eq!(session.title(), "Session");
     assert_eq!(session.owner(), ACTOR);
-    assert_eq!(session.lease_expires_at(), "2000000");
     assert_eq!(session.updated_at(), "1000000");
     assert_eq!(session.completed_tasks(), &1);
     assert_eq!(session.total_tasks(), &2);
@@ -149,6 +147,21 @@ fn every_field_is_required_unknown_and_duplicate_fields_fail_at_every_level() {
             .unwrap()
             .insert("source".into(), json!("private"));
         invalid(&extra);
+    }
+}
+
+#[test]
+fn task_and_session_rows_carry_no_lease() {
+    // The publisher dropped `lease_expires_at`: rows decode without it, even when generated long
+    // after their last update, and a row that still carries it is an unknown field.
+    let mut wire = valid();
+    wire["generated_at"] = json!("18446744073709551615000000");
+    let data = decode(&wire).unwrap();
+    assert_eq!(serde_json::to_value(data).unwrap(), wire);
+    for section in ["tasks", "sessions"] {
+        let mut leased = valid();
+        leased["sections"][section]["items"][0]["lease_expires_at"] = json!("2000000");
+        invalid(&leased);
     }
 }
 
@@ -389,9 +402,7 @@ fn public_actor_ulids_preserve_all_128_bits_in_each_section() {
 fn timestamps_keep_native_extremes_and_never_use_wall_clock_or_lexical_order() {
     for path in [
         "/generated_at",
-        "/sections/tasks/items/0/lease_expires_at",
         "/sections/tasks/items/0/updated_at",
-        "/sections/sessions/items/0/lease_expires_at",
         "/sections/sessions/items/0/updated_at",
         "/sections/memories/items/0/updated_at",
         "/sections/knowledge/items/0/updated_at",
@@ -434,17 +445,6 @@ fn timestamps_keep_native_extremes_and_never_use_wall_clock_or_lexical_order() {
         let mut v = valid();
         v["sections"]["knowledge"]["items"][0]["updated_at"] = json!(time);
         invalid(&v);
-    }
-    for section in ["tasks", "sessions"] {
-        for time in ["0", "1000000"] {
-            let mut v = valid();
-            v["sections"][section]["items"][0]["lease_expires_at"] = json!(time);
-            invalid(&v);
-        }
-        let mut v = valid();
-        v["sections"][section]["items"][0]["lease_expires_at"] =
-            json!("18446744073709551615000000");
-        assert!(decode(&v).is_ok());
     }
     let mut empty = valid();
     for section in ["tasks", "sessions", "memories", "knowledge"] {

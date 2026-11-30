@@ -112,8 +112,8 @@ fn data(project: &str) -> NowSnapshotData {
     let actor = "01ARZ3NDEKTSV4RRFFQ69G5FAZ";
     let available = |items: Value| json!({"availability":"available","total":items.as_array().unwrap().len(),"items":items,"has_more":false,"error":null});
     let wire = json!({"project_id":project,"generated_at":"1000000","sections":{
-        "tasks":available(json!([{"id":A,"session_id":B,"title":"Task","owner":actor,"lease_expires_at":"2000000","updated_at":"1000000"}])),
-        "sessions":available(json!([{"id":B,"title":"Session","owner":actor,"lease_expires_at":"2000000","updated_at":"1000000","completed_tasks":1,"total_tasks":2}])),
+        "tasks":available(json!([{"id":A,"session_id":B,"title":"Task","owner":actor,"updated_at":"1000000"}])),
+        "sessions":available(json!([{"id":B,"title":"Session","owner":actor,"updated_at":"1000000","completed_tasks":1,"total_tasks":2}])),
         "memories":available(json!([{"id":A,"title":" memory ","updated_by":actor,"updated_at":"1000000"}])),
         "knowledge":available(json!([{"slug":"known","title":"Knowledge","updated_at":null}]))
     }});

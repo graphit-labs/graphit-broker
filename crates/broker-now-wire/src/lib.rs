@@ -103,12 +103,11 @@ macro_rules! data_row {
     };
 }
 data_row!(NowTaskData, RawTask, {
-    id: String, session_id: String, title: String, owner: String,
-    lease_expires_at: String, updated_at: String,
+    id: String, session_id: String, title: String, owner: String, updated_at: String,
 });
 data_row!(NowSessionData, RawSession, {
-    id: String, title: String, owner: String, lease_expires_at: String,
-    updated_at: String, completed_tasks: u64, total_tasks: u64,
+    id: String, title: String, owner: String, updated_at: String,
+    completed_tasks: u64, total_tasks: u64,
 });
 data_row!(NowMemoryData, RawMemory, {
     id: String, title: String, updated_by: String, updated_at: String,
@@ -464,13 +463,10 @@ where
 
 impl RawSnapshot {
     fn validate(&self) -> bool {
-        let Some(generated) = decimal(&self.generated_at)
-            .filter(|n| (0..=MAX_MILLISECONDS_NS + MILLION - 1).contains(n))
-        else {
-            return false;
-        };
         let sections = &self.sections;
-        canonical_id(&self.project_id)
+        decimal(&self.generated_at)
+            .is_some_and(|n| (0..=MAX_MILLISECONDS_NS + MILLION - 1).contains(&n))
+            && canonical_id(&self.project_id)
             && sections.tasks.validate()
             && sections.sessions.validate()
             && sections.memories.validate()
@@ -484,7 +480,6 @@ impl RawSnapshot {
                         && canonical_id(&row.session_id)
                         && exact_title(&row.title)
                         && actor(&row.owner)
-                        && milliseconds(&row.lease_expires_at).is_some_and(|n| n > generated)
                 },
             )
             && ordered(
@@ -495,7 +490,6 @@ impl RawSnapshot {
                     canonical_id(&row.id)
                         && exact_title(&row.title)
                         && actor(&row.owner)
-                        && milliseconds(&row.lease_expires_at).is_some_and(|n| n > generated)
                         && row.total_tasks <= SAFE_COUNT_MAX
                         && row.completed_tasks <= row.total_tasks
                 },
