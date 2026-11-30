@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AccessResult } from '@/api/schemas'
 import { CAPABILITIES } from '@/api/schemas'
 import { grants } from '@/mocks/fixtures'
-import { canUpgrade, detectPreset, grantId, nearestPreset, presetGrant, rightsFromAccess, rightsFromCapabilities } from './access'
+import { canUpgrade, detectPreset, grantId, nearestPreset, presetGrant, rightsFromAccess } from './access'
 
 describe('presets', () => {
   it('Read bundles Hub, downloads, module reads and presence reads', () => {
@@ -72,16 +72,6 @@ describe('rights', () => {
   it('marks module rights held on only some modules as partial', () => {
     const rights = rightsFromAccess(answer({ 'task:write': ['a'] }))
     expect(rights.find((r) => r.right === 'modules:write')!.state).toBe('partial')
-  })
-
-  it('reads plain-language rights from raw grant capabilities, patterns included', () => {
-    expect(rightsFromCapabilities(['hub', 's3', 'presence:*', 'task:read', 'memory:read', 'knowledge:read', 'ast:read'])).toEqual([
-      'hub',
-      'storage:read',
-      'modules:read',
-      'presence:read',
-      'presence:publish',
-    ])
   })
 })
 

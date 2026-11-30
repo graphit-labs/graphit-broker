@@ -8,11 +8,11 @@ import { createRouter } from './app/router'
 import { SessionGate } from './app/session'
 
 async function enableMocking() {
-  if (!import.meta.env.DEV) return
+  if (!import.meta.env.DEV || import.meta.env.MODE === 'broker') return
   const [{ worker }, { registerMockStrings }, { default: i18n }] = await Promise.all([import('./mocks/browser'), import('./mocks/i18n'), import('./i18n')])
   registerMockStrings(i18n)
   try {
-    await worker.start({ onUnhandledRequest: 'bypass', quiet: true, serviceWorker: { url: `${import.meta.env.BASE_URL}mockServiceWorker.js` } })
+    await worker.start({ onUnhandledRequest: 'bypass', quiet: true, serviceWorker: { url: '/admin/mockServiceWorker.js' } })
   } catch (error) {
     // Some embedded browsers refuse service workers. Answer from the same handlers in the page.
     console.warn('[mocks] Service worker unavailable, mocking fetch in the page instead.', error)

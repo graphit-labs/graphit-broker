@@ -30,7 +30,8 @@
     "instruction_document_too_large": "As instruções passam do limite do Broker (512 KiB no total).",
     "instructions_forbidden": "Só administradores podem alterar as instruções de agentes.",
     "service_identity_not_found": "Este serviço não existe mais.",
-    "credentials_read_failed": "Os tokens não puderam ser lidos agora."
+    "credentials_read_failed": "Os tokens não puderam ser lidos agora.",
+    "server": "O Broker teve um problema ao responder. Tente de novo em instantes; se continuar falhando, verifique o log do Broker."
   },
   "session": {
     "failed": "O console não conseguiu iniciar"
@@ -697,7 +698,7 @@
       "grant": "Acesso alterado:",
       "person": "Pessoa alterada:",
       "service": "Serviço alterado:",
-      "admin": "Papel de admin concedido:"
+      "admin": "Papel {{role}} dado a"
     },
     "noActivity": "Nenhuma mudança recente.",
     "noAudit": "Este Broker não mantém log de auditoria; estas vêm de quando os registros mudaram pela última vez.",

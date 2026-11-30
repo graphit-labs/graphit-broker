@@ -6,7 +6,7 @@ import { Card } from '@/components/ui/card'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Skeleton, SkeletonList } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
-import { rightsFromCapabilities } from '@/lib/access'
+import { rightsFromCapabilityNames } from '@/lib/access'
 import { RIGHT_ICON } from '@/lib/right-icons'
 import { errorMessage } from '@/lib/errors'
 
@@ -48,7 +48,7 @@ export function MyProjectsPage() {
                 {[...projects.data.projects]
                   .sort((a, b) => (a.name ? 0 : 1) - (b.name ? 0 : 1) || (a.name ?? a.id).localeCompare(b.name ?? b.id))
                   .map((project) => {
-                    const rights = rightsFromCapabilities(project.capabilities)
+                    const rights = rightsFromCapabilityNames(project.allowed)
                     const name = project.name
                     return (
                       <li key={project.id} id={project.id}>

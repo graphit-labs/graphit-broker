@@ -65,7 +65,8 @@ export const session = z.object({
 export type Session = z.infer<typeof session>
 
 export const projects = z.object({
-  projects: z.array(z.object({ id: z.string(), name: z.string().nullish(), capabilities: z.array(z.string()) })),
+  // `allowed`: the capabilities the Broker grants the caller there, evaluated by its own rules.
+  projects: z.array(z.object({ id: z.string(), name: z.string().nullish(), capabilities: z.array(z.string()), allowed: z.array(z.string()) })),
   all_projects: z.boolean(),
   provider_command: z.string(),
 })
@@ -217,7 +218,7 @@ export const status = z.object({
     artifacts: z.number().nullable(),
     instances: z.number(),
   }),
-  activity: z.array(z.object({ kind: z.enum(['grant', 'person', 'service', 'admin']), subject: z.string(), at: z.string() })),
+  activity: z.array(z.object({ kind: z.enum(['grant', 'person', 'service', 'admin']), subject: z.string(), label: z.string().default(''), at: z.string() })),
 })
 export type Status = z.infer<typeof status>
 

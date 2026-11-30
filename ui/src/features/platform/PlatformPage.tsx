@@ -89,7 +89,7 @@ export function PlatformPage() {
                       <span className="font-mono">{status.data.version}</span>
                     </Item>
                     <Item label={t('platform.uptime')}>
-                      {formatUptime(status.data.uptime_seconds, t)} · <RelativeTime value={status.data.started_at} />
+                      {formatUptime(status.data.uptime_seconds, t)}
                     </Item>
                     <Item label={t('platform.signIn')}>
                       <span className="flex flex-wrap gap-1">
@@ -118,7 +118,12 @@ export function PlatformPage() {
                     <li key={`${event.kind}|${event.subject}|${event.at}`} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2.5 text-sm">
                       <Activity aria-hidden className="size-4 shrink-0 text-fg-muted" />
                       <span className="min-w-0 flex-1">
-                        {t(`platform.events.${event.kind}`)} <span className="font-mono text-xs [overflow-wrap:anywhere]">{event.subject}</span>
+                        {t(`platform.events.${event.kind}`, { role: event.label })}{' '}
+                        {event.kind !== 'admin' && event.label ? (
+                          <span className="font-medium [overflow-wrap:anywhere]">{event.label}</span>
+                        ) : (
+                          <span className="font-mono text-xs [overflow-wrap:anywhere]">{event.subject}</span>
+                        )}
                       </span>
                       <RelativeTime value={event.at} className="text-xs text-fg-muted" />
                     </li>

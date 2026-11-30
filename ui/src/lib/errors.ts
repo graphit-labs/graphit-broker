@@ -7,6 +7,8 @@ export function errorMessage(error: unknown, t: TFunction): string {
     const key = `errors.${error.code}`
     const text = t(key, { defaultValue: '' })
     if (text) return text
+    // No error body (a proxy or a crash): say so in words, not as a status code.
+    if (error.code.startsWith('http_')) return t(error.status >= 500 ? 'errors.server' : 'errors.unknown')
     return error.message
   }
   if (error instanceof TypeError) return t('errors.network')

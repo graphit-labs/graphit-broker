@@ -43,7 +43,7 @@ export function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange:
           <AccountSummary />
           <SignOutButton />
         </div>
-        {import.meta.env.DEV && <MockSwitches />}
+        {import.meta.env.DEV && import.meta.env.MODE !== 'broker' && <MockSwitches />}
       </div>
     </Sheet>
   )

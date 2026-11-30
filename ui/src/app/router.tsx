@@ -39,4 +39,7 @@ export const routes: RouteObject[] = [
   },
 ]
 
-export const createRouter = () => createBrowserRouter(routes, { basename: import.meta.env.BASE_URL.replace(/\/$/, '') || undefined })
+/** The Broker serves the console at /admin/ (dev and production alike). */
+export const BASENAME = '/admin'
+
+export const createRouter = () => createBrowserRouter(routes, { basename: BASENAME })

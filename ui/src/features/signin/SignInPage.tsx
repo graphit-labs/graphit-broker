@@ -141,7 +141,7 @@ export function SignInPage() {
                             variant="secondary"
                             className="w-full justify-center"
                             onClick={() =>
-                              import.meta.env.DEV
+                              import.meta.env.DEV && import.meta.env.MODE !== 'broker'
                                 ? simulateOidc(provider.id)
                                 : window.location.assign(`/admin/auth/login?provider=${encodeURIComponent(provider.id)}`)
                             }
@@ -197,7 +197,7 @@ function Stepper({ steps, current }: { steps: Array<{ kind: string; label: strin
       {steps.map((s, i) => (
         <li key={s.kind} aria-current={i === index ? 'step' : undefined} className="flex min-w-0 flex-1 flex-col gap-1.5">
           <span className={cn('h-1 rounded-full', i <= index ? 'bg-accent' : 'bg-surface-3')} />
-          <span className={cn('truncate text-xs', i === index ? 'font-medium text-fg' : 'text-fg-muted')}>
+          <span className={cn('text-xs leading-tight text-balance', i === index ? 'font-medium text-fg' : 'text-fg-muted')}>
             {i < index && <Check aria-hidden className="mr-0.5 inline size-3 text-success" />}
             {s.label}
           </span>
@@ -289,7 +289,7 @@ function PasswordForm({ onStep, initialCaptcha }: { onStep: (result: LoginStep) 
             {t('signin.captcha.title')}
           </p>
           {required && <p className="text-sm text-fg-muted">{t('signin.captcha.again')}</p>}
-          {import.meta.env.DEV ? (
+          {import.meta.env.DEV && import.meta.env.MODE !== 'broker' ? (
             <label className="flex items-center gap-2 rounded-lg border border-dashed border-border-strong p-3 text-sm">
               <Checkbox checked={!!token} onCheckedChange={(checked) => setToken(checked ? 'mock-captcha-token' : null)} />
               {t('mock.captcha')}
@@ -420,9 +420,9 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
         <h2 className="text-md font-semibold">{t('signin.recovery.title')}</h2>
         <p className="mt-1 text-sm text-fg-muted">{t('signin.recovery.body')}</p>
       </div>
-      <ul aria-label={t('signin.recovery.title')} className="grid grid-cols-2 gap-2 rounded-lg bg-surface-2 p-3">
+      <ul aria-label={t('signin.recovery.title')} className="grid gap-1.5 rounded-lg bg-surface-2 p-3">
         {codes.map((code) => (
-          <li key={code} className="text-center font-mono text-sm tabular">
+          <li key={code} className="text-center font-mono text-sm tabular [overflow-wrap:anywhere]">
             {code}
           </li>
         ))}

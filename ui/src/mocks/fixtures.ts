@@ -134,10 +134,10 @@ export function status(): Status {
     sign_in: { local: true, providers: ['Corp SSO', 'Partner SSO'], captcha: 'turnstile' },
     counts: { projects: catalog.length, people: 4, services: 1, admins: 2, grants: grants.length, artifacts: 1284, instances: 7 },
     activity: [
-      { kind: 'grant', subject: 'mobile-contribute-field', at: ts(0.1) },
-      { kind: 'person', subject: 'carla.dias', at: ts(2) },
-      { kind: 'admin', subject: 'https://login.acme.dev|00u1f2g3h4', at: ts(30) },
-      { kind: 'service', subject: 'ci-bot', at: ts(150) },
+      { kind: 'grant', subject: 'mobile-contribute-field', label: 'Bruno contributes to the field app', at: ts(0.1) },
+      { kind: 'person', subject: 'carla.dias', label: 'Carla Dias', at: ts(2) },
+      { kind: 'admin', subject: 'https://login.acme.dev|00u1f2g3h4', label: 'admin', at: ts(30) },
+      { kind: 'service', subject: 'ci-bot', label: 'CI publisher', at: ts(150) },
     ],
   }
 }

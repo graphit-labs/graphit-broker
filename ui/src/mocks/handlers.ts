@@ -276,7 +276,11 @@ export const handlers = [
       const rules = isEmpty() ? [] : db.grants
       const reached = rules.filter((r) => evaluate([r], caller, null).some((c) => c.capability === 'hub' && c.allowed) || ((r.projects ?? []).length > 0 && evaluate([r], caller, r.projects![0]!).some((c) => c.capability === 'hub' && c.allowed)))
       const ids = new Set(reached.flatMap((r) => (r.projects ?? []).filter((p) => p !== '*')))
-      const items = [...ids].sort().map((id) => ({ ...ref(id), capabilities: [...new Set(reached.filter((r) => r.projects?.includes(id)).flatMap((r) => r.capabilities))].sort() }))
+      const items = [...ids].sort().map((id) => ({
+        ...ref(id),
+        capabilities: [...new Set(reached.filter((r) => r.projects?.includes(id)).flatMap((r) => r.capabilities))].sort(),
+        allowed: evaluate(rules, caller, id).filter((c) => c.allowed).map((c) => c.capability),
+      }))
       return HttpResponse.json({ projects: items, all_projects: reached.some(allProjects), authorization_revision: 7, provider_command: f.PROVIDER_COMMAND })
     }),
   ),

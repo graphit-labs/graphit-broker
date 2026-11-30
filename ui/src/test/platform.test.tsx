@@ -9,7 +9,7 @@ describe('platform status', () => {
     renderApp('/platform')
     expect(await screen.findByText('PostgreSQL', { exact: false })).toBeInTheDocument()
     expect(screen.getByText('1,284')).toBeInTheDocument()
-    expect(screen.getByRole('list', { name: 'Recent changes' })).toHaveTextContent('mobile-contribute-field')
+    expect(screen.getByRole('list', { name: 'Recent changes' })).toHaveTextContent('Grant changed: Bruno contributes to the field app')
     expect(screen.getByText(/keeps no audit log/)).toBeInTheDocument()
   })
 

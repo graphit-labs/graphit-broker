@@ -30,7 +30,8 @@
     "instruction_document_too_large": "The instructions are larger than the Broker accepts (512 KiB in all).",
     "instructions_forbidden": "Only administrators can change agent instructions.",
     "service_identity_not_found": "This service doesn't exist any more.",
-    "credentials_read_failed": "The tokens couldn't be read right now."
+    "credentials_read_failed": "The tokens couldn't be read right now.",
+    "server": "The Broker hit a problem answering. Retry in a moment; if it keeps failing, check the Broker's log."
   },
   "session": {
     "failed": "The console couldn't start"
@@ -697,7 +698,7 @@
       "grant": "Grant changed:",
       "person": "Person changed:",
       "service": "Service changed:",
-      "admin": "Admin role given:"
+      "admin": "Role {{role}} given to"
     },
     "noActivity": "No recent changes.",
     "noAudit": "This Broker keeps no audit log; these come from when records last changed.",

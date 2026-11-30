@@ -49,7 +49,7 @@ export function AccountMenu() {
           <LogOut />
           {t('account.signOut')}
         </DropdownMenuItem>
-        {import.meta.env.DEV && <MockMenu />}
+        {import.meta.env.DEV && import.meta.env.MODE !== 'broker' && <MockMenu />}
       </DropdownMenuContent>
     </DropdownMenu>
   )

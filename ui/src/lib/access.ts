@@ -154,36 +154,12 @@ export function rightsFromAccess(result: AccessResult): RightState[] {
   })
 }
 
-/** Rights a list of lost capabilities amounts to (for removal impact). */
+/** Rights a list of capabilities amounts to: what was lost (removal impact) or is held (My projects). */
 export function rightsFromCapabilityNames(capabilities: string[]): Right[] {
   return RIGHTS.filter((right) => {
     const { caps } = RIGHT_CAPS[right]
     return caps.some((c) => capabilities.includes(c))
   })
-}
-
-/**
- * Rights a stored capability list implies (GET projects returns the raw strings of the grants
- * that reach you, which may be patterns such as `presence:*`). Display only.
- */
-export function rightsFromCapabilities(capabilities: string[]): Right[] {
-  const has = (cap: string) => capabilities.some((pattern) => patternCovers(pattern, cap))
-  const rights: Right[] = []
-  if (has('hub')) rights.push('hub')
-  if (has('s3') || has('s3:read')) rights.push('storage:read')
-  if (MODULES.every((m) => has(`${m}:read`))) rights.push('modules:read')
-  if (MODULES.every((m) => has(`${m}:write`))) rights.push('modules:write')
-  if (has('presence:read')) rights.push('presence:read')
-  if (has('presence:publish')) rights.push('presence:publish')
-  if (AI_CAPS.some(has)) rights.push('ai')
-  return rights
-}
-
-/** Whether a capability pattern names `cap`: exact, or `*`/`?` wildcards within the name. */
-function patternCovers(pattern: string, cap: string): boolean {
-  if (!/[*?[{]/.test(pattern)) return pattern === cap
-  const re = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.')
-  return new RegExp(`^${re}$`).test(cap)
 }
 
 export function allProjects(rule: Pick<GrantRule, 'projects'>): boolean {
