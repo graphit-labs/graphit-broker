@@ -77,7 +77,9 @@ impl Db {
             Self::Sqlite(_) => Dialect::Sqlite,
         }
     }
-    /// A read-only snapshot. Finish it with [`Tx::commit`]; dropping it also releases it.
+    /// A read-only snapshot: every statement sees the same committed state (REPEATABLE READ on
+    /// PostgreSQL and MySQL, one deferred transaction on SQLite). Finish it with
+    /// [`Tx::commit`]; dropping it also releases it.
     pub async fn read(&self, deadline: Instant) -> Result<Tx, Error> {
         self.begin(true, deadline).await
     }

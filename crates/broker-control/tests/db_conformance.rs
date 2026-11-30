@@ -19,6 +19,7 @@ backend_test!(
     commit_failure_is_uncertain,
     deadline_before_commit_writes_nothing,
     duplicate_key_is_a_conflict,
+    reads_are_one_snapshot_and_never_block_writers,
     concurrent_startup_migrates_once,
     fresh_install_records_every_migration,
     existing_database_is_adopted,
@@ -266,6 +267,42 @@ async fn newer_database_is_refused(backend: Backend) {
     assert_eq!(harness.open().await.unwrap_err().code, "schema_too_new");
 }
 
+/// A read is one snapshot (a grant policy compiled from it is never torn), and an open read
+/// does not block a writer.
+async fn reads_are_one_snapshot_and_never_block_writers(backend: Backend) {
+    let harness = backend.start().await;
+    let db = harness.open().await.unwrap();
+    let mut read = db.read(deadline()).await.unwrap();
+    assert_eq!(
+        read.one(&COUNT_ROLE, &["later".into()])
+            .await
+            .unwrap()
+            .unwrap()
+            .int(0)
+            .unwrap(),
+        0
+    );
+    // The open snapshot does not hold the write connection.
+    write(&db, &INSERT_ROLE, &["later".into(), 1.into()]).await;
+    assert_eq!(
+        read.one(&COUNT_ROLE, &["later".into()])
+            .await
+            .unwrap()
+            .unwrap()
+            .int(0)
+            .unwrap(),
+        0
+    );
+    read.commit().await.unwrap();
+    assert_eq!(role_count(&db, "later").await, 1);
+    static WRITE_IN_READ: Sql = Sql::new("DELETE FROM roles WHERE name='later'");
+    let mut read = db.read(deadline()).await.unwrap();
+    assert!(read.exec(&WRITE_IN_READ, &[]).await.is_err());
+    drop(read);
+    db.close(deadline()).await.unwrap();
+    assert_eq!(db.write(deadline()).await.unwrap_err().code, "closed");
+}
+
 // SQLite-only behaviour.
 
 async fn sqlite() -> (Harness, Arc<Db>) {
@@ -330,38 +367,4 @@ async fn sqlite_cancelled_statement_is_interrupted_and_rolled_back() {
     drop(tx);
     write(&db, &INSERT_ROLE, &["after-deadline".into(), 1.into()]).await;
     db.close(deadline()).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sqlite_reads_see_committed_writes_without_blocking_the_writer() {
-    let (_harness, db) = sqlite().await;
-    let mut read = db.read(deadline()).await.unwrap();
-    assert_eq!(
-        read.one(&COUNT_ROLE, &["later".into()])
-            .await
-            .unwrap()
-            .unwrap()
-            .int(0)
-            .unwrap(),
-        0
-    );
-    // The open snapshot does not hold the write connection.
-    write(&db, &INSERT_ROLE, &["later".into(), 1.into()]).await;
-    assert_eq!(
-        read.one(&COUNT_ROLE, &["later".into()])
-            .await
-            .unwrap()
-            .unwrap()
-            .int(0)
-            .unwrap(),
-        0
-    );
-    read.commit().await.unwrap();
-    assert_eq!(role_count(&db, "later").await, 1);
-    static WRITE_IN_READ: Sql = Sql::new("DELETE FROM roles WHERE name='later'");
-    let mut read = db.read(deadline()).await.unwrap();
-    assert!(read.exec(&WRITE_IN_READ, &[]).await.is_err());
-    drop(read);
-    db.close(deadline()).await.unwrap();
-    assert_eq!(db.write(deadline()).await.unwrap_err().code, "closed");
 }

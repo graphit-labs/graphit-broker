@@ -1,4 +1,5 @@
-//! PostgreSQL: one sqlx pool, VerifyFull TLS, READ COMMITTED writes and READ ONLY reads.
+//! PostgreSQL: one sqlx pool, VerifyFull TLS, READ COMMITTED writes and REPEATABLE READ,
+//! READ ONLY reads (one snapshot for every statement of the read).
 use super::{Row, Value, corrupt as decode, error};
 use crate::{
     config::{Server, sql_milliseconds},
@@ -75,7 +76,7 @@ pub(super) async fn connect(server: &Server, deadline: Instant) -> Result<PgPool
 pub(super) async fn begin(pool: &PgPool, read: bool) -> Result<Conn, Error> {
     let mut conn = pool.acquire().await.map_err(error)?;
     let sql = if read {
-        "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"
+        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
     } else {
         "BEGIN ISOLATION LEVEL READ COMMITTED"
     };

@@ -1,5 +1,6 @@
 //! MySQL 8 and MariaDB: one sqlx pool with VerifyIdentity TLS, utf8mb4_bin, UTC and
-//! READ COMMITTED sessions. Statements avoid `RETURNING`; upserts use
+//! READ COMMITTED sessions; reads run at REPEATABLE READ, one snapshot for every statement.
+//! Statements avoid `RETURNING`; upserts use
 //! `ON DUPLICATE KEY UPDATE c=VALUES(c)`, which both servers accept.
 use super::{Row, Value, corrupt as decode, error};
 use crate::{config::Server, error::Error};
@@ -85,8 +86,9 @@ pub(super) async fn connect(server: &Server, deadline: Instant) -> Result<MySqlP
 
 pub(super) async fn begin(pool: &MySqlPool, read: bool) -> Result<Conn, Error> {
     let mut conn = pool.acquire().await.map_err(error)?;
+    // SET TRANSACTION applies to the next transaction only; the session stays READ COMMITTED.
     let sql = if read {
-        "START TRANSACTION READ ONLY"
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; START TRANSACTION READ ONLY"
     } else {
         "START TRANSACTION"
     };
