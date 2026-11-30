@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -208,7 +209,7 @@ function Stepper({ steps, current }: { steps: Array<{ kind: string; label: strin
 }
 
 /** Error text for a failed step, placed next to the field it concerns. */
-function stepError(error: unknown, t: (key: string, o?: Record<string, unknown>) => string): string {
+function stepError(error: unknown, t: TFunction): string {
   if (error instanceof ApiError) {
     if (error.code === 'local_login_failed' && error.status === 401) return t('signin.errors.credentials')
     if (error.code === 'local_login_step_failed' && error.status === 401) return t('signin.errors.code')

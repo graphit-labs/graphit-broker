@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Collapsible } from 'radix-ui'
@@ -192,7 +193,7 @@ function Item({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-function formatUptime(seconds: number, t: (key: string, o?: Record<string, unknown>) => string): string {
+function formatUptime(seconds: number, t: TFunction): string {
   const days = Math.floor(seconds / 86400)
   const hours = Math.floor((seconds % 86400) / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
