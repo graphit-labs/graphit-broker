@@ -48,7 +48,8 @@ pub struct Error {
     pub code: &'static str,
     pub message: Cow<'static, str>,
     pub status: Option<StatusCode>,
-    pub field: Option<FieldError>,
+    /// Boxed: most errors carry none, and `Result<_, Error>` stays small.
+    pub field: Option<Box<FieldError>>,
 }
 impl Error {
     pub fn new(kind: ErrorKind, code: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
@@ -62,7 +63,7 @@ impl Error {
     }
     /// Names the input `field` that failed validation and the `reason`.
     pub fn on_field(mut self, field: &'static str, reason: &'static str) -> Self {
-        self.field = Some(FieldError { field, reason });
+        self.field = Some(Box::new(FieldError { field, reason }));
         self
     }
     /// The same error with another human message.
@@ -189,7 +190,7 @@ impl Error {
         Detail {
             code: self.code,
             message: &self.message,
-            field: self.field,
+            field: self.field.as_deref().copied(),
         }
     }
 }

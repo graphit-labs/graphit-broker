@@ -95,7 +95,7 @@ impl Control {
                 },
             ));
         }
-        changes.sort_by(|a, b| b.0.cmp(&a.0));
+        changes.sort_by_key(|change| std::cmp::Reverse(change.0));
         let recent = changes
             .into_iter()
             .take(10)
