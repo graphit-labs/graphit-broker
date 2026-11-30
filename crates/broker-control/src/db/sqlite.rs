@@ -49,12 +49,17 @@ fn connection_error<E>(_: E) -> Error {
     Error::unavailable("connection", "database connection failed")
 }
 
-/// Creates missing parent directories and, on first use, the database file with mode 0600.
-/// SQLite gives its WAL and shared-memory files the database file's permissions.
+/// Creates missing parent directories with mode 0700 and, on first use, the database file
+/// with mode 0600. SQLite gives its WAL and shared-memory files the database file's
+/// permissions. Existing directories and files keep their permissions.
 fn prepare(path: &Path) -> Result<(), Error> {
     let private = |_| Error::internal("private_file", "database file access rejected");
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(private)?;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(parent).map_err(private)?;
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

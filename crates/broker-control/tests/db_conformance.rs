@@ -323,6 +323,9 @@ async fn sqlite_files_are_private() {
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "{file}");
     }
+    // The missing parent directory was created private too.
+    let parent = std::fs::metadata(path.parent().unwrap()).unwrap();
+    assert_eq!(parent.permissions().mode() & 0o777, 0o700);
     db.close(deadline()).await.unwrap();
 }
 
