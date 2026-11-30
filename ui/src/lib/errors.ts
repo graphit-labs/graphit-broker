@@ -12,3 +12,15 @@ export function errorMessage(error: unknown, t: TFunction): string {
   if (error instanceof TypeError) return t('errors.network')
   return t('errors.unknown')
 }
+
+/**
+ * The Broker's refusal of one form field (`{error:{field,reason}}`), in words, or null when the
+ * error is about something else. Unknown reasons fall back to the server's message.
+ */
+export function fieldError(error: unknown, field: string, t: TFunction): string | null {
+  if (!(error instanceof ApiError) || error.field !== field) return null
+  return t(`fieldErrors.${error.reason}`, { defaultValue: error.message })
+}
+
+/** Whether an error names a form field, so the form shows it there instead of in a banner. */
+export const isFieldError = (error: unknown): boolean => error instanceof ApiError && !!error.field

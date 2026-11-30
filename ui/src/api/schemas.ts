@@ -21,12 +21,18 @@ export const PERMISSIONS = [
 ] as const
 export type Permission = (typeof PERMISSIONS)[number]
 
+const captcha = z.object({ provider: z.enum(['turnstile', 'recaptcha']), site_key: z.string(), action: z.string().optional() })
+export type Captcha = z.infer<typeof captcha>
+
 export const loginOptions = z.object({
   oidc_providers: z.array(z.object({ id: z.string(), name: z.string() })),
   local: z.boolean(),
-  captcha: z.object({ provider: z.enum(['turnstile', 'recaptcha']), site_key: z.string(), action: z.string().optional() }).optional(),
+  captcha: captcha.optional(),
 })
 export type LoginOptions = z.infer<typeof loginOptions>
+
+/** The body of a `captcha_required` refusal. */
+export const captchaRequired = z.object({ captcha })
 
 /** A pending local sign-in step, or the completion body (`undefined` for 204). */
 export const loginStep = z.union([
@@ -59,18 +65,15 @@ export const session = z.object({
 export type Session = z.infer<typeof session>
 
 export const projects = z.object({
-  projects: z.array(z.object({ id: z.string(), capabilities: z.array(z.string()) })),
+  projects: z.array(z.object({ id: z.string(), name: z.string().nullish(), capabilities: z.array(z.string()) })),
   all_projects: z.boolean(),
-  authorization_revision: z.number(),
   provider_command: z.string(),
 })
 export type MyProjects = z.infer<typeof projects>
 
-/** GET /v1/hub/catalog/projects: the only place project names live (Hub metadata). */
-export const catalog = z.object({
-  projects: z.array(z.object({ id: z.string(), name: z.string() })),
-  next_cursor: z.string().optional(),
-})
+/** A project as the admin API names it; `name` is missing when the Hub has no metadata for it. */
+export const projectRef = z.object({ id: z.string(), name: z.string().nullish() })
+export type ProjectRef = z.infer<typeof projectRef>
 
 export const ACCESS = ['global', 'anonymous', 'authenticated', 'user', 'team', 'organization', 'subject'] as const
 export type Access = (typeof ACCESS)[number]
@@ -89,12 +92,54 @@ export const grantRule = z.object({
 export type GrantRule = z.infer<typeof grantRule>
 
 export const grants = z.object({
-  v: z.number(),
-  revision: z.number(),
-  updated_at: z.string(),
   rules: z.array(grantRule),
+  /** Every Hub project the Broker can list, plus every project a rule names. */
+  projects: z.array(projectRef).default([]),
 })
 export type Grants = z.infer<typeof grants>
+
+/** The capabilities `GET access` evaluates, in the order it returns them. */
+export const CAPABILITIES = [
+  'hub',
+  's3:read',
+  's3:write',
+  's3:publish',
+  's3:delete',
+  'task:read',
+  'memory:read',
+  'knowledge:read',
+  'ast:read',
+  'task:write',
+  'memory:write',
+  'knowledge:write',
+  'ast:write',
+  'presence:read',
+  'presence:publish',
+  'embeddings',
+  'rerank',
+] as const
+
+export const access = z.object({
+  principal: z.string(),
+  project: projectRef.nullable(),
+  known: z.boolean(),
+  enabled: z.boolean(),
+  capabilities: z.array(z.object({ capability: z.string(), allowed: z.boolean(), grants: z.array(z.string()) })),
+})
+export type AccessResult = z.infer<typeof access>
+
+export const impact = z.object({
+  grant: z.string(),
+  affected: z.array(
+    z.object({
+      principal: z.string(),
+      label: z.string(),
+      lost: z.array(z.object({ project: projectRef.nullable(), capabilities: z.array(z.string()) })),
+    }),
+  ),
+  unaffected: z.number(),
+})
+export type Impact = z.infer<typeof impact>
 
 export const localUser = z.object({
   username: z.string(),
@@ -108,11 +153,75 @@ export const localUser = z.object({
   enabled: z.boolean(),
   password_change_required: z.boolean(),
   mfa_enabled: z.boolean(),
-  revision: z.number(),
   created_at: z.string(),
   updated_at: z.string(),
 })
 export type LocalUser = z.infer<typeof localUser>
 export const localUsers = z.object({ users: z.array(localUser) })
+
+/** Body of POST local-users and PUT local-users/{username}. */
+export type UserInput = {
+  username: string
+  subject: string
+  kind: 'human' | 'service'
+  password?: string
+  name?: string
+  email?: string
+  organization?: string
+  teams?: string[]
+  roles?: string[]
+  enabled?: boolean
+  password_change_required?: boolean
+}
+
+export const credential = z.object({
+  id: z.string(),
+  client_id: z.string(),
+  scopes: z.array(z.string()),
+  created_at: z.string(),
+  expires_at: z.string(),
+  revoked_at: z.string().optional(),
+})
+export type Credential = z.infer<typeof credential>
+export const credentials = z.object({ credentials: z.array(credential) })
+export const issuedCredential = z.object({ id: z.string(), token: z.string(), token_type: z.string(), expires_at: z.string(), scopes: z.array(z.string()) })
+export type IssuedCredential = z.infer<typeof issuedCredential>
+
+export const roles = z.object({ roles: z.array(z.object({ name: z.string(), permissions: z.array(z.string()) })), actions: z.array(z.string()) })
+export type Roles = z.infer<typeof roles>
+export const assignments = z.object({
+  bootstrap_only: z.boolean(),
+  assignments: z.array(z.object({ subject: z.string(), role: z.string(), created_at: z.string() })),
+})
+export type Assignments = z.infer<typeof assignments>
+
+export const config = z.object({ source: z.string(), restart_required: z.boolean(), yaml: z.string() })
+
+const health = z.enum(['ok', 'error', 'disabled', 'stopped'])
+const model = z.object({ status: health, model: z.string().nullish(), protocol: z.string().nullish(), local: z.boolean().nullish() })
+export const status = z.object({
+  version: z.string(),
+  started_at: z.string(),
+  uptime_seconds: z.number(),
+  database: z.object({ status: health, engine: z.string(), latency_ms: z.number().nullish() }),
+  storage: z.object({ status: health, routes: z.array(z.string()), default_route: z.string().nullish() }),
+  models: z.object({ embeddings: model, rerank: model }),
+  realtime: z.object({ status: health }),
+  sign_in: z.object({ local: z.boolean(), providers: z.array(z.string()), captcha: z.string().nullish() }),
+  counts: z.object({
+    projects: z.number().nullable(),
+    people: z.number(),
+    services: z.number(),
+    admins: z.number(),
+    grants: z.number(),
+    artifacts: z.number().nullable(),
+    instances: z.number(),
+  }),
+  activity: z.array(z.object({ kind: z.enum(['grant', 'person', 'service', 'admin']), subject: z.string(), at: z.string() })),
+})
+export type Status = z.infer<typeof status>
+
+export const instructions = z.object({ templates: z.record(z.string(), z.object({ markdown: z.string(), enabled: z.boolean() })) })
+export type Instructions = z.infer<typeof instructions>
 
 export const empty = z.unknown()

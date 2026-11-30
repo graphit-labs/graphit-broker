@@ -6,7 +6,7 @@ import { useSession } from '@/app/session'
 import { cn } from '@/lib/utils'
 
 const tab =
-  'flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-xs font-medium text-fg-muted transition-colors'
+  'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 whitespace-nowrap px-1 text-xs font-medium text-fg-muted transition-colors'
 
 /** Phone navigation: the main areas as tabs, the rest behind "More". */
 export function BottomTabs({ onMore, moreOpen }: { onMore: () => void; moreOpen: boolean }) {
@@ -24,7 +24,9 @@ export function BottomTabs({ onMore, moreOpen }: { onMore: () => void; moreOpen:
           <li key={area.id} className="flex flex-1">
             <NavLink to={area.path} className={({ isActive }) => cn(tab, isActive && 'text-accent')}>
               <area.icon aria-hidden className="size-5" />
-              {t(`nav.${area.id}`)}
+              {/* Short labels fit one line at 360 px; the full name stays for screen readers. */}
+              <span aria-hidden>{t(`nav.short.${area.id}`)}</span>
+              <span className="sr-only">{t(`nav.${area.id}`)}</span>
             </NavLink>
           </li>
         ))}

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { FolderGit2, Moon, Sun, UserRound, Bot } from 'lucide-react'
-import { useCatalog, useLocalUsers } from '@/api/queries'
+import { useGrants, useLocalUsers, useMyProjects } from '@/api/queries'
 import { visibleNav } from '@/app/nav'
 import { usePalette } from '@/app/palette'
 import { useSession } from '@/app/session'
@@ -19,7 +19,10 @@ export function CommandPalette() {
   const navigate = useNavigate()
   const { can } = useSession()
   const [search, setSearch] = useState('')
-  const catalog = useCatalog()
+  // Admins search every project the Broker knows; members search their own.
+  const directory = useGrants(open && can('grants.read'))
+  const mine = useMyProjects(open && !can('grants.read'))
+  const projects = (directory.data?.projects ?? mine.data?.projects ?? []).filter((p) => p.name)
   const users = useLocalUsers(open && can('users.read'))
   const { resolved, setPreference } = useTheme()
 
@@ -54,9 +57,9 @@ export function CommandPalette() {
                 </CommandItem>
               ))}
             </CommandGroup>
-            {(catalog.data?.projects.length ?? 0) > 0 && (
+            {projects.length > 0 && (
               <CommandGroup heading={t('palette.projects')}>
-                {catalog.data!.projects.map((p) => (
+                {projects.map((p) => (
                   <CommandItem key={p.id} value={`project ${p.name} ${p.id}`} onSelect={() => run(() => navigate(projectTarget(p.id)))}>
                     <FolderGit2 />
                     <span className="truncate">{p.name}</span>

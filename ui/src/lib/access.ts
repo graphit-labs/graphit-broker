@@ -1,16 +1,9 @@
-import type { GrantRule, LocalUser } from '@/api/schemas'
+import type { AccessResult, GrantRule } from '@/api/schemas'
 
 /*
- * Access model for the admin UI: presets that bundle what Graphit needs, and a client-side
- * evaluation of "what can X do on project Y" that follows the Broker's rules
- * (crates/broker-control/src/resource_policy.rs, control.rs, docs/authorization.md):
- *   - grants only add access; there are no deny rules;
- *   - project-module and presence capabilities match the principal with globs;
- *     hub, s3*, embeddings and rerank match it exactly;
- *   - a rule covers a project when `projects` is empty, contains "*", or contains the id;
- *   - embeddings and rerank ignore the project;
- *   - anonymous callers never get modules, presence or storage.
- * PROPOSED: the Broker has no admin endpoint for this evaluation yet.
+ * Access vocabulary for the admin UI: presets that bundle what Graphit needs, and the
+ * grouping of raw capabilities into plain-language rights. Whether a grant applies to someone
+ * is never decided here: the Broker answers that (`GET access`, `GET grants/{id}/impact`).
  */
 
 export const MODULES = ['task', 'memory', 'knowledge', 'ast'] as const
@@ -30,7 +23,8 @@ export const CAPABILITY_GROUPS: Array<{ id: string; caps: string[] }> = [
   { id: 'ai', caps: AI_CAPS },
 ]
 
-export type PresetId = 'read' | 'contribute' | 'maintain'
+export const PRESET_IDS = ['read', 'contribute', 'maintain'] as const
+export type PresetId = (typeof PRESET_IDS)[number]
 export const PRESETS: Record<PresetId, { capabilities: string[]; s3_operations: S3Op[] }> = {
   read: {
     capabilities: ['hub', 's3', ...MODULE_READ, 'presence:read'],
@@ -54,107 +48,71 @@ export function presetGrant(preset: PresetId, ai: boolean): { capabilities: stri
 const sorted = (values: string[]) => [...new Set(values)].sort()
 const same = (a: string[], b: string[]) => sorted(a).join('|') === sorted(b).join('|')
 
+type RuleShape = Pick<GrantRule, 'capabilities' | 's3_operations' | 's3_prefixes' | 's3_route'>
+
 /** Which preset a stored rule corresponds to, or "custom"; plus whether it carries AI. */
-export function detectPreset(rule: Pick<GrantRule, 'capabilities' | 's3_operations' | 's3_prefixes' | 's3_route'>): {
-  preset: PresetId | 'custom' | 'ai-only'
-  ai: boolean
-} {
+export function detectPreset(rule: RuleShape): { preset: PresetId | 'custom' | 'ai-only'; ai: boolean } {
   const caps = rule.capabilities
   const ai = AI_CAPS.every((c) => caps.includes(c))
   const rest = caps.filter((c) => !AI_CAPS.includes(c))
   if (ai && rest.length === 0) return { preset: 'ai-only', ai }
   if (rule.s3_prefixes?.length || rule.s3_route) return { preset: 'custom', ai }
-  for (const id of ['read', 'contribute', 'maintain'] as PresetId[]) {
+  for (const id of PRESET_IDS) {
     const p = PRESETS[id]
     if (same(rest, p.capabilities) && same(rule.s3_operations ?? [], p.s3_operations)) return { preset: id, ai }
   }
   return { preset: 'custom', ai }
 }
 
-// ── Matching ────────────────────────────────────────────────────────────────
+/** Hand-made grants without storage paths or a route can move to a preset in one click. */
+export function canUpgrade(rule: RuleShape): boolean {
+  return detectPreset(rule).preset === 'custom' && !rule.s3_prefixes?.length && !rule.s3_route
+}
 
-/** Glob: `*` and `?` stay within one `:`/`/`/`.` segment, `**` crosses segments. */
-export function globMatch(pattern: string, value: string): boolean {
-  let re = ''
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i]!
-    if (c === '*' && pattern[i + 1] === '*') {
-      re += '.*'
-      i++
-    } else if (c === '*') re += '[^:/.]*'
-    else if (c === '?') re += '[^:/.]'
-    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+export type PresetUpgrade = {
+  preset: PresetId
+  ai: boolean
+  capabilities: string[]
+  s3_operations: S3Op[]
+  added: string[]
+  removed: string[]
+  addedOps: string[]
+  removedOps: string[]
+}
+
+/**
+ * The preset closest to a hand-made (or old-preset) rule: the one that keeps most of what the
+ * rule gives and adds least. AI stays as it was. Storage paths and route are left untouched.
+ */
+export function nearestPreset(rule: RuleShape): PresetUpgrade {
+  const ai = AI_CAPS.some((c) => rule.capabilities.includes(c))
+  const ops = rule.s3_operations?.length ? rule.s3_operations : rule.capabilities.some((c) => c === 's3' || c.startsWith('s3:')) ? [...S3_OPS] : []
+  const have = new Set([...rule.capabilities.filter((c) => !AI_CAPS.includes(c)), ...ops.map((o) => `op:${o}`)])
+  let best: { id: PresetId; score: number } | null = null
+  for (const id of PRESET_IDS) {
+    const want = new Set([...PRESETS[id].capabilities, ...PRESETS[id].s3_operations.map((o) => `op:${o}`)])
+    const kept = [...have].filter((x) => want.has(x)).length
+    const lost = have.size - kept
+    const added = want.size - kept
+    // Losing a right the grant gave is worse than adding one.
+    const score = kept * 3 - lost * 4 - added
+    if (!best || score > best.score) best = { id, score }
   }
-  return new RegExp(`^${re}$`).test(value)
-}
-
-export type Caller = {
-  anonymous: boolean
-  username?: string
-  subject?: string
-  issuer?: string
-  organization?: string
-  teams: string[]
-}
-
-export function callerFromUser(user: LocalUser): Caller {
-  return { anonymous: false, username: user.username, subject: user.subject, issuer: 'local', organization: user.organization, teams: user.teams ?? [] }
-}
-
-/** A member of a team we know nothing else about. */
-export function callerFromTeam(team: string): Caller {
-  return { anonymous: false, teams: [team] }
-}
-
-function principalMatches(rule: GrantRule, caller: Caller, glob: boolean): boolean {
-  const eq = (pattern: string | undefined, value: string | undefined) =>
-    !!pattern && !!value && (glob ? globMatch(pattern, value) : pattern === value)
-  switch (rule.access) {
-    case 'global':
-      return true
-    case 'anonymous':
-      return caller.anonymous
-    case 'authenticated':
-      return !caller.anonymous
-    case 'user':
-      return eq(rule.principal, caller.username)
-    case 'team':
-      return caller.teams.some((team) => eq(rule.principal, team))
-    case 'organization':
-      return eq(rule.principal, caller.organization)
-    case 'subject':
-      return eq(rule.principal, caller.subject) || (!!caller.issuer && eq(rule.principal, `${caller.issuer}|${caller.subject}`))
+  const next = presetGrant(best!.id, ai)
+  return {
+    preset: best!.id,
+    ai,
+    ...next,
+    added: next.capabilities.filter((c) => !rule.capabilities.includes(c)),
+    removed: rule.capabilities.filter((c) => !next.capabilities.includes(c)),
+    addedOps: next.s3_operations.filter((o) => !(rule.s3_operations ?? []).includes(o)),
+    removedOps: (rule.s3_operations ?? []).filter((o) => !(next.s3_operations as string[]).includes(o)),
   }
-}
-
-export function coversProject(rule: Pick<GrantRule, 'projects'>, project: string): boolean {
-  const list = rule.projects ?? []
-  return list.length === 0 || list.includes('*') || list.includes(project)
-}
-
-export function allProjects(rule: Pick<GrantRule, 'projects'>): boolean {
-  const list = rule.projects ?? []
-  return list.length === 0 || list.includes('*')
-}
-
-const hasCap = (rule: GrantRule, cap: string) => rule.capabilities.some((pattern) => globMatch(pattern, cap))
-
-/** `user:<username>`, `team:<name>` or `authenticated`. */
-export type Who = string
-
-export function callerFor(who: Who, users: LocalUser[]): Caller | null {
-  if (who === 'authenticated') return { anonymous: false, teams: [] }
-  if (who === 'anonymous') return { anonymous: true, teams: [] }
-  const [kind, ...rest] = who.split(':')
-  const value = rest.join(':')
-  if (kind === 'team') return callerFromTeam(value)
-  const user = users.find((u) => u.username === value)
-  return user ? callerFromUser(user) : null
 }
 
 // ── Rights ──────────────────────────────────────────────────────────────────
 
-/** The atomic rights a person can hold on a project, in the order the UI lists them. */
+/** The plain-language rights a person can hold on a project, in the order the UI lists them. */
 export const RIGHTS = [
   'hub',
   'storage:read',
@@ -169,42 +127,47 @@ export const RIGHTS = [
 ] as const
 export type Right = (typeof RIGHTS)[number]
 
-function grantsRight(rule: GrantRule, caller: Caller, project: string, right: Right): boolean {
-  const exact = principalMatches(rule, caller, false)
-  const glob = principalMatches(rule, caller, true)
-  switch (right) {
-    case 'hub':
-      return exact && coversProject(rule, project) && hasCap(rule, 'hub')
-    case 'modules:read':
-    case 'modules:write': {
-      const action = right.split(':')[1]
-      return !caller.anonymous && glob && coversProject(rule, project) && MODULES.every((m) => hasCap(rule, `${m}:${action}`))
-    }
-    case 'presence:read':
-    case 'presence:publish':
-      return !caller.anonymous && glob && coversProject(rule, project) && hasCap(rule, right)
-    case 'ai':
-      return exact && AI_CAPS.some((c) => hasCap(rule, c))
-    default: {
-      const op = right.split(':')[1] as S3Op
-      if (caller.anonymous || !exact || !coversProject(rule, project)) return false
-      const ops = rule.s3_operations ?? []
-      const opAllowed = ops.length === 0 || ops.some((pattern) => globMatch(pattern, op))
-      return (hasCap(rule, 's3') && opAllowed) || hasCap(rule, `s3:${op}`)
-    }
-  }
+/** The capabilities behind each right; a right holds when all of them are held (AI: any). */
+const RIGHT_CAPS: Record<Right, { caps: string[]; any?: boolean }> = {
+  hub: { caps: ['hub'] },
+  'storage:read': { caps: ['s3:read'] },
+  'storage:write': { caps: ['s3:write'] },
+  'storage:publish': { caps: ['s3:publish'] },
+  'storage:delete': { caps: ['s3:delete'] },
+  'modules:read': { caps: MODULE_READ },
+  'modules:write': { caps: MODULE_WRITE },
+  'presence:read': { caps: ['presence:read'] },
+  'presence:publish': { caps: ['presence:publish'] },
+  ai: { caps: AI_CAPS, any: true },
 }
 
-export type Evaluation = Array<{ right: Right; grants: GrantRule[] }>
+export type RightState = { right: Right; state: 'yes' | 'partial' | 'no'; grants: string[]; capabilities: string[] }
 
-/** "What can X do on project Y": every right, with the grants that give it (empty = denied). */
-export function evaluate(rules: GrantRule[], caller: Caller, project: string): Evaluation {
-  return RIGHTS.map((right) => ({ right, grants: rules.filter((rule) => grantsRight(rule, caller, project, right)) }))
+/** Groups the Broker's capability-by-capability answer into rights, with the grants behind each. */
+export function rightsFromAccess(result: AccessResult): RightState[] {
+  const byCap = new Map(result.capabilities.map((c) => [c.capability, c]))
+  return RIGHTS.map((right) => {
+    const { caps, any } = RIGHT_CAPS[right]
+    const held = caps.filter((c) => byCap.get(c)?.allowed)
+    const state = held.length === 0 ? 'no' : any || held.length === caps.length ? 'yes' : 'partial'
+    return { right, state, grants: [...new Set(held.flatMap((c) => byCap.get(c)!.grants))], capabilities: held }
+  })
 }
 
-/** Rights a project-scoped capability list implies (GET projects returns raw strings). */
+/** Rights a list of lost capabilities amounts to (for removal impact). */
+export function rightsFromCapabilityNames(capabilities: string[]): Right[] {
+  return RIGHTS.filter((right) => {
+    const { caps } = RIGHT_CAPS[right]
+    return caps.some((c) => capabilities.includes(c))
+  })
+}
+
+/**
+ * Rights a stored capability list implies (GET projects returns the raw strings of the grants
+ * that reach you, which may be patterns such as `presence:*`). Display only.
+ */
 export function rightsFromCapabilities(capabilities: string[]): Right[] {
-  const has = (cap: string) => capabilities.some((pattern) => globMatch(pattern, cap))
+  const has = (cap: string) => capabilities.some((pattern) => patternCovers(pattern, cap))
   const rights: Right[] = []
   if (has('hub')) rights.push('hub')
   if (has('s3') || has('s3:read')) rights.push('storage:read')
@@ -216,39 +179,16 @@ export function rightsFromCapabilities(capabilities: string[]): Right[] {
   return rights
 }
 
-// ── Removal impact ──────────────────────────────────────────────────────────
-
-export type RemovalImpact = {
-  /** People and services the grant reaches (empty for team/org rules with no known members). */
-  people: LocalUser[]
-  /** Per project ("*" = every project): rights lost that no other grant still gives. */
-  lost: Array<{ project: string; rights: Right[] }>
+/** Whether a capability pattern names `cap`: exact, or `*`/`?` wildcards within the name. */
+function patternCovers(pattern: string, cap: string): boolean {
+  if (!/[*?[{]/.test(pattern)) return pattern === cap
+  const re = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.')
+  return new RegExp(`^${re}$`).test(cap)
 }
 
-/** The caller that best represents a rule's audience, for re-evaluating without the rule. */
-export function audienceCaller(rule: GrantRule, users: LocalUser[]): Caller {
-  const user = users.find((u) => u.username === rule.principal)
-  if (rule.access === 'user' && user) return callerFromUser(user)
-  if (rule.access === 'user') return { anonymous: false, username: rule.principal, teams: [] }
-  if (rule.access === 'team') return callerFromTeam(rule.principal ?? '')
-  if (rule.access === 'organization') return { anonymous: false, organization: rule.principal, teams: [] }
-  if (rule.access === 'subject') return { anonymous: false, subject: rule.principal, teams: [] }
-  return { anonymous: rule.access === 'anonymous', teams: [] }
-}
-
-export function removalImpact(rule: GrantRule, rules: GrantRule[], users: LocalUser[], projectIds: string[]): RemovalImpact {
-  const people = users.filter((u) => principalMatches(rule, callerFromUser(u), true) || principalMatches(rule, callerFromUser(u), false))
-  const caller = audienceCaller(rule, users)
-  const others = rules.filter((r) => r.id !== rule.id)
-  const targets = allProjects(rule) ? projectIds : (rule.projects ?? [])
-  const lost = targets
-    .map((project) => {
-      const before = evaluate([rule], caller, project).filter((e) => e.grants.length > 0).map((e) => e.right)
-      const after = new Set(evaluate(others, caller, project).filter((e) => e.grants.length > 0).map((e) => e.right))
-      return { project, rights: before.filter((right) => !after.has(right)) }
-    })
-    .filter((entry) => entry.rights.length > 0)
-  return { people, lost }
+export function allProjects(rule: Pick<GrantRule, 'projects'>): boolean {
+  const list = rule.projects ?? []
+  return list.length === 0 || list.includes('*')
 }
 
 // ── Ids ─────────────────────────────────────────────────────────────────────
@@ -270,3 +210,8 @@ export function grantId(name: string, taken: string[] = []): string {
 }
 
 export const GRANT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+/** `principal` query value for a grant's audience, as `GET access` takes it. */
+export function principalOf(rule: Pick<GrantRule, 'access' | 'principal'>): string {
+  return rule.principal ? `${rule.access}:${rule.principal}` : rule.access
+}

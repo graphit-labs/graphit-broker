@@ -1,9 +1,9 @@
-import type { GrantRule, LocalUser } from '@/api/schemas'
+import type { Assignments, GrantRule, Instructions, LocalUser, Status } from '@/api/schemas'
 import { PRESETS } from '@/lib/access'
 
 /*
- * Mock Broker data. Shapes follow the admin API (crates/broker-control/src/admin_read.rs) and
- * the Hub catalogue (crates/broker-presence/src/hub_catalog.rs).
+ * Mock Broker data. Shapes follow the admin API (crates/broker-control/src/admin_read.rs,
+ * crates/broker-presence/src/admin.rs).
  *
  * Local sign-in test accounts (password for all: TEST_PASSWORD, MFA code: TEST_MFA_CODE):
  *   ana.souza   admin, password + MFA code
@@ -20,6 +20,8 @@ export const PROJECT = {
   field: '01JC1B7N8P9Q0R1S2T3V4W5X6Y',
   docs: '01JC1A2B3C4D5E6F7G8H9JAKBM',
   design: '01JC1C3D4E5F6G7H8J9K0M1N2P',
+  /** Named by a grant, but without Hub metadata. */
+  orphan: '01JC2D4E5F6G7H8J9K0M1N2P3Q',
 }
 
 export const catalog = [
@@ -36,27 +38,27 @@ export const users: LocalUser[] = [
   {
     username: 'ana.souza', subject: 'identity-6f1c2a', kind: 'human', name: 'Ana Souza', email: 'ana@acme.dev',
     organization: 'acme', teams: ['platform'], roles: ['admin', 'user'], enabled: true,
-    password_change_required: false, mfa_enabled: true, revision: 4, created_at: ts(200), updated_at: ts(12),
+    password_change_required: false, mfa_enabled: true, created_at: ts(200), updated_at: ts(12),
   },
   {
     username: 'bruno.lima', subject: 'identity-9a3e71', kind: 'human', name: 'Bruno Lima', email: 'bruno@acme.dev',
     organization: 'acme', teams: ['mobile'], roles: ['user'], enabled: true,
-    password_change_required: false, mfa_enabled: false, revision: 2, created_at: ts(90), updated_at: ts(30),
+    password_change_required: false, mfa_enabled: false, created_at: ts(90), updated_at: ts(30),
   },
   {
     username: 'carla.dias', subject: 'identity-c4d802', kind: 'human', name: 'Carla Dias', email: 'carla@acme.dev',
     organization: 'acme', teams: ['platform', 'docs'], roles: ['user'], enabled: true,
-    password_change_required: true, mfa_enabled: false, revision: 1, created_at: ts(2), updated_at: ts(2),
+    password_change_required: true, mfa_enabled: false, created_at: ts(2), updated_at: ts(2),
   },
   {
     username: 'diego.rocha', subject: 'identity-d17b55', kind: 'human', name: 'Diego Rocha', email: 'diego@acme.dev',
     organization: 'acme', teams: ['mobile'], roles: ['user'], enabled: false,
-    password_change_required: false, mfa_enabled: true, revision: 6, created_at: ts(400), updated_at: ts(60),
+    password_change_required: false, mfa_enabled: true, created_at: ts(400), updated_at: ts(60),
   },
   {
     username: 'ci-bot', subject: 'identity-5e0f90', kind: 'service', name: 'CI publisher',
     teams: [], roles: ['user'], enabled: true, password_change_required: false, mfa_enabled: false,
-    revision: 1, created_at: ts(150), updated_at: ts(150),
+    created_at: ts(150), updated_at: ts(150),
   },
 ]
 
@@ -87,7 +89,60 @@ export const grants: GrantRule[] = [
     capabilities: ['hub', 's3'], projects: ['*'], s3_operations: ['publish', 'read', 'write'],
     s3_prefixes: ['v1/projects/{project}/hub'], s3_route: 'primary',
   },
+  {
+    id: 'legacy-archive', name: 'Old archive project', access: 'team', principal: 'docs',
+    capabilities: ['hub', 's3'], projects: [PROJECT.orphan], s3_operations: ['read'],
+  },
 ]
+
+export const credentials = [
+  { id: 'Yq3k1Zr8Wm2LpA0d', client_id: 'ci-bot', scopes: ['storage'], created_at: ts(40), expires_at: ts(-50) },
+  { id: 'Hb7xN2qQ9rT5sV1c', client_id: 'ci-bot', scopes: [], created_at: ts(200), expires_at: ts(110), revoked_at: ts(120) },
+]
+
+export const roles = [
+  { name: 'admin', permissions: ['configuration.read', 'grants.read', 'grants.write', 'projects.read', 'roles.read', 'roles.write', 'session.read', 'users.read', 'users.write'] },
+  { name: 'auditor', permissions: ['configuration.read', 'grants.read', 'projects.read', 'roles.read', 'session.read', 'users.read'] },
+  { name: 'user', permissions: ['projects.read', 'session.read'] },
+]
+
+export const assignments: Assignments['assignments'] = [
+  { subject: 'local|identity-6f1c2a', role: 'admin', created_at: ts(200) },
+  { subject: 'https://login.acme.dev|00u1f2g3h4', role: 'admin', created_at: ts(30) },
+  { subject: 'local|identity-c4d802', role: 'auditor', created_at: ts(2) },
+]
+
+export const instructions: Instructions = {
+  templates: {
+    'policy/mandates/task-coordinator.md': { enabled: true, markdown: '# Task coordination\n\nAlways link work to a task session.\n' },
+    'roles/scout.md': { enabled: false, markdown: '# Scout\n\nPrefer Memory before reading files.\n' },
+  },
+}
+
+export function status(): Status {
+  return {
+    version: '2.0.0',
+    started_at: ts(3.2),
+    uptime_seconds: Math.round(3.2 * 86400),
+    database: { status: 'ok', engine: 'postgres', latency_ms: 3 },
+    storage: { status: 'ok', routes: ['archive', 'primary'], default_route: 'primary' },
+    models: {
+      embeddings: { status: 'ok', model: 'embeddinggemma-300m', protocol: 'graphit', local: true },
+      rerank: { status: 'disabled' },
+    },
+    realtime: { status: 'ok' },
+    sign_in: { local: true, providers: ['Corp SSO', 'Partner SSO'], captcha: 'turnstile' },
+    counts: { projects: catalog.length, people: 4, services: 1, admins: 2, grants: grants.length, artifacts: 1284, instances: 7 },
+    activity: [
+      { kind: 'grant', subject: 'mobile-contribute-field', at: ts(0.1) },
+      { kind: 'person', subject: 'carla.dias', at: ts(2) },
+      { kind: 'admin', subject: 'https://login.acme.dev|00u1f2g3h4', at: ts(30) },
+      { kind: 'service', subject: 'ci-bot', at: ts(150) },
+    ],
+  }
+}
+
+export const CONFIG_YAML = `server:\n  address: 0.0.0.0:8080\ndatabase:\n  url: postgres://broker@db/broker  # password redacted\nstorage:\n  default_route: primary\n`
 
 export const PROVIDER_COMMAND =
   "graphit --non-interactive provider add 'organization-broker' --type broker --broker-endpoint 'https://broker.acme.dev'\n\ngraphit login --provider 'organization-broker' --profile 'organization-broker'"

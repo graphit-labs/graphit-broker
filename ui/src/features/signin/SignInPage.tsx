@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { AlertTriangle, ArrowRight, Check, KeyRound, ShieldCheck } from 'lucide-react'
 import { ApiError, send } from '@/api/client'
 import { loginOptionsQuery } from '@/api/queries'
-import { loginStep, type LoginStep } from '@/api/schemas'
+import { captchaRequired, loginStep, type Captcha, type LoginStep } from '@/api/schemas'
 import { Logo } from '@/components/shell/Logo'
 import { LanguageMenu, ThemeMenu } from '@/components/shell/Preferences'
 import { Button } from '@/components/ui/button'
@@ -18,6 +18,7 @@ import { Checkbox } from '@/components/ui/switch'
 import { errorMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import { simulateOidc } from '@/mocks/control'
+import { CaptchaWidget } from './Captcha'
 
 type Step =
   | { kind: 'password' }
@@ -158,7 +159,7 @@ export function SignInPage() {
                         <Separator className="flex-1" />
                       </div>
                     )}
-                    {options.data.local && <PasswordForm onStep={advance} />}
+                    {options.data.local && <PasswordForm onStep={advance} initialCaptcha={options.data.captcha} />}
                   </>
                 )}
               </>
@@ -235,15 +236,19 @@ function useStep(onStep: (result: LoginStep) => void) {
   return { pending, error, run, setError }
 }
 
-function PasswordForm({ onStep }: { onStep: (result: LoginStep) => void }) {
+function PasswordForm({ onStep, initialCaptcha }: { onStep: (result: LoginStep) => void; initialCaptcha?: Captcha }) {
   const { t } = useTranslation()
   const id = useId()
   const { pending, error, run } = useStep(onStep)
-  const [captcha, setCaptcha] = useState<{ needed: boolean; token?: string }>({ needed: false })
+  // The Broker asks for a CAPTCHA up front (login options) or after failures (`captcha_required`).
+  const [challenge, setChallenge] = useState<Captcha | undefined>(initialCaptcha)
+  const [token, setToken] = useState<string | null>(null)
+  const [captchaFailed, setCaptchaFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const password = useRef<HTMLInputElement>(null)
-  const needsCaptcha = error instanceof ApiError && error.code === 'captcha_required'
-  if (needsCaptcha && !captcha.needed) setCaptcha({ needed: true })
-  const message = error && !needsCaptcha ? stepError(error, t) : null
+  const required = error instanceof ApiError && error.code === 'captcha_required' ? captchaRequired.safeParse(error.body).data?.captcha : undefined
+  if (required && required.site_key !== challenge?.site_key) setChallenge(required)
+  const message = error && !required ? stepError(error, t) : null
 
   useEffect(() => {
     if (message) password.current?.focus()
@@ -255,8 +260,10 @@ function PasswordForm({ onStep }: { onStep: (result: LoginStep) => void }) {
     void run('/admin/auth/local', {
       username: String(data.get('username') ?? '').trim(),
       password: String(data.get('password') ?? ''),
-      ...(captcha.token ? { captcha_token: captcha.token } : {}),
+      ...(challenge && token ? { captcha_token: token } : {}),
     })
+    // A CAPTCHA token works once; the widget issues a new one for the next try.
+    if (challenge) setAttempt((n) => n + 1)
   }
 
   return (
@@ -276,19 +283,28 @@ function PasswordForm({ onStep }: { onStep: (result: LoginStep) => void }) {
           aria-describedby={message ? `${id}-pass-error` : undefined}
         />
       </Field>
-      {captcha.needed && (
-        <div role="group" aria-labelledby={`${id}-captcha`} className="grid gap-2 rounded-lg border border-dashed border-border-strong p-3">
+      {challenge && (
+        <div role="group" aria-labelledby={`${id}-captcha`} className="grid gap-2">
           <p id={`${id}-captcha`} className="text-sm font-medium">
             {t('signin.captcha.title')}
           </p>
-          {/* The real page renders the provider's widget (Turnstile or reCAPTCHA) here. */}
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={!!captcha.token} onCheckedChange={(checked) => setCaptcha({ needed: true, token: checked ? 'mock-captcha-token' : undefined })} />
-            {t('signin.captcha.standIn')}
-          </label>
+          {required && <p className="text-sm text-fg-muted">{t('signin.captcha.again')}</p>}
+          {import.meta.env.DEV ? (
+            <label className="flex items-center gap-2 rounded-lg border border-dashed border-border-strong p-3 text-sm">
+              <Checkbox checked={!!token} onCheckedChange={(checked) => setToken(checked ? 'mock-captcha-token' : null)} />
+              {t('mock.captcha')}
+            </label>
+          ) : (
+            <CaptchaWidget challenge={challenge} resetKey={attempt} onToken={setToken} onError={() => setCaptchaFailed(true)} />
+          )}
+          {captchaFailed && (
+            <p role="alert" className="text-sm text-danger">
+              {t('signin.captcha.failed')}
+            </p>
+          )}
         </div>
       )}
-      <Button type="submit" variant="primary" size="lg" className="w-full" disabled={pending || (captcha.needed && !captcha.token)}>
+      <Button type="submit" variant="primary" size="lg" className="w-full" disabled={pending || (!!challenge && !token)}>
         <KeyRound />
         {pending ? t('signin.signingIn') : t('signin.signIn')}
       </Button>

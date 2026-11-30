@@ -1,16 +1,21 @@
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CheckCircle2, MinusCircle } from 'lucide-react'
-import type { GrantRule, LocalUser } from '@/api/schemas'
+import { CheckCircle2, CircleDashed, MinusCircle } from 'lucide-react'
+import { useAccess } from '@/api/queries'
+import type { GrantRule, LocalUser, ProjectRef } from '@/api/schemas'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { callerFor, evaluate, RIGHTS, type Who } from '@/lib/access'
+import { SkeletonList } from '@/components/ui/skeleton'
+import { ErrorState } from '@/components/ui/states'
+import { rightsFromAccess } from '@/lib/access'
+import { errorMessage } from '@/lib/errors'
 import { RIGHT_ICON } from '@/lib/right-icons'
 import { knownTeams } from './audience'
 
 /**
- * "What can X do on project Y?" Lists every right with the grants that give it, evaluated in
- * the browser from the grants document (the Broker has no endpoint for this yet).
+ * "What can X do on project Y?" The Broker evaluates it with its own authorization code
+ * (`GET access`); this panel groups the answer into plain-language rights and names the grants
+ * behind each. `who` uses the API's principal syntax: `user:<username>`, `team:<name>`, `authenticated`.
  */
 export function WhatCanPanel({
   who,
@@ -21,21 +26,21 @@ export function WhatCanPanel({
   users,
   projects,
 }: {
-  who: Who
+  who: string
   project: string
-  onWho: (who: Who) => void
+  onWho: (who: string) => void
   onProject: (project: string) => void
   rules: GrantRule[]
   users: LocalUser[]
-  projects: Array<{ id: string; name: string }>
+  projects: ProjectRef[]
 }) {
   const { t } = useTranslation()
   const uid = useId()
-  const caller = who ? callerFor(who, users) : null
-  const result = caller && project ? evaluate(rules, caller, project) : null
-  const granted = result?.filter((r) => r.grants.length > 0) ?? []
-  const denied = result?.filter((r) => r.grants.length === 0) ?? []
-  const disabledUser = who.startsWith('user:') && users.find((u) => `user:${u.username}` === who)?.enabled === false
+  const access = useAccess(who && project ? who : '', project)
+  const grantName = (id: string) => rules.find((r) => r.id === id)?.name ?? id
+  const rights = access.data ? rightsFromAccess(access.data) : []
+  const granted = rights.filter((r) => r.state !== 'no')
+  const denied = rights.filter((r) => r.state === 'no')
 
   return (
     <div className="grid gap-4">
@@ -63,6 +68,7 @@ export function WhatCanPanel({
               </SelectGroup>
               <SelectGroup>
                 <SelectItem value="authenticated">{t('audience.authenticated')}</SelectItem>
+                <SelectItem value="anonymous">{t('audience.anonymous')}</SelectItem>
               </SelectGroup>
             </SelectContent>
           </Select>
@@ -76,7 +82,7 @@ export function WhatCanPanel({
             <SelectContent>
               {projects.map((p) => (
                 <SelectItem key={p.id} value={p.id}>
-                  {p.name}
+                  {p.name ?? <span className="font-mono text-xs">{p.id}</span>}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -84,34 +90,44 @@ export function WhatCanPanel({
         </div>
       </div>
 
-      {!result ? (
+      {!who || !project ? (
         <p className="text-sm text-fg-muted">{t('whatCan.idle')}</p>
+      ) : access.isPending ? (
+        <SkeletonList rows={4} label={t('common.loading')} />
+      ) : access.isError ? (
+        <ErrorState compact message={errorMessage(access.error, t)} onRetry={() => void access.refetch()} retrying={access.isFetching} />
       ) : (
         <div className="grid gap-3" aria-live="polite">
-          {disabledUser && <p className="rounded-md bg-warning-soft px-3 py-2 text-sm text-fg">{t('whatCan.disabled')}</p>}
+          {!access.data.enabled && <p className="rounded-md bg-warning-soft px-3 py-2 text-sm text-fg">{t('whatCan.disabled')}</p>}
+          {!access.data.known && <p className="text-xs text-fg-muted">{t('whatCan.unknownUser')}</p>}
           {who.startsWith('team:') && <p className="text-xs text-fg-muted">{t('whatCan.teamNote')}</p>}
           {granted.length === 0 ? (
             <p className="rounded-md bg-surface-2 px-3 py-2 text-sm">{t('whatCan.nothing')}</p>
           ) : (
             <ul className="grid gap-2" aria-label={t('whatCan.can')}>
-              {granted.map(({ right, grants }) => {
+              {granted.map(({ right, state, grants }) => {
                 const Icon = RIGHT_ICON[right]
                 return (
                   <li key={right} className="flex items-start gap-2">
-                    <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
+                    {state === 'yes' ? (
+                      <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
+                    ) : (
+                      <CircleDashed aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+                    )}
                     <div className="min-w-0">
                       <p className="flex items-center gap-1.5 text-sm font-medium">
                         <Icon aria-hidden className="size-3.5 text-fg-muted" />
                         {t(`rights.${right}`)}
+                        {state === 'partial' && <span className="font-normal text-fg-muted">({t('whatCan.partly')})</span>}
                       </p>
-                      <p className="text-xs text-fg-muted">{t('whatCan.via', { names: grants.map((g) => g.name).join(', ') })}</p>
+                      <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">{t('whatCan.via', { names: grants.map(grantName).join(', ') })}</p>
                     </div>
                   </li>
                 )
               })}
             </ul>
           )}
-          {denied.length > 0 && denied.length < RIGHTS.length && (
+          {denied.length > 0 && granted.length > 0 && (
             <details className="text-sm">
               <summary className="cursor-pointer text-fg-muted hover:text-fg">{t('whatCan.cannot', { count: denied.length })}</summary>
               <ul className="mt-2 grid gap-1.5">

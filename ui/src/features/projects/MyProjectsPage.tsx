@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Bot, FolderGit2, Globe2, Terminal } from 'lucide-react'
-import { useMyProjects, useProjectNames } from '@/api/queries'
+import { useMyProjects } from '@/api/queries'
 import { Page, PageHeader, SectionTitle } from '@/components/page'
 import { Card } from '@/components/ui/card'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -14,7 +14,6 @@ import { errorMessage } from '@/lib/errors'
 export function MyProjectsPage() {
   const { t } = useTranslation()
   const projects = useMyProjects()
-  const names = useProjectNames()
 
   return (
     <Page>
@@ -47,17 +46,17 @@ export function MyProjectsPage() {
             ) : (
               <ul className="grid gap-3">
                 {[...projects.data.projects]
-                  .sort((a, b) => (names.data?.get(a.id) ?? a.id).localeCompare(names.data?.get(b.id) ?? b.id))
+                  .sort((a, b) => (a.name ? 0 : 1) - (b.name ? 0 : 1) || (a.name ?? a.id).localeCompare(b.name ?? b.id))
                   .map((project) => {
                     const rights = rightsFromCapabilities(project.capabilities)
-                    const name = names.data?.get(project.id)
+                    const name = project.name
                     return (
                       <li key={project.id} id={project.id}>
                         <Card className="p-4">
                           <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
                             <FolderGit2 aria-hidden className="mt-0.5 size-4 shrink-0 text-fg-muted" />
                             <div className="min-w-0 flex-1">
-                              {names.isPending ? <Skeleton className="h-5 w-40" /> : <h3 className="font-semibold">{name ?? t('projects.unnamed')}</h3>}
+                              <h3 className="font-semibold">{name ?? t('projects.unnamed')}</h3>
                               <p className="flex min-w-0 items-center gap-1 text-xs text-fg-muted">
                                 <span className="truncate font-mono">{project.id}</span>
                                 <CopyButton value={project.id} label={t('projects.copyId')} />

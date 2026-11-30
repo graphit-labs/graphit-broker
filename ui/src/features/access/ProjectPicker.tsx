@@ -1,3 +1,4 @@
+import type { ProjectRef } from '@/api/schemas'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, ChevronsUpDown, Globe2, X } from 'lucide-react'
@@ -16,7 +17,7 @@ export function ProjectPicker({
   id: string
   value: string[]
   onChange: (value: string[]) => void
-  projects: Array<{ id: string; name: string }>
+  projects: ProjectRef[]
   invalid?: boolean
 }) {
   const { t } = useTranslation()
@@ -56,9 +57,9 @@ export function ProjectPicker({
               <CommandSeparator className="h-px bg-border" />
               <CommandGroup heading={t('editor.projects')}>
                 {projects.map((p) => (
-                  <CommandItem key={p.id} value={`${p.name} ${p.id}`} onSelect={() => toggle(p.id)}>
+                  <CommandItem key={p.id} value={`${p.name ?? ''} ${p.id}`} onSelect={() => toggle(p.id)}>
                     <Check aria-hidden className={cn(value.includes(p.id) ? '!text-accent' : 'invisible')} />
-                    <span className="truncate">{p.name}</span>
+                    {p.name ? <span className="truncate">{p.name}</span> : <span className="truncate font-mono text-xs">{p.id}</span>}
                   </CommandItem>
                 ))}
               </CommandGroup>

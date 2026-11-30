@@ -4,6 +4,8 @@ import * as s from './schemas'
 
 /* React Query hooks over the Broker admin API. */
 
+const enc = encodeURIComponent
+
 export const loginOptionsQuery = queryOptions({
   queryKey: ['login-options'],
   queryFn: ({ signal }) => get(`${s.API}/login-options`, s.loginOptions, signal),
@@ -17,26 +19,8 @@ export const sessionQuery = queryOptions({
   retry: false,
 })
 
-export function useMyProjects() {
-  return useQuery({ queryKey: ['projects'], queryFn: ({ signal }) => get(`${s.API}/projects`, s.projects, signal) })
-}
-
-/** Project names come from the Hub catalogue; the admin API only knows ids. */
-export function useProjectNames() {
-  return useQuery({
-    queryKey: ['catalog'],
-    queryFn: ({ signal }) => get('/v1/hub/catalog/projects?limit=100', s.catalog, signal),
-    staleTime: 5 * 60_000,
-    select: (data) => new Map(data.projects.map((p) => [p.id, p.name])),
-  })
-}
-
-export function useCatalog() {
-  return useQuery({
-    queryKey: ['catalog'],
-    queryFn: ({ signal }) => get('/v1/hub/catalog/projects?limit=100', s.catalog, signal),
-    staleTime: 5 * 60_000,
-  })
+export function useMyProjects(enabled = true) {
+  return useQuery({ queryKey: ['projects'], queryFn: ({ signal }) => get(`${s.API}/projects`, s.projects, signal), enabled })
 }
 
 export function useGrants(enabled = true) {
@@ -47,31 +31,164 @@ export function useLocalUsers(enabled = true) {
   return useQuery({ queryKey: ['local-users'], queryFn: ({ signal }) => get(`${s.API}/local-users`, s.localUsers, signal), enabled })
 }
 
+/** "What can X do on project Y", evaluated by the Broker's own authorization code. */
+export function useAccess(principal: string, project: string) {
+  return useQuery({
+    queryKey: ['access', principal, project],
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams({ principal })
+      if (project) params.set('project', project)
+      return get(`${s.API}/access?${params}`, s.access, signal)
+    },
+    enabled: !!principal,
+    staleTime: 0,
+  })
+}
+
+/** Who loses what if a grant is removed. */
+export function useImpact(id: string | null) {
+  return useQuery({
+    queryKey: ['impact', id],
+    queryFn: ({ signal }) => get(`${s.API}/grants/${enc(id!)}/impact`, s.impact, signal),
+    enabled: !!id,
+    staleTime: 0,
+  })
+}
+
 export type GrantInput = Omit<s.GrantRule, 'id'> & { id: string }
+
+function grantWritten(client: ReturnType<typeof useQueryClient>, doc: s.Grants) {
+  client.setQueryData(['grants'], doc)
+  void client.invalidateQueries({ queryKey: ['projects'] })
+  void client.invalidateQueries({ queryKey: ['access'] })
+}
 
 /** Create (POST) or replace (PUT) one grant; every write answers with the whole document. */
 export function useSaveGrant() {
   const client = useQueryClient()
   return useMutation({
     mutationFn: ({ rule, create }: { rule: GrantInput; create: boolean }) =>
-      create
-        ? send('POST', `${s.API}/grants`, rule, s.grants)
-        : send('PUT', `${s.API}/grants/${encodeURIComponent(rule.id)}`, rule, s.grants),
-    onSuccess: (doc) => {
-      client.setQueryData(['grants'], doc)
-      void client.invalidateQueries({ queryKey: ['projects'] })
-    },
+      create ? send('POST', `${s.API}/grants`, rule, s.grants) : send('PUT', `${s.API}/grants/${enc(rule.id)}`, rule, s.grants),
+    onSuccess: (doc) => grantWritten(client, doc),
   })
 }
 
 export function useDeleteGrant() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: (id: string) => send('DELETE', `${s.API}/grants/${encodeURIComponent(id)}`, undefined, s.grants),
-    onSuccess: (doc) => {
-      client.setQueryData(['grants'], doc)
-      void client.invalidateQueries({ queryKey: ['projects'] })
+    mutationFn: (id: string) => send('DELETE', `${s.API}/grants/${enc(id)}`, undefined, s.grants),
+    onSuccess: (doc) => grantWritten(client, doc),
+  })
+}
+
+// ── People & services ───────────────────────────────────────────────────────
+
+function useUsersWrite<T>(fn: (input: T) => Promise<unknown>) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['local-users'] })
+      void client.invalidateQueries({ queryKey: ['access'] })
+      void client.invalidateQueries({ queryKey: ['role-assignments'] })
     },
+  })
+}
+
+export const useCreateUser = () => useUsersWrite((input: s.UserInput) => send('POST', `${s.API}/local-users`, input, s.empty))
+export const useUpdateUser = () =>
+  useUsersWrite(({ username, input }: { username: string; input: s.UserInput }) => send('PUT', `${s.API}/local-users/${enc(username)}`, input, s.empty))
+export const useDeleteUser = () => useUsersWrite((username: string) => send('DELETE', `${s.API}/local-users/${enc(username)}`, undefined, s.empty))
+export const useResetMfa = () => useUsersWrite((username: string) => send('POST', `${s.API}/local-users/${enc(username)}/mfa/reset`, undefined, s.empty))
+
+/** The update body that keeps everything about `user` except `patch`. Admin roles survive. */
+export function userInput(user: s.LocalUser, patch: Partial<s.UserInput> = {}): s.UserInput {
+  return {
+    username: user.username,
+    subject: user.subject,
+    kind: user.kind,
+    name: user.name ?? '',
+    email: user.email ?? '',
+    organization: user.organization ?? '',
+    teams: user.teams ?? [],
+    roles: user.roles.filter((r) => r !== 'user'),
+    enabled: user.enabled,
+    ...patch,
+  }
+}
+
+export function useCredentials(username: string | null) {
+  return useQuery({
+    queryKey: ['credentials', username],
+    queryFn: ({ signal }) => get(`${s.API}/local-users/${enc(username!)}/credentials`, s.credentials, signal),
+    enabled: !!username,
+  })
+}
+
+export function useIssueCredential(username: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (input: { scopes?: string[]; expires_in?: number; client_id?: string }) =>
+      send('POST', `${s.API}/local-users/${enc(username)}/credentials`, input, s.issuedCredential),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ['credentials', username] }),
+  })
+}
+
+export function useRevokeCredential(username: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => send('DELETE', `${s.API}/local-users/${enc(username)}/credentials/${enc(id)}`, undefined, s.empty),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ['credentials', username] }),
+  })
+}
+
+// ── Admins ──────────────────────────────────────────────────────────────────
+
+export function useRoles(enabled = true) {
+  return useQuery({ queryKey: ['roles'], queryFn: ({ signal }) => get(`${s.API}/roles`, s.roles, signal), enabled })
+}
+
+export function useAssignments(enabled = true) {
+  return useQuery({ queryKey: ['role-assignments'], queryFn: ({ signal }) => get(`${s.API}/role-assignments`, s.assignments, signal), enabled })
+}
+
+function useRbacWrite<T>(fn: (input: T) => Promise<unknown>) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['roles'] })
+      void client.invalidateQueries({ queryKey: ['role-assignments'] })
+      void client.invalidateQueries({ queryKey: ['local-users'] })
+    },
+  })
+}
+
+export const useAssign = () => useRbacWrite((a: { subject: string; role: string }) => send('POST', `${s.API}/role-assignments`, a, s.empty))
+export const useUnassign = () => useRbacWrite((a: { subject: string; role: string }) => send('DELETE', `${s.API}/role-assignments`, a, s.empty))
+export const useSaveRole = () =>
+  useRbacWrite(({ name, permissions }: { name: string; permissions: string[] }) => send('PUT', `${s.API}/roles/${enc(name)}`, { permissions }, s.empty))
+export const useDeleteRole = () => useRbacWrite((name: string) => send('DELETE', `${s.API}/roles/${enc(name)}`, undefined, s.empty))
+
+// ── Platform & instructions ─────────────────────────────────────────────────
+
+export function useStatus() {
+  return useQuery({ queryKey: ['status'], queryFn: ({ signal }) => get(`${s.API}/status`, s.status, signal), refetchInterval: 30_000 })
+}
+
+export function useConfig(enabled: boolean) {
+  return useQuery({ queryKey: ['config'], queryFn: ({ signal }) => get(`${s.API}/config`, s.config, signal), enabled, staleTime: Infinity })
+}
+
+export function useInstructions() {
+  return useQuery({ queryKey: ['instructions'], queryFn: ({ signal }) => get(`${s.API}/agent-instructions`, s.instructions, signal) })
+}
+
+export function useSaveInstructions() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (doc: s.Instructions) => send('PUT', `${s.API}/agent-instructions`, doc, s.instructions),
+    onSuccess: (doc) => client.setQueryData(['instructions'], doc),
   })
 }
 

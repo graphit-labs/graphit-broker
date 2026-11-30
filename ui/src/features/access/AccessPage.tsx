@@ -1,9 +1,9 @@
 import { useDeferredValue, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { FolderGit2, Globe2, HelpCircle, KeyRound, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
-import { useCatalog, useDeleteGrant, useGrants, useLocalUsers } from '@/api/queries'
-import type { GrantRule, LocalUser } from '@/api/schemas'
+import { ArrowUpCircle, FolderGit2, Globe2, HelpCircle, KeyRound, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
+import { useDeleteGrant, useGrants, useImpact, useLocalUsers } from '@/api/queries'
+import type { GrantRule, LocalUser, ProjectRef } from '@/api/schemas'
 import { useSession } from '@/app/session'
 import { Page, PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
@@ -16,15 +16,16 @@ import { Input } from '@/components/ui/input'
 import { SkeletonList } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { useToast } from '@/components/ui/toast'
-import { allProjects, detectPreset, removalImpact } from '@/lib/access'
+import { allProjects, canUpgrade, detectPreset, rightsFromCapabilityNames } from '@/lib/access'
 import { errorMessage } from '@/lib/errors'
 import { useIsMobile, useIsWide } from '@/lib/use-media'
 import { cn } from '@/lib/utils'
 import { Audience, useAudienceLabel } from './audience'
 import { GrantEditor } from './GrantEditor'
+import { UpgradeGrant } from './UpgradeGrant'
 import { WhatCanPanel } from './WhatCanPanel'
 
-type Project = { id: string; name: string }
+type Project = ProjectRef
 
 /**
  * Access: who can do what, listed per project by name. Grants are edited with presets that
@@ -35,7 +36,6 @@ export function AccessPage() {
   const { can } = useSession()
   const grants = useGrants()
   const users = useLocalUsers(can('users.read'))
-  const catalog = useCatalog()
   const wide = useIsWide()
   const mobile = useIsMobile()
   const [params, setParams] = useSearchParams()
@@ -43,6 +43,7 @@ export function AccessPage() {
   const query = useDeferredValue(filter.trim().toLowerCase())
   const [editing, setEditing] = useState<{ open: boolean; rule?: GrantRule }>({ open: false })
   const [removing, setRemoving] = useState<GrantRule | null>(null)
+  const [upgrading, setUpgrading] = useState<GrantRule | null>(null)
 
   const who = params.get('who') ?? ''
   // On narrow screens the panel is a sheet; a ?who= deep link opens it straight away.
@@ -68,12 +69,11 @@ export function AccessPage() {
 
   const rules = useMemo(() => grants.data?.rules ?? [], [grants.data])
   const people = users.data?.users ?? []
-  const projects: Project[] = useMemo(() => {
-    const known = catalog.data?.projects ?? []
-    const ids = new Set(rules.flatMap((r) => (r.projects ?? []).filter((p) => p !== '*')))
-    const unknown = [...ids].filter((id) => !known.some((p) => p.id === id)).map((id) => ({ id, name: '' }))
-    return [...known].sort((a, b) => a.name.localeCompare(b.name)).concat(unknown)
-  }, [catalog.data, rules])
+  // Named projects first, by name; projects the Hub has no name for keep their id.
+  const projects: Project[] = useMemo(
+    () => [...(grants.data?.projects ?? [])].sort((a, b) => (a.name ? 0 : 1) - (b.name ? 0 : 1) || (a.name ?? a.id).localeCompare(b.name ?? b.id)),
+    [grants.data],
+  )
 
   const label = useAudienceLabel()
   const matches = (rule: GrantRule, project?: Project) =>
@@ -81,7 +81,7 @@ export function AccessPage() {
     rule.name.toLowerCase().includes(query) ||
     label(rule, people).toLowerCase().includes(query) ||
     (rule.principal ?? '').toLowerCase().includes(query) ||
-    (!!project && project.name.toLowerCase().includes(query))
+    (!!project && (project.name ?? project.id).toLowerCase().includes(query))
 
   const everywhere = rules.filter((r) => allProjects(r) && matches(r))
   const groups = projects
@@ -96,7 +96,7 @@ export function AccessPage() {
       onProject={(v) => setParam('on', v)}
       rules={rules}
       users={people}
-      projects={projects.filter((p) => p.name)}
+      projects={projects}
     />
   )
 
@@ -130,7 +130,7 @@ export function AccessPage() {
             <Input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t('access.filter')} aria-label={t('access.filter')} className="pl-8" />
           </div>
 
-          {grants.isPending || catalog.isPending ? (
+          {grants.isPending ? (
             <Card className="p-4">
               <SkeletonList rows={6} label={t('common.loading')} />
             </Card>
@@ -159,7 +159,6 @@ export function AccessPage() {
             </Card>
           ) : (
             <>
-              {catalog.isError && <ErrorState compact message={t('access.namesFailed')} onRetry={() => void catalog.refetch()} />}
               {everywhere.length > 0 && (
                 <ProjectGroup
                   id="project-all"
@@ -171,6 +170,7 @@ export function AccessPage() {
                   canWrite={can('grants.write')}
                   onEdit={(rule) => setEditing({ open: true, rule })}
                   onRemove={setRemoving}
+                  onUpgrade={setUpgrading}
                 />
               )}
               {groups.map(({ project, rules: projectRules }) => (
@@ -186,6 +186,7 @@ export function AccessPage() {
                   canWrite={can('grants.write')}
                   onEdit={(rule) => setEditing({ open: true, rule })}
                   onRemove={setRemoving}
+                  onUpgrade={setUpgrading}
                 />
               ))}
             </>
@@ -215,10 +216,11 @@ export function AccessPage() {
         rule={editing.rule}
         rules={rules}
         users={people}
-        projects={projects.filter((p) => p.name)}
+        projects={projects}
       />
 
-      <RemoveGrant rule={removing} onClose={() => setRemoving(null)} rules={rules} users={people} projects={projects} />
+      <UpgradeGrant rule={upgrading} onClose={() => setUpgrading(null)} />
+      <RemoveGrant rule={removing} onClose={() => setRemoving(null)} users={people} />
     </Page>
   )
 }
@@ -234,6 +236,7 @@ function ProjectGroup({
   highlight,
   onEdit,
   onRemove,
+  onUpgrade,
 }: {
   id: string
   icon: ReactNode
@@ -245,6 +248,7 @@ function ProjectGroup({
   highlight?: boolean
   onEdit: (rule: GrantRule) => void
   onRemove: (rule: GrantRule) => void
+  onUpgrade: (rule: GrantRule) => void
 }) {
   const { t } = useTranslation()
   return (
@@ -260,14 +264,28 @@ function ProjectGroup({
       </CardHeader>
       <ul className="divide-y" aria-label={t('access.grantsFor', { name: title })}>
         {rules.map((rule) => (
-          <GrantRow key={rule.id} rule={rule} users={users} canWrite={canWrite} onEdit={() => onEdit(rule)} onRemove={() => onRemove(rule)} />
+          <GrantRow key={rule.id} rule={rule} users={users} canWrite={canWrite} onEdit={() => onEdit(rule)} onRemove={() => onRemove(rule)} onUpgrade={() => onUpgrade(rule)} />
         ))}
       </ul>
     </Card>
   )
 }
 
-function GrantRow({ rule, users, canWrite, onEdit, onRemove }: { rule: GrantRule; users: LocalUser[]; canWrite: boolean; onEdit: () => void; onRemove: () => void }) {
+function GrantRow({
+  rule,
+  users,
+  canWrite,
+  onEdit,
+  onRemove,
+  onUpgrade,
+}: {
+  rule: GrantRule
+  users: LocalUser[]
+  canWrite: boolean
+  onEdit: () => void
+  onRemove: () => void
+  onUpgrade: () => void
+}) {
   const { t } = useTranslation()
   const { preset, ai } = detectPreset(rule)
   return (
@@ -285,6 +303,12 @@ function GrantRow({ rule, users, canWrite, onEdit, onRemove }: { rule: GrantRule
           <span className="min-w-0 truncate text-sm text-fg-muted" title={rule.name}>
             {rule.name}
           </span>
+          {canWrite && canUpgrade(rule) && (
+            <Button variant="link" size="sm" onClick={onUpgrade} className="text-sm">
+              <ArrowUpCircle />
+              {t('upgrade.action')}
+            </Button>
+          )}
         </div>
       </div>
       {canWrite && (
@@ -299,6 +323,12 @@ function GrantRow({ rule, users, canWrite, onEdit, onRemove }: { rule: GrantRule
               <Pencil />
               {t('access.edit')}
             </DropdownMenuItem>
+            {canUpgrade(rule) && (
+              <DropdownMenuItem onSelect={onUpgrade}>
+                <ArrowUpCircle />
+                {t('upgrade.action')}
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem tone="danger" onSelect={onRemove}>
               <Trash2 />
               {t('access.remove')}
@@ -310,14 +340,14 @@ function GrantRow({ rule, users, canWrite, onEdit, onRemove }: { rule: GrantRule
   )
 }
 
-/** Confirms a removal and states who loses what that no other grant still gives. */
-function RemoveGrant({ rule, onClose, rules, users, projects }: { rule: GrantRule | null; onClose: () => void; rules: GrantRule[]; users: LocalUser[]; projects: Project[] }) {
+/** Confirms a removal and states, from the Broker's own evaluation, who loses what. */
+function RemoveGrant({ rule, onClose, users }: { rule: GrantRule | null; onClose: () => void; users: LocalUser[] }) {
   const { t } = useTranslation()
   const remove = useDeleteGrant()
+  const impact = useImpact(rule?.id ?? null)
   const toast = useToast()
   const label = useAudienceLabel()
-  const impact = rule ? removalImpact(rule, rules, users, projects.map((p) => p.id)) : null
-  const name = (id: string) => projects.find((p) => p.id === id)?.name || id
+  const projectName = (project: ProjectRef | null) => (project ? project.name || project.id : t('remove.everywhere'))
 
   return (
     <ConfirmDialog
@@ -325,7 +355,7 @@ function RemoveGrant({ rule, onClose, rules, users, projects }: { rule: GrantRul
       onOpenChange={(open) => !open && onClose()}
       title={t('remove.title')}
       confirmLabel={t('remove.confirm')}
-      pending={remove.isPending}
+      pending={remove.isPending || impact.isPending}
       onConfirm={() =>
         rule &&
         remove.mutate(rule.id, {
@@ -337,30 +367,38 @@ function RemoveGrant({ rule, onClose, rules, users, projects }: { rule: GrantRul
         })
       }
       impact={
-        rule &&
-        impact && (
+        rule && (
           <div className="grid gap-3">
             <p>
               <span className="font-medium text-fg">{rule.name}</span> — {label(rule, users)}
             </p>
-            {impact.lost.length === 0 ? (
+            {impact.isPending ? (
+              <SkeletonList rows={2} label={t('remove.checking')} />
+            ) : impact.isError ? (
+              <ErrorState compact message={errorMessage(impact.error, t)} onRetry={() => void impact.refetch()} />
+            ) : impact.data.affected.length === 0 ? (
               <p>{t('remove.nothingLost')}</p>
             ) : (
-              <>
-                <p>{t('remove.loses', { who: label(rule, users) })}</p>
-                <ul className="grid max-h-48 gap-2 overflow-y-auto rounded-md bg-surface-2 p-3 text-sm">
-                  {impact.lost.map(({ project, rights }) => (
-                    <li key={project}>
-                      <span className="font-medium text-fg">{name(project)}</span>
-                      <span className="block">{rights.map((r) => t(`rights.${r}`)).join(' · ')}</span>
-                    </li>
-                  ))}
-                </ul>
-              </>
+              <ul className="grid max-h-56 gap-3 overflow-y-auto rounded-md bg-surface-2 p-3 text-sm" aria-label={t('remove.whoLoses')}>
+                {impact.data.affected.map((person) => (
+                  <li key={person.principal}>
+                    <span className="font-medium text-fg">{t('remove.loses', { who: person.label })}</span>
+                    <ul className="mt-1 grid gap-1">
+                      {person.lost.map(({ project, capabilities }) => (
+                        <li key={project?.id ?? '*'}>
+                          <span className={project && !project.name ? 'font-mono text-xs' : undefined}>{projectName(project)}</span>
+                          {': '}
+                          {rightsFromCapabilityNames(capabilities)
+                            .map((r) => t(`rights.${r}`))
+                            .join(' · ')}
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
             )}
-            {impact.people.length > 0 && (
-              <p className="text-sm">{t('remove.people', { count: impact.people.length, names: impact.people.map((u) => u.name ?? u.username).join(', ') })}</p>
-            )}
+            {impact.data && impact.data.unaffected > 0 && <p className="text-sm">{t('remove.unaffected', { count: impact.data.unaffected })}</p>}
           </div>
         )
       }

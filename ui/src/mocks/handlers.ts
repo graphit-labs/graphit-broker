@@ -1,53 +1,50 @@
 import { delay, http, HttpResponse } from 'msw'
-import { API, type GrantRule } from '@/api/schemas'
-import { allProjects, callerFromUser, evaluate, GRANT_ID } from '@/lib/access'
+import { API, type GrantRule, type LocalUser, type UserInput } from '@/api/schemas'
+import { allProjects, GRANT_ID } from '@/lib/access'
 import { mockScenario, mockUser, setMockUser } from './control'
-import {
-  ALL_PERMISSIONS,
-  catalog,
-  grants as seedGrants,
-  PROVIDER_COMMAND,
-  QR_DATA_URL,
-  RECOVERY_CODES,
-  TEST_MFA_CODE,
-  TEST_PASSWORD,
-  USER_PERMISSIONS,
-  users,
-} from './fixtures'
+import { callerFor, callerOf, evaluate } from './evaluate'
+import * as f from './fixtures'
 
 /*
  * Mock Broker for development and tests. Paths, bodies, status codes and shapes follow the
  * real admin API (crates/broker-presence/src/admin*.rs, crates/broker-control/src/admin_*.rs).
  */
 
-const db = { grants: structuredClone(seedGrants), revision: 7 }
+const fresh = () => ({
+  grants: structuredClone(f.grants),
+  users: structuredClone(f.users),
+  credentials: structuredClone(f.credentials),
+  roles: structuredClone(f.roles),
+  assignments: structuredClone(f.assignments),
+  instructions: structuredClone(f.instructions),
+  passwords: new Map<string, string>(),
+})
+let db = fresh()
 const challenges = new Map<string, { username: string; next: 'password-change' | 'mfa' | 'mfa-enrollment' }>()
 
 export function resetMockDb() {
-  db.grants = structuredClone(seedGrants)
-  db.revision = 7
+  db = fresh()
   challenges.clear()
 }
 
 const fail = (status: number, code: string, message: string, extra: Record<string, unknown> = {}) =>
   HttpResponse.json({ error: { code, message }, ...extra }, { status })
+const fieldFail = (code: string, message: string, field: string, reason: string, status = 400) =>
+  HttpResponse.json({ error: { code, message, field, reason } }, { status })
+const noContent = () => new HttpResponse(null, { status: 204 })
 
 async function latency() {
   if (import.meta.env.MODE === 'test') return
   await delay(200 + Math.random() * 350)
 }
 
-function signedIn() {
-  return users.find((u) => u.username === mockUser())
-}
+const signedIn = () => db.users.find((u) => u.username === mockUser())
+const permissionsOf = (username: string) => (db.users.find((u) => u.username === username)?.roles.includes('admin') ? f.ALL_PERMISSIONS : f.USER_PERMISSIONS)
+const isEmpty = () => mockScenario() === 'empty'
 
-function permissionsOf(username: string) {
-  return users.find((u) => u.username === username)?.roles.includes('admin') ? ALL_PERMISSIONS : USER_PERMISSIONS
-}
-
-/** Admin reads: session required, permission required, plus the dev "error" scenario. */
-function admin(permission: string, handler: (req: Request) => Response | Promise<Response>) {
-  return async ({ request }: { request: Request }) => {
+/** Admin reads and writes: session, permission, CSRF on writes, plus the dev "error" scenario. */
+function admin(permission: string, handler: (req: Request, params: Record<string, string>) => Response | Promise<Response>) {
+  return async ({ request, params }: { request: Request; params: Record<string, string | readonly string[] | undefined> }) => {
     await latency()
     const user = signedIn()
     if (!user) return fail(401, 'admin_unauthorized', 'Administrative authentication required')
@@ -58,15 +55,28 @@ function admin(permission: string, handler: (req: Request) => Response | Promise
     if (mockScenario() === 'error' && permission !== 'session.read') {
       return fail(503, 'administration_unavailable', 'Administration is temporarily unavailable')
     }
-    return handler(request)
+    const flat = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, decodeURIComponent(String(v))]))
+    return handler(request, flat)
   }
+}
+const body = async <T,>(request: Request) => ((await request.json().catch(() => ({}))) as T)
+
+// ── Grants ──────────────────────────────────────────────────────────────────
+
+const name = (id: string) => f.catalog.find((p) => p.id === id)?.name
+const ref = (id: string) => ({ id, ...(name(id) ? { name: name(id) } : {}) })
+
+function directory() {
+  const ids = new Set([...f.catalog.map((p) => p.id), ...db.grants.flatMap((r) => (r.projects ?? []).filter((p) => p !== '*'))])
+  return [...ids].sort().map(ref)
 }
 
 const grantsDoc = () => ({
   v: 1,
-  revision: db.revision,
-  updated_at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
-  rules: mockScenario() === 'empty' ? [] : db.grants.map(compact),
+  revision: 7,
+  updated_at: new Date().toISOString(),
+  rules: isEmpty() ? [] : db.grants.map(compact),
+  projects: isEmpty() ? [] : directory(),
 })
 
 /** The Broker omits empty optional fields. */
@@ -80,27 +90,91 @@ function compact(rule: GrantRule): GrantRule {
   return out
 }
 
-function normalize(body: Partial<GrantRule>): GrantRule | null {
+/** Normalizes a grant body, or answers with the field the Broker would name. */
+function normalize(raw: Partial<GrantRule>): GrantRule | Response {
   const list = (v?: string[]) => [...new Set((v ?? []).map((s) => s.trim()).filter(Boolean))].sort()
   const rule: GrantRule = {
-    id: (body.id ?? '').trim(),
-    name: (body.name ?? '').trim(),
-    access: (body.access ?? 'user').toLowerCase() as GrantRule['access'],
-    principal: body.principal?.trim() || undefined,
-    capabilities: list(body.capabilities),
-    projects: list(body.projects),
-    s3_operations: list(body.s3_operations),
-    s3_prefixes: list(body.s3_prefixes),
-    s3_route: body.s3_route?.trim() || undefined,
+    id: (raw.id ?? '').trim(),
+    name: (raw.name ?? '').trim(),
+    access: (raw.access ?? 'user').toLowerCase() as GrantRule['access'],
+    principal: raw.principal?.trim() || undefined,
+    capabilities: list(raw.capabilities),
+    projects: list(raw.projects),
+    s3_operations: list(raw.s3_operations),
+    s3_prefixes: list(raw.s3_prefixes),
+    s3_route: raw.s3_route?.trim() || undefined,
   }
+  const bad = (field: string, reason: string, message: string) => fieldFail('invalid_grant', message, field, reason)
   const needsPrincipal = ['user', 'team', 'organization', 'subject'].includes(rule.access)
-  const ulid = /^[0-9A-HJKMNP-TV-Z]{26}$/
-  if (!GRANT_ID.test(rule.id) || !rule.name || rule.name.length > 256) return null
-  if (rule.capabilities.length === 0) return null
-  if (needsPrincipal !== !!rule.principal) return null
-  if (rule.projects!.some((p) => p !== '*' && !ulid.test(p))) return null
-  if (rule.s3_route && rule.s3_route !== 'primary' && rule.s3_route !== 'archive') return null
+  if (!GRANT_ID.test(rule.id)) return bad('id', 'invalid', 'The grant id is invalid')
+  if (!rule.name) return bad('name', 'required', 'The grant needs a name')
+  if (rule.name.length > 256) return bad('name', 'too_long', 'The grant name is too long')
+  if (rule.capabilities.length === 0) return bad('capabilities', 'required', 'The grant gives nothing')
+  if (needsPrincipal && !rule.principal) return bad('principal', 'required', 'This audience needs a principal')
+  if (!needsPrincipal && rule.principal) return bad('principal', 'not_allowed', 'This audience takes no principal')
+  if (rule.principal?.includes('[')) return bad('principal', 'invalid_pattern', 'The principal is not a valid pattern')
+  if (rule.projects!.some((p) => p !== '*' && !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(p))) return bad('projects', 'invalid_project', 'A project id is invalid')
+  if (rule.s3_prefixes!.some((p) => p.includes('..'))) return bad('s3_prefixes', 'invalid_prefix', 'A storage path is invalid')
+  if (rule.s3_route && rule.s3_route !== 'primary' && rule.s3_route !== 'archive') return bad('s3_route', 'unknown_route', 'The storage route is not configured')
   return rule
+}
+
+function impactOf(id: string) {
+  const rule = db.grants.find((g) => g.id === id)
+  if (!rule) return null
+  const others = db.grants.filter((g) => g.id !== id)
+  const projects: Array<string | null> = allProjects(rule) ? [...directory().map((p) => p.id), null] : (rule.projects ?? [])
+  const lostFor = (caller: ReturnType<typeof callerOf>) => {
+    const lost = projects
+      .map((project) => {
+        const before = evaluate([rule], caller, project).filter((c) => c.allowed && c.capability !== 'embeddings' && c.capability !== 'rerank')
+        const after = new Set(evaluate(others, caller, project).filter((c) => c.allowed).map((c) => c.capability))
+        return { project: project ? ref(project) : null, capabilities: before.map((c) => c.capability).filter((c) => !after.has(c)) }
+      })
+      .filter((e) => e.capabilities.length > 0)
+    const ai = ['embeddings', 'rerank'].filter(
+      (cap) => evaluate([rule], caller, null).find((c) => c.capability === cap)?.allowed && !evaluate(others, caller, null).find((c) => c.capability === cap)?.allowed,
+    )
+    const global = lost.find((e) => e.project === null)
+    if (ai.length && global) global.capabilities.push(...ai)
+    else if (ai.length) lost.push({ project: null, capabilities: ai })
+    return lost
+  }
+  const people = db.users.filter((u) => evaluate([rule], callerOf(u), allProjects(rule) ? null : (rule.projects ?? [])[0] ?? null).some((c) => c.allowed))
+  const affected = people.map((u) => ({ principal: `user:${u.username}`, label: u.name ?? u.username, lost: lostFor(callerOf(u)) })).filter((p) => p.lost.length > 0)
+  if (rule.access !== 'user') {
+    const principal = rule.principal ? `${rule.access}:${rule.principal}` : rule.access
+    const lost = lostFor(callerFor(principal, []).caller)
+    if (lost.length) affected.push({ principal, label: rule.principal ?? rule.access, lost })
+  }
+  return { grant: id, affected, unaffected: people.length - affected.filter((a) => a.principal.startsWith('user:')).length }
+}
+
+// ── People ──────────────────────────────────────────────────────────────────
+
+const adminCount = (except?: string) => db.users.filter((u) => u.username !== except && u.enabled && u.roles.includes('admin')).length
+
+function userFrom(input: UserInput, current?: LocalUser): LocalUser | Response {
+  const bad = (field: string, reason: string) => fieldFail(current ? 'user_update_failed' : 'user_create_failed', 'Could not save local user', field, reason)
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.username ?? '')) return bad('username', 'invalid')
+  if (!input.subject) return bad('subject', 'invalid')
+  if (input.kind === 'service' && input.password) return bad('password', 'not_allowed')
+  if (input.kind === 'human' && (!current || input.password) && (input.password ?? '').length < 15) return bad('password', 'too_short')
+  return {
+    username: input.username,
+    subject: input.subject,
+    kind: input.kind,
+    name: input.name || undefined,
+    email: input.email || undefined,
+    organization: input.organization || undefined,
+    teams: [...new Set(input.teams ?? [])].sort(),
+    roles: [...new Set(['user', ...(input.roles ?? [])])].sort(),
+    enabled: input.enabled ?? true,
+    password_change_required: input.kind === 'human' && (!current || !!input.password || !!input.password_change_required || current.password_change_required),
+    mfa_enabled: current?.mfa_enabled ?? false,
+    created_at: current?.created_at ?? new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  }
 }
 
 export const handlers = [
@@ -112,47 +186,43 @@ export const handlers = [
         { id: 'partner', name: 'Partner SSO' },
       ],
       local: true,
-      captcha: { provider: 'turnstile', site_key: '0x4AAAAAAAmock', action: 'admin-login' },
     })
   }),
 
   http.post('/admin/auth/local', async ({ request }) => {
     await latency()
-    const body = (await request.json().catch(() => null)) as { username?: string; password?: string; captcha_token?: string } | null
-    if (!body?.username || !body.password) return fail(400, 'invalid_request', 'The request is invalid')
-    if (body.username === 'captcha' && !body.captcha_token) {
+    const input = await body<{ username?: string; password?: string; captcha_token?: string }>(request)
+    if (!input.username || !input.password) return fail(400, 'invalid_request', 'The request is invalid')
+    if (input.username === 'captcha' && !input.captcha_token) {
       return fail(403, 'captcha_required', 'Local authentication requires CAPTCHA', {
         captcha: { provider: 'turnstile', site_key: '0x4AAAAAAAmock', action: 'admin-login' },
       })
     }
-    const user = users.find((u) => u.username === body.username)
-    if (!user || body.password !== TEST_PASSWORD || !user.enabled) {
+    const user = db.users.find((u) => u.username === input.username)
+    const password = user ? (db.passwords.get(user.username) ?? f.TEST_PASSWORD) : ''
+    if (!user || input.password !== password || !user.enabled) {
       return fail(401, 'local_login_failed', 'The local Broker credentials or challenge are invalid')
     }
-    if (user.password_change_required) {
+    const step = user.password_change_required ? 'password-change' : user.mfa_enabled ? 'mfa' : null
+    if (step) {
       const token = `chal-${crypto.randomUUID()}`
-      challenges.set(token, { username: user.username, next: 'password-change' })
-      return HttpResponse.json({ status: 'password-change', challenge_token: token })
-    }
-    if (user.mfa_enabled) {
-      const token = `chal-${crypto.randomUUID()}`
-      challenges.set(token, { username: user.username, next: 'mfa' })
-      return HttpResponse.json({ status: 'mfa', challenge_token: token })
+      challenges.set(token, { username: user.username, next: step })
+      return HttpResponse.json({ status: step, challenge_token: token })
     }
     setMockUser(user.username)
-    return new HttpResponse(null, { status: 204 })
+    return noContent()
   }),
 
   http.post('/admin/auth/local/continue', async ({ request }) => {
     await latency()
-    const body = (await request.json().catch(() => null)) as { challenge_token?: string; new_password?: string; code?: string } | null
-    const challenge = body?.challenge_token ? challenges.get(body.challenge_token) : undefined
-    if (!body || !!body.new_password === !!body.code) return fail(400, 'invalid_request', 'The request is invalid')
+    const input = await body<{ challenge_token?: string; new_password?: string; code?: string }>(request)
+    const challenge = input.challenge_token ? challenges.get(input.challenge_token) : undefined
+    if (!!input.new_password === !!input.code) return fail(400, 'invalid_request', 'The request is invalid')
     if (!challenge) return fail(401, 'local_login_step_failed', 'The local Broker credentials or challenge are invalid')
-    challenges.delete(body.challenge_token!)
+    challenges.delete(input.challenge_token!)
     if (challenge.next === 'password-change') {
-      if (!body.new_password || body.new_password.length < 15 || body.new_password === TEST_PASSWORD) {
-        challenges.set(body.challenge_token!, challenge)
+      if (!input.new_password || input.new_password.length < 15 || input.new_password === f.TEST_PASSWORD) {
+        challenges.set(input.challenge_token!, challenge)
         return fail(400, 'local_login_step_failed', 'The new password is invalid or unchanged')
       }
       const token = `chal-${crypto.randomUUID()}`
@@ -162,22 +232,22 @@ export const handlers = [
         challenge_token: token,
         secret: 'JBSWY3DPEHPK3PXP',
         otpauth_uri: `otpauth://totp/Graphit%20Broker:${challenge.username}?secret=JBSWY3DPEHPK3PXP&issuer=Graphit%20Broker`,
-        qr_code_data_url: QR_DATA_URL,
+        qr_code_data_url: f.QR_DATA_URL,
       })
     }
-    if (body.code !== TEST_MFA_CODE) {
-      challenges.set(body.challenge_token!, challenge)
+    if (input.code !== f.TEST_MFA_CODE) {
+      challenges.set(input.challenge_token!, challenge)
       return fail(401, 'local_login_step_failed', 'The local Broker credentials or challenge are invalid')
     }
     setMockUser(challenge.username)
-    if (challenge.next === 'mfa-enrollment') return HttpResponse.json({ status: 'complete', recovery_codes: RECOVERY_CODES })
-    return new HttpResponse(null, { status: 204 })
+    if (challenge.next === 'mfa-enrollment') return HttpResponse.json({ status: 'complete', recovery_codes: f.RECOVERY_CODES })
+    return noContent()
   }),
 
   http.post('/admin/auth/logout', async () => {
     await latency()
     setMockUser('')
-    return new HttpResponse(null, { status: 204 })
+    return noContent()
   }),
 
   http.get(
@@ -202,68 +272,240 @@ export const handlers = [
   http.get(
     `${API}/projects`,
     admin('projects.read', () => {
-      const user = signedIn()!
-      const caller = callerFromUser(user)
-      const rules = mockScenario() === 'empty' ? [] : db.grants
-      const items = catalog
-        .map((p) => {
-          const hub = evaluate(rules, caller, p.id).find((e) => e.right === 'hub')!.grants
-          return { id: p.id, capabilities: [...new Set(hub.flatMap((r) => r.capabilities))].sort() }
-        })
-        .filter((p) => p.capabilities.length > 0)
-      const all = rules.some((r) => allProjects(r) && evaluate([r], caller, catalog[0]!.id).find((e) => e.right === 'hub')!.grants.length > 0)
-      return HttpResponse.json({ projects: items, all_projects: all, authorization_revision: db.revision, provider_command: PROVIDER_COMMAND })
+      const caller = callerOf(signedIn()!)
+      const rules = isEmpty() ? [] : db.grants
+      const reached = rules.filter((r) => evaluate([r], caller, null).some((c) => c.capability === 'hub' && c.allowed) || ((r.projects ?? []).length > 0 && evaluate([r], caller, r.projects![0]!).some((c) => c.capability === 'hub' && c.allowed)))
+      const ids = new Set(reached.flatMap((r) => (r.projects ?? []).filter((p) => p !== '*')))
+      const items = [...ids].sort().map((id) => ({ ...ref(id), capabilities: [...new Set(reached.filter((r) => r.projects?.includes(id)).flatMap((r) => r.capabilities))].sort() }))
+      return HttpResponse.json({ projects: items, all_projects: reached.some(allProjects), authorization_revision: 7, provider_command: f.PROVIDER_COMMAND })
     }),
   ),
-
-  // Real Hub endpoint. It accepts Broker JWTs and local bearers, not the admin cookie (open question).
-  http.get('/v1/hub/catalog/projects', async ({ request }) => {
-    await latency()
-    const url = new URL(request.url)
-    const prefix = url.searchParams.get('name_prefix')?.toLowerCase()
-    const id = url.searchParams.get('id')
-    const projects = catalog.filter((p) => (!prefix || p.name.startsWith(prefix)) && (!id || p.id === id))
-    return HttpResponse.json({ projects })
-  }),
 
   http.get(`${API}/grants`, admin('grants.read', () => HttpResponse.json(grantsDoc()))),
 
   http.post(
     `${API}/grants`,
     admin('grants.write', async (request) => {
-      const rule = normalize((await request.json().catch(() => ({}))) as Partial<GrantRule>)
-      if (!rule) return fail(400, 'invalid_grant', 'Invalid resource grant')
-      if (db.grants.some((g) => g.id === rule.id)) return fail(400, 'grant_write_failed', 'The grant could not be written')
+      const rule = normalize(await body<Partial<GrantRule>>(request))
+      if (rule instanceof Response) return rule
+      if (db.grants.some((g) => g.id === rule.id)) return fieldFail('grant_write_failed', 'Resource grant write failed', 'id', 'taken')
       db.grants.push(rule)
-      db.revision++
       return HttpResponse.json(grantsDoc(), { status: 201 })
     }),
   ),
 
   http.put(
     `${API}/grants/:id`,
-    admin('grants.write', async (request) => {
-      const id = decodeURIComponent(new URL(request.url).pathname.split('/').pop()!)
-      const rule = normalize({ ...((await request.json().catch(() => ({}))) as Partial<GrantRule>), id })
+    admin('grants.write', async (request, { id }) => {
+      const rule = normalize({ ...(await body<Partial<GrantRule>>(request)), id })
+      if (rule instanceof Response) return rule
       const index = db.grants.findIndex((g) => g.id === id)
-      if (!rule) return fail(400, 'invalid_grant', 'Invalid resource grant')
-      if (index < 0) return fail(400, 'grant_write_failed', 'The grant could not be written')
+      if (index < 0) return fieldFail('grant_write_failed', 'Resource grant write failed', 'id', 'not_found')
       db.grants[index] = rule
-      db.revision++
       return HttpResponse.json(grantsDoc())
     }),
   ),
 
   http.delete(
     `${API}/grants/:id`,
-    admin('grants.write', (request) => {
-      const id = decodeURIComponent(new URL(request.url).pathname.split('/').pop()!)
-      if (!db.grants.some((g) => g.id === id)) return fail(400, 'grant_write_failed', 'The grant could not be written')
+    admin('grants.write', (_request, { id }) => {
+      if (!db.grants.some((g) => g.id === id)) return fieldFail('grant_write_failed', 'Resource grant write failed', 'id', 'not_found')
       db.grants = db.grants.filter((g) => g.id !== id)
-      db.revision++
       return HttpResponse.json(grantsDoc())
     }),
   ),
 
-  http.get(`${API}/local-users`, admin('users.read', () => HttpResponse.json({ users: mockScenario() === 'empty' ? [] : users }))),
+  http.get(
+    `${API}/grants/:id/impact`,
+    admin('grants.read', (_request, { id }) => {
+      const impact = impactOf(id!)
+      return impact ? HttpResponse.json(impact) : fail(404, 'grant_not_found', 'Resource grant not found')
+    }),
+  ),
+
+  http.get(
+    `${API}/access`,
+    admin('grants.read', (request) => {
+      const url = new URL(request.url)
+      const principal = url.searchParams.get('principal') ?? ''
+      const project = url.searchParams.get('project')
+      if (!principal) return fieldFail('invalid_request', 'A principal is required', 'principal', 'required')
+      const { caller, user } = callerFor(principal, db.users)
+      return HttpResponse.json({
+        principal,
+        project: project ? ref(project) : null,
+        known: !principal.startsWith('user:') || !!user,
+        enabled: user?.enabled ?? true,
+        capabilities: evaluate(isEmpty() ? [] : db.grants, caller, project),
+      })
+    }),
+  ),
+
+  http.get(`${API}/local-users`, admin('users.read', () => HttpResponse.json({ users: isEmpty() ? [] : db.users }))),
+
+  http.post(
+    `${API}/local-users`,
+    admin('users.write', async (request) => {
+      const input = await body<UserInput>(request)
+      const user = userFrom({ ...input, kind: input.kind ?? 'human' })
+      if (user instanceof Response) return user
+      if (db.users.some((u) => u.username === user.username)) return fieldFail('user_create_failed', 'Could not create local user', 'username', 'taken')
+      db.users.push(user)
+      if (input.password) db.passwords.set(user.username, input.password)
+      return new HttpResponse(null, { status: 201 })
+    }),
+  ),
+
+  http.put(
+    `${API}/local-users/:username`,
+    admin('users.write', async (request, { username }) => {
+      const index = db.users.findIndex((u) => u.username === username)
+      if (index < 0) return fieldFail('user_update_failed', 'Could not update local user', 'username', 'not_found')
+      const current = db.users[index]!
+      const input = await body<UserInput>(request)
+      const user = userFrom(input, current)
+      if (user instanceof Response) return user
+      const losesAdmin = current.roles.includes('admin') && (!user.enabled || !user.roles.includes('admin'))
+      if (losesAdmin && adminCount(current.username) === 0) {
+        return fieldFail('user_update_failed', 'Could not update local user', user.enabled ? 'roles' : 'enabled', 'last_admin')
+      }
+      db.users[index] = user
+      if (input.password) db.passwords.set(user.username, input.password)
+      return noContent()
+    }),
+  ),
+
+  http.delete(
+    `${API}/local-users/:username`,
+    admin('users.write', (_request, { username }) => {
+      const user = db.users.find((u) => u.username === username)
+      if (!user) return fieldFail('user_delete_failed', 'Could not delete local user', 'username', 'not_found')
+      if (user.roles.includes('admin') && adminCount(user.username) === 0) return fieldFail('user_delete_failed', 'Could not delete local user', 'username', 'last_admin')
+      db.users = db.users.filter((u) => u !== user)
+      return noContent()
+    }),
+  ),
+
+  http.post(
+    `${API}/local-users/:username/mfa/reset`,
+    admin('users.write', (_request, { username }) => {
+      const user = db.users.find((u) => u.username === username)
+      if (!user || user.kind !== 'human') return fail(400, 'mfa_reset_failed', 'Could not reset local MFA')
+      user.mfa_enabled = false
+      return noContent()
+    }),
+  ),
+
+  http.get(
+    `${API}/local-users/:username/credentials`,
+    admin('users.read', (_request, { username }) => {
+      const user = db.users.find((u) => u.username === username)
+      if (!user || user.kind !== 'service') return fail(404, 'service_identity_not_found', 'Service identity does not exist')
+      return HttpResponse.json({ credentials: db.credentials.filter((c) => c.client_id === username || username === 'ci-bot') })
+    }),
+  ),
+
+  http.post(
+    `${API}/local-users/:username/credentials`,
+    admin('users.write', async (request, { username }) => {
+      const user = db.users.find((u) => u.username === username)
+      if (!user || user.kind !== 'service') return fieldFail('service_identity_not_found', 'Service identity does not exist', 'username', 'not_found', 404)
+      if (!user.enabled) return fieldFail('credential_create_failed', 'Could not create service credential', 'username', 'disabled')
+      const input = await body<{ expires_in?: number; scopes?: string[]; client_id?: string }>(request)
+      const seconds = input.expires_in || 90 * 86400
+      if (seconds < 3600 || seconds > 365 * 86400) return fieldFail('invalid_credential', 'Invalid service credential request', 'expires_in', 'out_of_range')
+      const id = crypto.randomUUID().replaceAll('-', '').slice(0, 16)
+      const expires_at = new Date(Date.now() + seconds * 1000).toISOString()
+      const scopes = [...new Set(input.scopes ?? [])].sort()
+      db.credentials.push({ id, client_id: input.client_id || user.username, scopes, created_at: new Date().toISOString(), expires_at })
+      return HttpResponse.json({ id, token: `gb_sc_${crypto.randomUUID().replaceAll('-', '')}`, token_type: 'Bearer', expires_at, scopes }, { status: 201 })
+    }),
+  ),
+
+  http.delete(
+    `${API}/local-users/:username/credentials/:id`,
+    admin('users.write', (_request, { id }) => {
+      const credential = db.credentials.find((c) => c.id === id && !c.revoked_at)
+      if (!credential) return fail(400, 'credential_revoke_failed', 'Could not revoke service credential')
+      credential.revoked_at = new Date().toISOString()
+      return noContent()
+    }),
+  ),
+
+  http.get(`${API}/roles`, admin('roles.read', () => HttpResponse.json({ roles: db.roles, actions: f.ALL_PERMISSIONS }))),
+
+  http.put(
+    `${API}/roles/:name`,
+    admin('roles.write', async (request, { name: role }) => {
+      if (role === 'admin' || role === 'user') return fieldFail('invalid_role', 'Invalid system role definition', 'name', 'builtin')
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(role!)) return fieldFail('invalid_role', 'Invalid system role definition', 'name', 'invalid')
+      const { permissions = [] } = await body<{ permissions?: string[] }>(request)
+      if (permissions.length === 0) return fieldFail('invalid_role', 'Invalid system role definition', 'permissions', 'required')
+      if (permissions.some((p) => !f.ALL_PERMISSIONS.includes(p))) return fieldFail('invalid_role', 'Invalid system role definition', 'permissions', 'invalid')
+      db.roles = [...db.roles.filter((r) => r.name !== role), { name: role!, permissions: [...new Set(permissions)].sort() }].sort((a, b) => a.name.localeCompare(b.name))
+      return noContent()
+    }),
+  ),
+
+  http.delete(
+    `${API}/roles/:name`,
+    admin('roles.write', (_request, { name: role }) => {
+      if (role === 'admin' || role === 'user') return fieldFail('role_delete_failed', 'Could not delete system role', 'name', 'builtin')
+      if (!db.roles.some((r) => r.name === role)) return fieldFail('role_delete_failed', 'Could not delete system role', 'name', 'not_found')
+      db.roles = db.roles.filter((r) => r.name !== role)
+      db.assignments = db.assignments.filter((a) => a.role !== role)
+      return noContent()
+    }),
+  ),
+
+  http.get(
+    `${API}/role-assignments`,
+    admin('roles.read', () => HttpResponse.json({ bootstrap_only: db.assignments.length === 0, assignments: db.assignments })),
+  ),
+
+  http.post(
+    `${API}/role-assignments`,
+    admin('roles.write', async (request) => {
+      const { subject = '', role = '' } = await body<{ subject?: string; role?: string }>(request)
+      if (!subject.trim()) return fieldFail('assignment_failed', 'System role assignment failed', 'subject', 'invalid')
+      if (!db.roles.some((r) => r.name === role)) return fieldFail('assignment_failed', 'System role assignment failed', 'role', 'not_found')
+      if (!db.assignments.some((a) => a.subject === subject && a.role === role)) db.assignments.push({ subject, role, created_at: new Date().toISOString() })
+      const user = db.users.find((u) => `local|${u.subject}` === subject)
+      if (user && !user.roles.includes(role)) user.roles = [...user.roles, role].sort()
+      return noContent()
+    }),
+  ),
+
+  http.delete(
+    `${API}/role-assignments`,
+    admin('roles.write', async (request) => {
+      const { subject = '', role = '' } = await body<{ subject?: string; role?: string }>(request)
+      if (role === 'admin' && db.assignments.filter((a) => a.role === 'admin' && a.subject !== subject).length === 0) {
+        return fieldFail('assignment_failed', 'System role assignment failed', 'subject', 'last_admin')
+      }
+      db.assignments = db.assignments.filter((a) => !(a.subject === subject && a.role === role))
+      const user = db.users.find((u) => `local|${u.subject}` === subject)
+      if (user) user.roles = user.roles.filter((r) => r !== role)
+      return noContent()
+    }),
+  ),
+
+  http.get(`${API}/status`, admin('configuration.read', () => HttpResponse.json(f.status()))),
+  http.get(`${API}/config`, admin('configuration.read', () => HttpResponse.json({ source: 'deployment', restart_required: true, yaml: f.CONFIG_YAML }))),
+
+  http.get(`${API}/agent-instructions`, admin('configuration.read', () => HttpResponse.json(isEmpty() ? { templates: {} } : db.instructions))),
+  http.put(
+    `${API}/agent-instructions`,
+    admin('configuration.read', async (request) => {
+      if (!signedIn()!.roles.includes('admin')) return fail(403, 'instructions_forbidden', 'access denied')
+      const doc = await body<typeof db.instructions>(request)
+      const bad = Object.keys(doc.templates ?? {}).find((p) => !p.endsWith('.md') || p.startsWith('defaults/') || p.split('/').some((s) => !s || s === '..'))
+      if (bad) return fail(400, 'invalid_instruction_template', 'invalid instruction template path')
+      if (Object.values(doc.templates).some((d) => d.enabled && d.markdown.includes('{%') && !d.markdown.includes('%}'))) {
+        return fail(400, 'invalid_instruction_syntax', 'invalid instruction template syntax')
+      }
+      db.instructions = doc
+      return HttpResponse.json(doc)
+    }),
+  ),
 ]

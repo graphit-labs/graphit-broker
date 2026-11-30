@@ -1,9 +1,12 @@
 import { createBrowserRouter, Navigate, type RouteObject } from 'react-router'
 import { AppShell } from '@/components/shell/AppShell'
-import { ComingSoon } from '@/features/ComingSoon'
 import { NotFound, RouteError } from '@/features/RouteError'
 import { MyProjectsPage } from '@/features/projects/MyProjectsPage'
 import { AccessPage } from '@/features/access/AccessPage'
+import { AdminsPage } from '@/features/admins/AdminsPage'
+import { InstructionsPage } from '@/features/instructions/InstructionsPage'
+import { PeoplePage } from '@/features/people/PeoplePage'
+import { PlatformPage } from '@/features/platform/PlatformPage'
 import { NAV, visibleNav, type NavArea } from './nav'
 import { useSession } from './session'
 
@@ -27,10 +30,10 @@ export const routes: RouteObject[] = [
       { index: true, element: <Home /> },
       { path: 'projects', element: <Gate area="projects"><MyProjectsPage /></Gate> },
       { path: 'access', element: <Gate area="access"><AccessPage /></Gate> },
-      { path: 'people', element: <Gate area="people"><ComingSoon area="people" /></Gate> },
-      { path: 'admins', element: <Gate area="admins"><ComingSoon area="admins" /></Gate> },
-      { path: 'platform', element: <Gate area="platform"><ComingSoon area="platform" /></Gate> },
-      { path: 'instructions', element: <Gate area="instructions"><ComingSoon area="instructions" /></Gate> },
+      { path: 'people/:username?', element: <Gate area="people"><PeoplePage /></Gate> },
+      { path: 'admins', element: <Gate area="admins"><AdminsPage /></Gate> },
+      { path: 'platform', element: <Gate area="platform"><PlatformPage /></Gate> },
+      { path: 'instructions', element: <Gate area="instructions"><InstructionsPage /></Gate> },
       { path: '*', element: <NotFound /> },
     ],
   },

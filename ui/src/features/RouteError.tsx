@@ -14,7 +14,7 @@ export function NotFound() {
         title={t('notFound.title')}
         action={
           <Button asChild variant="secondary">
-            <Link to="/">{t('soon.back')}</Link>
+            <Link to="/">{t('notFound.back')}</Link>
           </Button>
         }
       >

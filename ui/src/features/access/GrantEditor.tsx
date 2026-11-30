@@ -2,9 +2,8 @@ import { useId, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Collapsible } from 'radix-ui'
 import { AlertTriangle, Check, ChevronRight, ChevronsUpDown } from 'lucide-react'
-import { ApiError } from '@/api/client'
 import { useSaveGrant } from '@/api/queries'
-import type { GrantRule, LocalUser } from '@/api/schemas'
+import type { GrantRule, LocalUser, ProjectRef } from '@/api/schemas'
 import { Button } from '@/components/ui/button'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { Sheet } from '@/components/ui/dialog'
@@ -16,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Checkbox, Switch } from '@/components/ui/switch'
 import { useToast } from '@/components/ui/toast'
 import { AI_CAPS, CAPABILITY_GROUPS, detectPreset, GRANT_ID, grantId, presetGrant, S3_OPS, type PresetId } from '@/lib/access'
-import { errorMessage } from '@/lib/errors'
+import { errorMessage, fieldError, isFieldError } from '@/lib/errors'
 import { useIsMobile } from '@/lib/use-media'
 import { cn } from '@/lib/utils'
 import { knownTeams, useAudienceLabel } from './audience'
@@ -70,7 +69,7 @@ export function GrantEditor({
   rule?: GrantRule
   rules: GrantRule[]
   users: LocalUser[]
-  projects: Array<{ id: string; name: string }>
+  projects: ProjectRef[]
 }) {
   const { t } = useTranslation()
   const mobile = useIsMobile()
@@ -97,7 +96,7 @@ function EditorForm({
   rule?: GrantRule
   rules: GrantRule[]
   users: LocalUser[]
-  projects: Array<{ id: string; name: string }>
+  projects: ProjectRef[]
   onDone: () => void
 }) {
   const { t } = useTranslation()
@@ -130,9 +129,17 @@ function EditorForm({
     name: !name.trim() ? t('editor.errors.name') : null,
     id: !GRANT_ID.test(id) ? t('editor.errors.id') : creating && taken.includes(id) ? t('editor.errors.idTaken') : null,
   }
-  const show = (key: keyof typeof errors) => (submitted ? errors[key] : null)
+  // Local checks first; then whatever the Broker refused, next to the field it names.
+  const server = (field: string) => fieldError(save.error, field, t)
+  const show = (key: keyof typeof errors) => (submitted ? errors[key] : null) ?? server(key)
+  const [advancedOpen, setAdvancedOpen] = useState(detected.preset === 'custom')
+  const advancedError = ['id', 's3_operations', 's3_prefixes', 's3_route'].some((f) => server(f)) || (submitted && !!errors.id)
 
-  const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }))
+  const set = (patch: Partial<Draft>) => {
+    // A refusal describes the old values; editing clears it until the next save.
+    if (save.isError) save.reset()
+    setDraft((d) => ({ ...d, ...patch }))
+  }
   const choosePreset = (preset: PresetId) => set(presetGrant(preset, ai))
   const toggleAi = (on: boolean) =>
     set({ capabilities: on ? [...new Set([...draft.capabilities, ...AI_CAPS])].sort() : draft.capabilities.filter((c) => !AI_CAPS.includes(c)) })
@@ -203,6 +210,11 @@ function EditorForm({
                 </SelectContent>
               </Select>
               <p className="text-xs text-fg-muted">{t(`editor.audienceHelp.${draft.access}`, { defaultValue: '' })}</p>
+              {server('access') && (
+                <p role="alert" className="text-sm text-danger">
+                  {server('access')}
+                </p>
+              )}
             </div>
           )}
           {needsPrincipal && (
@@ -304,7 +316,7 @@ function EditorForm({
         </Field>
 
         {/* Advanced: raw capabilities and storage details */}
-        <Collapsible.Root defaultOpen={detected.preset === 'custom' || !!show('id')}>
+        <Collapsible.Root open={advancedOpen || advancedError} onOpenChange={setAdvancedOpen}>
           <Collapsible.Trigger className="group flex items-center gap-1.5 text-sm font-semibold text-fg-muted hover:text-fg">
             <ChevronRight aria-hidden className="size-4 transition-transform group-data-[state=open]:rotate-90" />
             {t('editor.advanced')}
@@ -342,7 +354,7 @@ function EditorForm({
                 </p>
               )}
             </fieldset>
-            <fieldset className="grid gap-1.5">
+            <fieldset className="grid gap-1.5" aria-invalid={!!server('s3_operations') || undefined}>
               <legend className="mb-1 text-sm font-medium">{t('editor.storageOps')}</legend>
               <div className="flex flex-wrap gap-x-4 gap-y-2">
                 {S3_OPS.map((op) => (
@@ -352,9 +364,15 @@ function EditorForm({
                   </label>
                 ))}
               </div>
-              <p className="text-xs text-fg-muted">{t('editor.storageOpsHint')}</p>
+              {server('s3_operations') ? (
+                <p role="alert" className="text-sm text-danger">
+                  {server('s3_operations')}
+                </p>
+              ) : (
+                <p className="text-xs text-fg-muted">{t('editor.storageOpsHint')}</p>
+              )}
             </fieldset>
-            <Field id={`${uid}-prefixes`} label={t('editor.prefixes')} hint={t('editor.prefixesHint')}>
+            <Field id={`${uid}-prefixes`} label={t('editor.prefixes')} hint={t('editor.prefixesHint')} error={server('s3_prefixes')}>
               <Textarea
                 id={`${uid}-prefixes`}
                 value={draft.s3_prefixes}
@@ -362,11 +380,19 @@ function EditorForm({
                 rows={2}
                 className="font-mono text-sm"
                 placeholder="v1/projects/{project}/hub"
-                aria-describedby={`${uid}-prefixes-hint`}
+                aria-invalid={!!server('s3_prefixes') || undefined}
+                aria-describedby={server('s3_prefixes') ? `${uid}-prefixes-error` : `${uid}-prefixes-hint`}
               />
             </Field>
-            <Field id={`${uid}-route`} label={t('editor.route')} hint={t('editor.routeHint')}>
-              <Input id={`${uid}-route`} value={draft.s3_route} onChange={(e) => set({ s3_route: e.target.value })} className="font-mono" aria-describedby={`${uid}-route-hint`} />
+            <Field id={`${uid}-route`} label={t('editor.route')} hint={t('editor.routeHint')} error={server('s3_route')}>
+              <Input
+                id={`${uid}-route`}
+                value={draft.s3_route}
+                onChange={(e) => set({ s3_route: e.target.value })}
+                className="font-mono"
+                aria-invalid={!!server('s3_route') || undefined}
+                aria-describedby={server('s3_route') ? `${uid}-route-error` : `${uid}-route-hint`}
+              />
             </Field>
           </Collapsible.Content>
         </Collapsible.Root>
@@ -378,15 +404,7 @@ function EditorForm({
             <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-danger" />
             <div>
               <p className="font-medium">{t('editor.refused')}</p>
-              {save.error instanceof ApiError && save.error.code === 'invalid_grant' ? (
-                <ul className="mt-1 list-disc pl-4 text-fg-muted">
-                  <li>{t('editor.causes.route')}</li>
-                  <li>{t('editor.causes.prefix')}</li>
-                  <li>{t('editor.causes.principal')}</li>
-                </ul>
-              ) : (
-                <p className="text-fg-muted">{errorMessage(save.error, t)}</p>
-              )}
+              <p className="text-fg-muted">{isFieldError(save.error) ? t('editor.fixErrors') : errorMessage(save.error, t)}</p>
             </div>
           </div>
         )}

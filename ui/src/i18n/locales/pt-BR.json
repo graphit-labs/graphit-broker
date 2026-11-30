@@ -24,7 +24,13 @@
     "grant_write_failed": "O acesso não pôde ser salvo: outro acesso pode já usar este ID, ou ele foi removido nesse meio-tempo.",
     "projects_read_failed": "Seus projetos não puderam ser lidos agora.",
     "grants_read_failed": "Os acessos não puderam ser lidos agora.",
-    "users_read_failed": "A lista de pessoas não pôde ser lida agora."
+    "users_read_failed": "A lista de pessoas não pôde ser lida agora.",
+    "invalid_instruction_template": "Esse caminho de modelo não é aceito.",
+    "invalid_instruction_syntax": "O modelo tem um erro de sintaxe. Confira se toda tag e variável está fechada.",
+    "instruction_document_too_large": "As instruções passam do limite do Broker (512 KiB no total).",
+    "instructions_forbidden": "Só administradores podem alterar as instruções de agentes.",
+    "service_identity_not_found": "Este serviço não existe mais.",
+    "credentials_read_failed": "Os tokens não puderam ser lidos agora."
   },
   "session": {
     "failed": "O console não conseguiu iniciar"
@@ -41,7 +47,15 @@
     "instructions": "Instruções dos agentes",
     "more": "Mais",
     "collapse": "Recolher menu",
-    "expand": "Expandir menu"
+    "expand": "Expandir menu",
+    "short": {
+      "projects": "Projetos",
+      "access": "Acesso",
+      "people": "Pessoas",
+      "admins": "Admins",
+      "platform": "Status",
+      "instructions": "Instruções"
+    }
   },
   "prefs": {
     "theme": "Tema",
@@ -105,7 +119,8 @@
     },
     "captcha": {
       "title": "Confirme que você é uma pessoa",
-      "standIn": "Não sou um robô (substituto da verificação real nesta prévia)"
+      "again": "Conclua a verificação e entre de novo.",
+      "failed": "A verificação não carregou ou falhou. Recarregue a página e tente de novo."
     },
     "newPassword": {
       "title": "Escolha uma nova senha",
@@ -235,7 +250,6 @@
     "edit": "Editar",
     "remove": "Remover",
     "error": "Os acessos não carregaram",
-    "namesFailed": "Os nomes dos projetos não carregaram, então alguns aparecem só com o ID.",
     "noMatch": "Nada corresponde a “{{query}}”",
     "empty": {
       "title": "Ninguém tem acesso ainda",
@@ -307,11 +321,6 @@
     "created": "Acesso concedido",
     "saved": "Acesso atualizado",
     "refused": "O Broker recusou este acesso",
-    "causes": {
-      "route": "A rota de armazenamento não está configurada, ou não existe rota padrão.",
-      "prefix": "Um caminho de armazenamento usa caracteres ou marcadores que o Broker não aceita.",
-      "principal": "O nome tem caracteres que o Broker não aceita."
-    },
     "fixErrors": "Corrija primeiro os campos destacados.",
     "errors": {
       "principal": {
@@ -341,7 +350,9 @@
     "cannot_one": "{{count}} coisa que não podem fazer",
     "cannot_other": "{{count}} coisas que não podem fazer",
     "disabled": "Esta conta está desligada, então não pode entrar e nenhum destes direitos se aplica.",
-    "teamNote": "Mostra o que os acessos da equipe dão. Membros podem ter mais por acessos próprios."
+    "teamNote": "Mostra o que os acessos da equipe dão. Membros podem ter mais por acessos próprios.",
+    "partly": "alguns módulos",
+    "unknownUser": "Não é uma conta local: verificado só pelo nome de usuário, como para quem entra com login único. Times e organização podem dar mais."
   },
   "remove": {
     "title": "Remover este acesso?",
@@ -350,19 +361,395 @@
     "failed": "O acesso não foi removido",
     "nothingLost": "Ninguém perde nada: outros acessos ainda dão os mesmos direitos.",
     "loses": "{{who}} vai perder:",
-    "people_one": "Afeta {{count}} conta: {{names}}.",
-    "people_other": "Afeta {{count}} contas: {{names}}."
-  },
-  "soon": {
-    "people": "Adicione pessoas com senha temporária, adicione serviços e gerencie seus tokens, desligue contas, redefina o MFA e filtre por configuração pendente.",
-    "admins": "Dê e retire papéis de administrador e gerencie papéis personalizados em um painel lateral.",
-    "platform": "Métodos de entrada, rotas de armazenamento, modelos de embeddings e de reordenação, presença e instâncias ativas, com a configuração bruta como alternativa.",
-    "instructions": "Substituições, para toda a organização, das instruções que os agentes do Graphit sincronizam, escolhidas da lista de modelos válidos.",
-    "note": "Chega na fase de construção.",
-    "back": "Voltar para o console"
+    "checking": "Verificando quem perde o quê",
+    "whoLoses": "Quem perde o quê",
+    "everywhere": "Todos os outros projetos",
+    "unaffected_one": "Mais {{count}} conta mantém os mesmos direitos por outros acessos.",
+    "unaffected_other": "Mais {{count}} contas mantêm os mesmos direitos por outros acessos."
   },
   "notFound": {
     "title": "Esta página não existe",
-    "body": "O link pode estar desatualizado, ou sua conta não pode abrir esta área."
+    "body": "O link pode estar desatualizado, ou sua conta não pode abrir esta área.",
+    "back": "Voltar ao console"
+  },
+  "fieldErrors": {
+    "required": "Campo obrigatório.",
+    "invalid": "Este valor não é aceito.",
+    "too_long": "Está longo demais.",
+    "too_short": "Use pelo menos 15 caracteres.",
+    "taken": "Já está em uso.",
+    "not_found": "Isto não existe mais. Recarregue e tente de novo.",
+    "not_allowed": "Deixe em branco para este tipo de registro.",
+    "invalid_pattern": "Este padrão não é válido. Confira colchetes e chaves.",
+    "invalid_project": "Um ID de projeto não é válido.",
+    "invalid_prefix": "Um caminho de armazenamento não é válido. Use letras, números, pontos, hífens e os marcadores.",
+    "unknown_route": "Esta rota de armazenamento não está configurada neste Broker.",
+    "last_admin": "Este é o último administrador. Adicione outro administrador antes.",
+    "builtin": "Papéis embutidos não podem mudar.",
+    "disabled": "Esta conta está desativada.",
+    "out_of_range": "Escolha uma validade que este Broker permite."
+  },
+  "upgrade": {
+    "action": "Atualizar",
+    "title": "Atualizar para {{preset}}?",
+    "body": "“{{name}}” foi configurado à mão ou com um modelo antigo. {{preset}} dá o que o Graphit precisa hoje. Estes direitos mudam:",
+    "changes": "Mudanças",
+    "added": "Adicionado",
+    "removed": "Removido",
+    "op": "armazenamento: {{op}}",
+    "noChange": "Nada muda; o acesso só ganha o formato do modelo.",
+    "confirm": "Atualizar para {{preset}}",
+    "done": "Acesso atualizado"
+  },
+  "people": {
+    "title": "Pessoas e serviços",
+    "description": "Contas locais que entram neste Broker: pessoas com senha e MFA, e serviços com tokens.",
+    "addPerson": "Adicionar pessoa",
+    "addService": "Adicionar serviço",
+    "accounts": "Contas",
+    "teams": "Times",
+    "search": "Buscar por nome, usuário, e-mail ou time",
+    "kind": "Tipo de conta",
+    "kinds": {
+      "all": "Todas",
+      "human": "Pessoas",
+      "service": "Serviços"
+    },
+    "filter": "Mostrar",
+    "filters": {
+      "all": "Qualquer situação",
+      "disabled": "Desativadas",
+      "mfa": "MFA não configurado",
+      "password": "Precisa trocar a senha"
+    },
+    "noMatch": "Nenhuma conta corresponde.",
+    "error": "As contas não carregaram",
+    "empty": {
+      "title": "Nenhuma conta local",
+      "body": "Adicione uma pessoa com senha temporária, ou um serviço que entra com token."
+    },
+    "detail": "Detalhes da conta",
+    "pick": "Escolha uma conta",
+    "pickBody": "Escolha uma pessoa ou serviço para ver situação, times e tokens.",
+    "notFound": "Esta conta não existe",
+    "back": "Todas as contas",
+    "copyUsername": "Copiar usuário",
+    "edit": "Editar",
+    "none": "Não definido",
+    "noTeams": "Sem times",
+    "noRoles": "Nenhum",
+    "adminRoles": "Papéis de admin",
+    "manageAdmins": "Gerenciar",
+    "created": "Adicionada",
+    "updated": "Última alteração",
+    "actions": "Ações",
+    "disable": "Desativar",
+    "enable": "Ativar",
+    "resetPassword": "Redefinir senha",
+    "resetMfa": "Redefinir MFA",
+    "delete": "Excluir",
+    "badges": {
+      "service": "Serviço",
+      "admin": "Admin",
+      "disabled": "Desativada",
+      "mfa": "MFA não configurado",
+      "password": "Precisa trocar a senha"
+    },
+    "disableTitle": "Desativar {{name}}?",
+    "enableTitle": "Ativar {{name}}?",
+    "disableImpact": "A pessoa sai de todas as sessões, os logins do Graphit param de funcionar e ela não entra até ser ativada de novo. Os acessos continuam como estão.",
+    "disableImpactService": "Os tokens param de funcionar na hora e nenhum novo pode ser emitido até reativar. Os acessos continuam como estão.",
+    "enableImpact": "A conta volta a entrar com a senha e o MFA atuais. Sessões encerradas não voltam.",
+    "disabled": "Conta desativada",
+    "enabled": "Conta ativada",
+    "resetPasswordTitle": "Redefinir a senha de {{name}}?",
+    "resetPasswordImpact": "Encerra todas as sessões. A pessoa entra com a senha temporária abaixo e precisa escolher a própria na hora.",
+    "resetPasswordHint": "Envie por um canal privado.",
+    "passwordReset": "Senha redefinida",
+    "resetMfaTitle": "Redefinir o MFA de {{name}}?",
+    "resetMfaImpact": "O autenticador e os códigos de recuperação deixam de funcionar e as sessões são encerradas. No próximo login a pessoa configura um novo autenticador.",
+    "mfaReset": "MFA redefinido",
+    "deleteTitle": "Excluir {{name}}?",
+    "deleteImpact": "A conta, sessões, logins do Graphit, MFA e papéis de admin são removidos de vez. Acessos que citam a pessoa ficam até você removê-los.",
+    "deleteImpactService": "O serviço, todos os tokens e papéis de admin são removidos de vez. Acessos que o citam ficam até você removê-los.",
+    "deleteInstead": "Para manter o histórico, desative a conta em vez de excluir.",
+    "deleted": "Conta excluída"
+  },
+  "userEditor": {
+    "newTitle": "Adicionar conta",
+    "editTitle": "Editar {{name}}",
+    "description": "Pessoas entram com senha e autenticador; serviços usam tokens.",
+    "kind": "Tipo de conta",
+    "person": "Pessoa",
+    "service": "Serviço",
+    "username": "Usuário",
+    "usernameHint": "Usado para entrar e nos acessos. Letras, números, pontos, hífens e sublinhados. Não muda depois.",
+    "name": "Nome completo",
+    "serviceName": "Descrição",
+    "email": "E-mail",
+    "organization": "Organização",
+    "organizationHint": "Acessos de uma organização valem para todos nela.",
+    "teams": "Times",
+    "teamsHint": "Acessos de um time valem para todos os membros. Tecle Enter depois de cada time.",
+    "addTeam": "Adicionar um time",
+    "removeTeam": "Remover o time {{name}}",
+    "password": "Senha temporária",
+    "passwordHint": "A pessoa troca no primeiro login e depois configura um autenticador.",
+    "copyPassword": "Copiar senha",
+    "newPassword": "Gerar outra senha",
+    "serviceHelp": "Depois de adicionar o serviço, emita um token na página dele.",
+    "addPerson": "Adicionar pessoa",
+    "addService": "Adicionar serviço",
+    "save": "Salvar alterações",
+    "saved": "Conta atualizada",
+    "createdPerson": "Pessoa adicionada",
+    "createdService": "Serviço adicionado",
+    "errors": {
+      "username": "Use de 1 a 128 letras, números, pontos, hífens ou sublinhados, começando com letra ou número."
+    }
+  },
+  "tokens": {
+    "title": "Tokens",
+    "issue": "Emitir token",
+    "issueTitle": "Emitir um token para {{name}}",
+    "issueBody": "O serviço usa como bearer token. Você vê o token só uma vez.",
+    "expiry": "Válido por",
+    "days_one": "{{count}} dia",
+    "days_other": "{{count}} dias",
+    "scopes": "Escopos",
+    "scopesHint": "Opcional, separados por espaço. Deixe vazio para o acesso padrão do serviço.",
+    "issuedTitle": "Copie o token agora",
+    "issuedBody": "É a única vez que o Broker mostra. Guarde no cofre de segredos do serviço.",
+    "token": "Token",
+    "copy": "Copiar token",
+    "expiresOn": "Expira em {{date}}.",
+    "savedConfirm": "Guardei o token em um lugar seguro",
+    "done": "Concluir",
+    "state": {
+      "active": "Ativo",
+      "expired": "Expirado",
+      "revoked": "Revogado"
+    },
+    "created": "Emitido",
+    "expires": "expira",
+    "expiredAt": "expirou",
+    "revokedAt": "revogado",
+    "noScopes": "acesso padrão",
+    "revoke": "Revogar",
+    "revokeTitle": "Revogar este token?",
+    "revokeImpact": "Tudo que o usa para agir como {{name}} para de funcionar na hora. Não dá para desfazer.",
+    "revoked": "Token revogado",
+    "disabledUser": "Este serviço está desativado: os tokens não funcionam e nenhum novo pode ser emitido.",
+    "empty": {
+      "title": "Nenhum token ainda",
+      "body": "Emita um token para o serviço chamar o Broker."
+    }
+  },
+  "teams": {
+    "description": "Times vêm das contas locais. Acessos de um time valem para todos os membros. Quem entra com login único recebe os times do provedor de identidade.",
+    "new": "Novo time",
+    "name": "Nome do time",
+    "member": "Membro",
+    "membersOf": "Membros de {{name}}",
+    "addMember": "Adicionar membro",
+    "addTo": "Adicionar alguém a {{team}}",
+    "addBody": "A participação fica salva na conta.",
+    "addImpact": "A pessoa recebe o que os acessos do time dão, no próximo login ou atualização.",
+    "added": "{{name}} entrou em {{team}}",
+    "removeMember": "Remover {{name}} de {{team}}",
+    "removeTitle": "Remover {{name}} de {{team}}?",
+    "removeImpact": "A pessoa perde o que os acessos de {{team}} dão, a menos que outro acesso ainda dê. As sessões dela são encerradas.",
+    "remove": "Remover do time",
+    "removed": "{{name}} saiu de {{team}}",
+    "empty": {
+      "title": "Nenhum time ainda",
+      "body": "Adicione um time a uma conta, ou crie um aqui com o primeiro membro."
+    }
+  },
+  "admins": {
+    "title": "Admins",
+    "description": "Quem administra este Broker. Admins gerenciam acessos, pessoas e configurações; membros só veem seus projetos.",
+    "add": "Adicionar admin",
+    "addBody": "Dê um papel de admin a uma conta local ou a uma identidade do seu provedor de identidade.",
+    "who": "Quem",
+    "localAccount": "Conta local",
+    "externalIdentity": "Identidade de login único",
+    "account": "Conta",
+    "identity": "Identidade",
+    "identityHint": "O emissor e o sujeito do provedor de identidade, como emissor|sujeito.",
+    "role": "Papel",
+    "fullAdmin": "admin (tudo)",
+    "added": "Papel {{role}} concedido",
+    "assignments": "Papéis concedidos",
+    "external": "Identidade de login único",
+    "since": "desde",
+    "removeFor": "Remover {{role}} de {{name}}",
+    "removeTitle": "Remover {{role}} de {{name}}?",
+    "removeImpactAdmin": "{{name}} não poderá mais gerenciar acessos, pessoas ou configurações. Os projetos continuam como estão.",
+    "removeImpact": "{{name}} perde o que o papel {{role}} permite.",
+    "removeSelf": "Este é você: você perde o acesso de admin assim que confirmar.",
+    "lastAdmin": "Este é o último administrador. O Broker recusa a remoção até existir outro admin.",
+    "remove": "Remover papel",
+    "removed": "Papel removido",
+    "claimsNote": "Papéis também podem vir de claims do provedor de identidade; essas pessoas não aparecem aqui e são gerenciadas no provedor.",
+    "error": "Os admins não carregaram",
+    "empty": {
+      "title": "Nenhum papel de admin salvo",
+      "body": "O Broker está usando o administrador inicial. Adicione um admin para gerenciar acessos aqui."
+    }
+  },
+  "roles": {
+    "title": "Papéis personalizados",
+    "description": "Raramente necessário: um papel com só algumas permissões de admin, por exemplo auditores só de leitura.",
+    "new": "Novo papel",
+    "builtin": "Embutido",
+    "builtins": {
+      "admin": "Todas as permissões de admin. Não muda.",
+      "user": "Todos têm: a sessão e os seus projetos. Não muda."
+    },
+    "editRole": "Editar o papel {{name}}",
+    "deleteRole": "Excluir o papel {{name}}",
+    "editorBody": "Escolha o que quem tem este papel pode fazer no console.",
+    "name": "Nome do papel",
+    "nameHint": "Letras, números, pontos, hífens e sublinhados.",
+    "permissions": "Permissões",
+    "save": "Salvar papel",
+    "saved": "Papel salvo",
+    "deleteTitle": "Excluir o papel {{name}}?",
+    "deleteImpact": "Quem tem o papel perde as permissões dele. O Broker recusa enquanto ele estiver concedido.",
+    "delete": "Excluir papel",
+    "deleted": "Papel excluído"
+  },
+  "actions": {
+    "session.read": "Abrir o console",
+    "projects.read": "Ver os seus projetos",
+    "configuration.read": "Ver status da plataforma, configuração e instruções de agentes",
+    "grants.read": "Ver acessos",
+    "grants.write": "Alterar acessos",
+    "roles.read": "Ver admins e papéis",
+    "roles.write": "Alterar admins e papéis",
+    "users.read": "Ver pessoas e serviços",
+    "users.write": "Alterar pessoas e serviços"
+  },
+  "platform": {
+    "title": "Status da plataforma",
+    "description": "Como este Broker está funcionando, a partir do que ele já sabe. Atualiza a cada 30 segundos.",
+    "error": "O status não carregou",
+    "health": "Saúde",
+    "database": "Banco de dados",
+    "storage": "Armazenamento",
+    "models": "Modelos de IA",
+    "realtime": "Now (tempo real)",
+    "status": {
+      "ok": "Funcionando",
+      "error": "Com falha",
+      "disabled": "Desligado",
+      "stopped": "Parado"
+    },
+    "engines": {
+      "sqlite": "SQLite",
+      "postgres": "PostgreSQL",
+      "mysql": "MySQL / MariaDB"
+    },
+    "latency": "respondeu em {{ms}} ms",
+    "default": "padrão",
+    "defaultRoute": "Rota padrão",
+    "noRoutes": "Nenhuma rota de armazenamento configurada.",
+    "embeddings": "Embeddings",
+    "rerank": "Rerank",
+    "localModel": "neste servidor",
+    "remoteModel": "remoto",
+    "off": "Desligado",
+    "realtimeText": {
+      "ok": "A atividade ao vivo é compartilhada entre os clientes Graphit.",
+      "stopped": "O hub de tempo real parou; o Now não está atualizando.",
+      "disabled": "O Now está desligado neste Broker.",
+      "error": "O hub de tempo real está com falha."
+    },
+    "counts": "Totais",
+    "count": {
+      "projects": "Projetos",
+      "people": "Pessoas",
+      "services": "Serviços",
+      "admins": "Admins",
+      "grants": "Acessos",
+      "artifacts": "Artefatos",
+      "instances": "Instâncias do Graphit"
+    },
+    "unknown": "Indisponível",
+    "about": "Este Broker",
+    "version": "Versão",
+    "uptime": "No ar há",
+    "upDays": "{{days}} d {{hours}} h",
+    "upHours": "{{hours}} h {{minutes}} min",
+    "upMinutes": "{{minutes}} min",
+    "signIn": "Formas de login",
+    "localAccounts": "Contas locais",
+    "noSignIn": "Nenhuma",
+    "captcha": "CAPTCHA",
+    "captchas": {
+      "turnstile": "Cloudflare Turnstile",
+      "recaptcha": "Google reCAPTCHA"
+    },
+    "activity": "Mudanças recentes",
+    "events": {
+      "grant": "Acesso alterado:",
+      "person": "Pessoa alterada:",
+      "service": "Serviço alterado:",
+      "admin": "Papel de admin concedido:"
+    },
+    "noActivity": "Nenhuma mudança recente.",
+    "noAudit": "Este Broker não mantém log de auditoria; estas vêm de quando os registros mudaram pela última vez.",
+    "raw": "Configuração bruta",
+    "rawTitle": "Configuração da implantação",
+    "rawNote": "Segredos são ocultados. Mudanças exigem reinício.",
+    "copyYaml": "Copiar configuração"
+  },
+  "instructions": {
+    "title": "Instruções de agentes",
+    "description": "Substitua as instruções que os agentes do Graphit seguem, para todos neste Broker.",
+    "how": {
+      "sync": "Todo cliente Graphit conectado a este Broker sincroniza as substituições ativas e as usa no lugar do modelo embutido com o mesmo caminho.",
+      "precedence": "As substituições do próprio projeto e as pessoais continuam valendo acima destas.",
+      "secrets": "Qualquer pessoa conectada lê as substituições ativas. Não coloque segredos nelas."
+    },
+    "readOnly": "Você pode ler, mas só um administrador pode alterar.",
+    "new": "Nova substituição",
+    "newTitle": "Nova substituição",
+    "list": "Substituições",
+    "active": "Ativa",
+    "draft": "Rascunho",
+    "unsaved": "Não salva",
+    "pick": "Escolha uma substituição",
+    "pickBody": "Escolha uma à esquerda, ou crie uma para um caminho de modelo.",
+    "pickReadOnly": "Escolha uma à esquerda para ler.",
+    "path": "Caminho do modelo",
+    "pathHint": "O caminho dentro dos modelos de instrução do Graphit, terminando em .md.",
+    "markdown": "Modelo",
+    "markdownHint": "Markdown com as variáveis do modelo. Mantenha as variáveis que o modelo original usa.",
+    "save": "Salvar",
+    "saveDraft": "Salvar rascunho",
+    "activate": "Ativar",
+    "deactivate": "Desativar",
+    "delete": "Excluir",
+    "saved": "Substituição salva",
+    "activated": "Substituição ativa",
+    "deleted": "Substituição excluída",
+    "failed": "A substituição não foi salva",
+    "deleteTitle": "Excluir {{path}}?",
+    "deleteImpactActive": "Os clientes voltam ao modelo embutido do Graphit na próxima sincronização.",
+    "deleteImpactDraft": "O rascunho é removido. Os clientes nunca o viram.",
+    "discardTitle": "Descartar alterações não salvas?",
+    "discardImpact": "Suas edições nesta substituição serão perdidas.",
+    "discard": "Descartar",
+    "error": "As instruções não carregaram",
+    "errors": {
+      "path": "Use um caminho relativo terminando em .md, fora de defaults/, sem partes vazias, . ou ...",
+      "taken": "Outra substituição já usa este caminho."
+    },
+    "empty": {
+      "title": "Nenhuma substituição",
+      "body": "Os agentes do Graphit usam as instruções embutidas. Adicione uma substituição para mudar um modelo para todos."
+    }
   }
 }

@@ -1,12 +1,17 @@
 import type { z } from 'zod'
 
-/** Admin API error envelope: `{error:{code,message}}` (crates/broker-presence/src/admin.rs). */
+/**
+ * Admin API error envelope: `{error:{code,message,field?,reason?}}` (crates/broker-presence/src/admin.rs).
+ * `field` and `reason` say which form field the Broker refused, and why.
+ */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
     message?: string,
     readonly body?: unknown,
+    readonly field?: string,
+    readonly reason?: string,
   ) {
     super(message ?? code.replaceAll('_', ' '))
     this.name = 'ApiError'
@@ -30,8 +35,8 @@ async function parse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
     }
   }
   if (!response.ok) {
-    const error = (body as { error?: { code?: string; message?: string } } | undefined)?.error
-    throw new ApiError(response.status, error?.code ?? `http_${response.status}`, error?.message, body)
+    const error = (body as { error?: { code?: string; message?: string; field?: string; reason?: string } } | undefined)?.error
+    throw new ApiError(response.status, error?.code ?? `http_${response.status}`, error?.message, body, error?.field, error?.reason)
   }
   const result = schema.safeParse(body)
   if (!result.success) {

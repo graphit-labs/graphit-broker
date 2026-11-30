@@ -1,13 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { GrantRule } from '@/api/schemas'
-import { grants, PROJECT, users } from '@/mocks/fixtures'
-import { callerFromTeam, callerFromUser, detectPreset, evaluate, grantId, presetGrant, removalImpact, rightsFromCapabilities } from './access'
-
-const user = (name: string) => callerFromUser(users.find((u) => u.username === name)!)
-const allowed = (rules: GrantRule[], caller: ReturnType<typeof user>, project: string) =>
-  evaluate(rules, caller, project)
-    .filter((e) => e.grants.length > 0)
-    .map((e) => e.right)
+import type { AccessResult } from '@/api/schemas'
+import { CAPABILITIES } from '@/api/schemas'
+import { grants } from '@/mocks/fixtures'
+import { canUpgrade, detectPreset, grantId, nearestPreset, presetGrant, rightsFromAccess, rightsFromCapabilities } from './access'
 
 describe('presets', () => {
   it('Read bundles Hub, downloads, module reads and presence reads', () => {
@@ -26,7 +21,7 @@ describe('presets', () => {
     expect(presetGrant('maintain', false).s3_operations).toEqual(['read', 'write', 'publish', 'delete'])
   })
 
-  it('recognises stored rules', () => {
+  it('recognises stored rules, and old presets are custom', () => {
     expect(detectPreset(grants.find((g) => g.id === 'platform-contribute')!)).toEqual({ preset: 'contribute', ai: true })
     expect(detectPreset(grants.find((g) => g.id === 'everyone-ai')!)).toEqual({ preset: 'ai-only', ai: true })
     // The old "read" preset (hub + s3 only) lacks module and presence rights.
@@ -34,26 +29,52 @@ describe('presets', () => {
   })
 })
 
-describe('what can X do on project Y', () => {
-  it('adds up team and personal grants', () => {
-    const rights = allowed(grants, user('bruno.lima'), PROJECT.field)
-    expect(rights).toEqual(expect.arrayContaining(['hub', 'storage:read', 'storage:write', 'modules:read', 'modules:write', 'presence:publish', 'ai']))
-    expect(rights).not.toContain('storage:publish')
-    expect(allowed(grants, user('bruno.lima'), PROJECT.code)).toEqual(['ai'])
+describe('upgrading an old grant', () => {
+  it('moves the old read preset to Read and lists what it adds', () => {
+    const old = grants.find((g) => g.id === 'docs-public')!
+    expect(canUpgrade(old)).toBe(true)
+    const up = nearestPreset(old)
+    expect(up.preset).toBe('read')
+    expect(up.added).toEqual(['ast:read', 'knowledge:read', 'memory:read', 'presence:read', 'task:read'])
+    expect(up.removed).toEqual([])
+    expect(up.addedOps).toEqual([])
   })
 
-  it('matches project modules with globs but Hub and storage exactly', () => {
-    const rule: GrantRule = { id: 'g', name: 'g', access: 'team', principal: 'plat*', capabilities: presetGrant('read', false).capabilities, s3_operations: ['read'] }
-    const rights = allowed([rule], callerFromTeam('platform'), PROJECT.code)
-    expect(rights).toEqual(['modules:read', 'presence:read'])
+  it('keeps AI and picks Maintain when the grant could already publish', () => {
+    const up = nearestPreset({ capabilities: ['hub', 's3', 'embeddings', 'rerank'], s3_operations: ['read', 'write', 'publish', 'delete'] })
+    expect(up.preset).toBe('maintain')
+    expect(up.capabilities).toEqual(expect.arrayContaining(['embeddings', 'rerank']))
   })
 
-  it('never gives modules or storage to anonymous callers', () => {
-    const anonymous = { anonymous: true, teams: [] }
-    expect(allowed(grants, anonymous, PROJECT.docs)).toEqual(['hub'])
+  it('leaves grants with storage paths or a route to the editor', () => {
+    expect(canUpgrade(grants.find((g) => g.id === 'ci-publish')!)).toBe(false)
+  })
+})
+
+describe('rights', () => {
+  const answer = (allowed: Record<string, string[]>): AccessResult => ({
+    principal: 'user:x',
+    project: null,
+    known: true,
+    enabled: true,
+    capabilities: CAPABILITIES.map((capability) => ({ capability, allowed: !!allowed[capability], grants: allowed[capability] ?? [] })),
   })
 
-  it('reads plain-language rights from the projects endpoint capabilities', () => {
+  it('groups the Broker answer into rights with the grants behind each', () => {
+    const rights = rightsFromAccess(answer({ hub: ['a'], 's3:read': ['a'], 'task:read': ['a'], 'memory:read': ['b'], 'knowledge:read': ['a'], 'ast:read': ['a'], rerank: ['ai'] }))
+    const by = Object.fromEntries(rights.map((r) => [r.right, r]))
+    expect(by.hub!.state).toBe('yes')
+    expect(by['modules:read']).toMatchObject({ state: 'yes', grants: ['a', 'b'] })
+    expect(by['modules:write']!.state).toBe('no')
+    expect(by.ai).toMatchObject({ state: 'yes', grants: ['ai'] })
+  })
+
+  it('marks module rights held on only some modules as partial', () => {
+    const rights = rightsFromAccess(answer({ 'task:write': ['a'] }))
+    expect(rights.find((r) => r.right === 'modules:write')!.state).toBe('partial')
+  })
+
+  it('reads plain-language rights from raw grant capabilities, patterns included', () => {
     expect(rightsFromCapabilities(['hub', 's3', 'presence:*', 'task:read', 'memory:read', 'knowledge:read', 'ast:read'])).toEqual([
       'hub',
       'storage:read',
@@ -61,21 +82,6 @@ describe('what can X do on project Y', () => {
       'presence:read',
       'presence:publish',
     ])
-  })
-})
-
-describe('removing a grant', () => {
-  it('lists only rights nobody else still gives', () => {
-    const rule = grants.find((g) => g.id === 'mobile-read')!
-    const impact = removalImpact(rule, grants, users, Object.values(PROJECT))
-    expect(impact.people.map((u) => u.username)).toEqual(['bruno.lima', 'diego.rocha'])
-    // The team loses everything on the field app; Bruno keeps his own grant, but the team view is what is removed.
-    expect(impact.lost).toEqual([{ project: PROJECT.field, rights: ['hub', 'storage:read', 'modules:read', 'presence:read'] }])
-  })
-
-  it('reports nothing lost when another grant covers the same rights', () => {
-    const copy: GrantRule = { ...grants.find((g) => g.id === 'everyone-ai')!, id: 'copy' }
-    expect(removalImpact(copy, [...grants, copy], users, Object.values(PROJECT)).lost).toEqual([])
   })
 })
 

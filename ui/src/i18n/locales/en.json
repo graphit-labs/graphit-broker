@@ -24,7 +24,13 @@
     "grant_write_failed": "The grant couldn't be saved: another grant may already use this ID, or it was removed meanwhile.",
     "projects_read_failed": "Your projects couldn't be read right now.",
     "grants_read_failed": "The grants couldn't be read right now.",
-    "users_read_failed": "The people list couldn't be read right now."
+    "users_read_failed": "The people list couldn't be read right now.",
+    "invalid_instruction_template": "That template path isn't accepted.",
+    "invalid_instruction_syntax": "The template has a syntax error. Check that every tag and variable is closed.",
+    "instruction_document_too_large": "The instructions are larger than the Broker accepts (512 KiB in all).",
+    "instructions_forbidden": "Only administrators can change agent instructions.",
+    "service_identity_not_found": "This service doesn't exist any more.",
+    "credentials_read_failed": "The tokens couldn't be read right now."
   },
   "session": {
     "failed": "The console couldn't start"
@@ -41,7 +47,15 @@
     "instructions": "Agent instructions",
     "more": "More",
     "collapse": "Collapse sidebar",
-    "expand": "Expand sidebar"
+    "expand": "Expand sidebar",
+    "short": {
+      "projects": "Projects",
+      "access": "Access",
+      "people": "People",
+      "admins": "Admins",
+      "platform": "Status",
+      "instructions": "Instructions"
+    }
   },
   "prefs": {
     "theme": "Theme",
@@ -105,7 +119,8 @@
     },
     "captcha": {
       "title": "Confirm you're a person",
-      "standIn": "I'm not a robot (preview stand-in for the real check)"
+      "again": "Complete the check, then sign in again.",
+      "failed": "The check couldn't load or failed. Reload the page and try again."
     },
     "newPassword": {
       "title": "Choose a new password",
@@ -235,7 +250,6 @@
     "edit": "Edit",
     "remove": "Remove",
     "error": "The grants didn't load",
-    "namesFailed": "Project names didn't load, so some projects show only their ID.",
     "noMatch": "Nothing matches “{{query}}”",
     "empty": {
       "title": "Nobody has access yet",
@@ -307,11 +321,6 @@
     "created": "Access given",
     "saved": "Access updated",
     "refused": "The Broker refused this grant",
-    "causes": {
-      "route": "The storage route isn't configured, or there's no default route.",
-      "prefix": "A storage path uses characters or placeholders the Broker doesn't accept.",
-      "principal": "The name has characters the Broker doesn't accept."
-    },
     "fixErrors": "Fix the highlighted fields first.",
     "errors": {
       "principal": {
@@ -341,7 +350,9 @@
     "cannot_one": "{{count}} thing they can't do",
     "cannot_other": "{{count}} things they can't do",
     "disabled": "This account is turned off, so it can't sign in and none of these rights apply.",
-    "teamNote": "Shows what the team's grants give. Members can have more through their own grants."
+    "teamNote": "Shows what the team's grants give. Members can have more through their own grants.",
+    "partly": "some modules",
+    "unknownUser": "Not a local account: checked by username only, as for single sign-on users. Their teams and organization may add more."
   },
   "remove": {
     "title": "Remove this access?",
@@ -350,19 +361,395 @@
     "failed": "The access wasn't removed",
     "nothingLost": "Nobody loses anything: other grants still give the same rights.",
     "loses": "{{who}} will lose:",
-    "people_one": "Affects {{count}} account: {{names}}.",
-    "people_other": "Affects {{count}} accounts: {{names}}."
-  },
-  "soon": {
-    "people": "Add people with a temporary password, add services and manage their tokens, turn accounts off, reset MFA, and filter by pending set-up.",
-    "admins": "Give and remove admin roles, and manage custom roles in a side panel.",
-    "platform": "Sign-in methods, storage routes, embedding and rerank models, presence and live instances, with the raw configuration as a fallback.",
-    "instructions": "Organization-wide overrides for the instructions Graphit agents sync, picked from the list of valid templates.",
-    "note": "Coming in the build phase.",
-    "back": "Back to the console"
+    "checking": "Checking who loses what",
+    "whoLoses": "Who loses what",
+    "everywhere": "Every other project",
+    "unaffected_one": "{{count}} more account keeps the same rights through other grants.",
+    "unaffected_other": "{{count}} more accounts keep the same rights through other grants."
   },
   "notFound": {
     "title": "This page doesn't exist",
-    "body": "The link may be old, or your account can't open this area."
+    "body": "The link may be old, or your account can't open this area.",
+    "back": "Back to the console"
+  },
+  "fieldErrors": {
+    "required": "This is required.",
+    "invalid": "This value isn't accepted.",
+    "too_long": "This is too long.",
+    "too_short": "Use at least 15 characters.",
+    "taken": "This is already in use.",
+    "not_found": "This doesn't exist any more. Reload and try again.",
+    "not_allowed": "Leave this empty for this kind of entry.",
+    "invalid_pattern": "This pattern isn't valid. Check brackets and braces.",
+    "invalid_project": "A project ID isn't valid.",
+    "invalid_prefix": "A storage path isn't valid. Use letters, numbers, dots, dashes and the placeholders.",
+    "unknown_route": "This storage route isn't configured on this Broker.",
+    "last_admin": "This is the last administrator. Add another administrator first.",
+    "builtin": "Built-in roles can't change.",
+    "disabled": "This account is turned off.",
+    "out_of_range": "Choose an expiry this Broker allows."
+  },
+  "upgrade": {
+    "action": "Upgrade",
+    "title": "Upgrade to {{preset}}?",
+    "body": "“{{name}}” was set up by hand or with an older preset. {{preset}} gives what Graphit needs today. These rights change:",
+    "changes": "Changes",
+    "added": "Added",
+    "removed": "Removed",
+    "op": "storage: {{op}}",
+    "noChange": "Nothing changes; the grant only gets the preset's shape.",
+    "confirm": "Upgrade to {{preset}}",
+    "done": "Grant upgraded"
+  },
+  "people": {
+    "title": "People & services",
+    "description": "Local accounts that sign in to this Broker: people with a password and MFA, and services with tokens.",
+    "addPerson": "Add person",
+    "addService": "Add service",
+    "accounts": "Accounts",
+    "teams": "Teams",
+    "search": "Search by name, username, email or team",
+    "kind": "Kind of account",
+    "kinds": {
+      "all": "All",
+      "human": "People",
+      "service": "Services"
+    },
+    "filter": "Show",
+    "filters": {
+      "all": "Every state",
+      "disabled": "Turned off",
+      "mfa": "MFA not set up",
+      "password": "Must change password"
+    },
+    "noMatch": "No account matches.",
+    "error": "The accounts didn't load",
+    "empty": {
+      "title": "No local accounts",
+      "body": "Add a person with a temporary password, or a service that signs in with a token."
+    },
+    "detail": "Account details",
+    "pick": "Choose an account",
+    "pickBody": "Pick a person or service to see their state, teams and tokens.",
+    "notFound": "This account doesn't exist",
+    "back": "All accounts",
+    "copyUsername": "Copy username",
+    "edit": "Edit",
+    "none": "Not set",
+    "noTeams": "No teams",
+    "noRoles": "None",
+    "adminRoles": "Admin roles",
+    "manageAdmins": "Manage",
+    "created": "Added",
+    "updated": "Last changed",
+    "actions": "Actions",
+    "disable": "Turn off",
+    "enable": "Turn on",
+    "resetPassword": "Reset password",
+    "resetMfa": "Reset MFA",
+    "delete": "Delete",
+    "badges": {
+      "service": "Service",
+      "admin": "Admin",
+      "disabled": "Turned off",
+      "mfa": "MFA not set up",
+      "password": "Must change password"
+    },
+    "disableTitle": "Turn off {{name}}?",
+    "enableTitle": "Turn on {{name}}?",
+    "disableImpact": "They are signed out everywhere, their Graphit sign-ins stop working, and they can't sign in until turned on again. Grants stay as they are.",
+    "disableImpactService": "Its tokens stop working at once and no new ones can be issued until it's turned on again. Grants stay as they are.",
+    "enableImpact": "They can sign in again with their current password and MFA. Revoked sessions don't come back.",
+    "disabled": "Account turned off",
+    "enabled": "Account turned on",
+    "resetPasswordTitle": "Reset {{name}}'s password?",
+    "resetPasswordImpact": "This signs them out everywhere. They sign in with the temporary password below and must choose their own right away.",
+    "resetPasswordHint": "Send it to them over a private channel.",
+    "passwordReset": "Password reset",
+    "resetMfaTitle": "Reset MFA for {{name}}?",
+    "resetMfaImpact": "Their authenticator and recovery codes stop working and they are signed out. At the next sign-in they set up a new authenticator.",
+    "mfaReset": "MFA reset",
+    "deleteTitle": "Delete {{name}}?",
+    "deleteImpact": "Their account, sessions, Graphit sign-ins, MFA and admin roles are removed for good. Grants that name them stay until you remove them.",
+    "deleteImpactService": "The service, all its tokens and its admin roles are removed for good. Grants that name it stay until you remove them.",
+    "deleteInstead": "To keep the history, turn the account off instead.",
+    "deleted": "Account deleted"
+  },
+  "userEditor": {
+    "newTitle": "Add an account",
+    "editTitle": "Edit {{name}}",
+    "description": "People sign in with a password and an authenticator; services use tokens.",
+    "kind": "Kind of account",
+    "person": "Person",
+    "service": "Service",
+    "username": "Username",
+    "usernameHint": "Used to sign in and in grants. Letters, numbers, dots, dashes and underscores. Can't change later.",
+    "name": "Full name",
+    "serviceName": "Description",
+    "email": "Email",
+    "organization": "Organization",
+    "organizationHint": "Grants for an organization reach everyone in it.",
+    "teams": "Teams",
+    "teamsHint": "Grants for a team reach all its members. Press Enter after each team.",
+    "addTeam": "Add a team",
+    "removeTeam": "Remove team {{name}}",
+    "password": "Temporary password",
+    "passwordHint": "They must change it at their first sign-in, then set up an authenticator.",
+    "copyPassword": "Copy password",
+    "newPassword": "Make a new password",
+    "serviceHelp": "After adding the service, issue it a token from its page.",
+    "addPerson": "Add person",
+    "addService": "Add service",
+    "save": "Save changes",
+    "saved": "Account updated",
+    "createdPerson": "Person added",
+    "createdService": "Service added",
+    "errors": {
+      "username": "Use 1–128 letters, numbers, dots, dashes or underscores, starting with a letter or number."
+    }
+  },
+  "tokens": {
+    "title": "Tokens",
+    "issue": "Issue token",
+    "issueTitle": "Issue a token for {{name}}",
+    "issueBody": "The service uses it as a bearer token. You see it only once.",
+    "expiry": "Valid for",
+    "days_one": "{{count}} day",
+    "days_other": "{{count}} days",
+    "scopes": "Scopes",
+    "scopesHint": "Optional, separated by spaces. Leave empty for the service's default access.",
+    "issuedTitle": "Copy the token now",
+    "issuedBody": "This is the only time the Broker shows it. Store it in the service's secret store.",
+    "token": "Token",
+    "copy": "Copy token",
+    "expiresOn": "Expires {{date}}.",
+    "savedConfirm": "I stored the token somewhere safe",
+    "done": "Done",
+    "state": {
+      "active": "Active",
+      "expired": "Expired",
+      "revoked": "Revoked"
+    },
+    "created": "Issued",
+    "expires": "expires",
+    "expiredAt": "expired",
+    "revokedAt": "revoked",
+    "noScopes": "default access",
+    "revoke": "Revoke",
+    "revokeTitle": "Revoke this token?",
+    "revokeImpact": "Anything that uses it to act as {{name}} stops working at once. This can't be undone.",
+    "revoked": "Token revoked",
+    "disabledUser": "This service is turned off, so its tokens don't work and no new ones can be issued.",
+    "empty": {
+      "title": "No tokens yet",
+      "body": "Issue a token so the service can call the Broker."
+    }
+  },
+  "teams": {
+    "description": "Teams come from local accounts. Grants for a team reach every member. People who sign in with single sign-on get their teams from the identity provider.",
+    "new": "New team",
+    "name": "Team name",
+    "member": "Member",
+    "membersOf": "Members of {{name}}",
+    "addMember": "Add member",
+    "addTo": "Add someone to {{team}}",
+    "addBody": "Membership is saved on the account.",
+    "addImpact": "They get whatever the team's grants give, the next time they sign in or refresh.",
+    "added": "{{name}} joined {{team}}",
+    "removeMember": "Remove {{name}} from {{team}}",
+    "removeTitle": "Remove {{name}} from {{team}}?",
+    "removeImpact": "They lose what {{team}}'s grants give, unless another grant still gives it. Their sessions are signed out.",
+    "remove": "Remove from team",
+    "removed": "{{name}} left {{team}}",
+    "empty": {
+      "title": "No teams yet",
+      "body": "Add a team to an account, or create one here with its first member."
+    }
+  },
+  "admins": {
+    "title": "Admins",
+    "description": "Who administers this Broker. Admins manage access, people and settings; members only see their projects.",
+    "add": "Add admin",
+    "addBody": "Give a local account or an identity from your identity provider an admin role.",
+    "who": "Who",
+    "localAccount": "Local account",
+    "externalIdentity": "Single sign-on identity",
+    "account": "Account",
+    "identity": "Identity",
+    "identityHint": "The issuer and subject from the identity provider, as issuer|subject.",
+    "role": "Role",
+    "fullAdmin": "admin (everything)",
+    "added": "Role {{role}} given",
+    "assignments": "Role assignments",
+    "external": "Single sign-on identity",
+    "since": "since",
+    "removeFor": "Remove {{role}} from {{name}}",
+    "removeTitle": "Remove {{role}} from {{name}}?",
+    "removeImpactAdmin": "{{name}} can no longer manage access, people or settings. Their projects stay as they are.",
+    "removeImpact": "{{name}} loses what the {{role}} role allows.",
+    "removeSelf": "This is you: you lose admin access as soon as you confirm.",
+    "lastAdmin": "This is the last administrator. The Broker refuses to remove it until another admin exists.",
+    "remove": "Remove role",
+    "removed": "Role removed",
+    "claimsNote": "Roles can also come from identity-provider claims; those people don't appear here and are managed in the provider.",
+    "error": "The admins didn't load",
+    "empty": {
+      "title": "No admin roles stored",
+      "body": "The Broker is using its bootstrap administrator. Add an admin to manage access here."
+    }
+  },
+  "roles": {
+    "title": "Custom roles",
+    "description": "Rarely needed: a role with only some admin permissions, for example read-only auditors.",
+    "new": "New role",
+    "builtin": "Built-in",
+    "builtins": {
+      "admin": "Every admin permission. Can't change.",
+      "user": "Everyone has it: their session and their projects. Can't change."
+    },
+    "editRole": "Edit role {{name}}",
+    "deleteRole": "Delete role {{name}}",
+    "editorBody": "Choose what holders of this role may do in the console.",
+    "name": "Role name",
+    "nameHint": "Letters, numbers, dots, dashes and underscores.",
+    "permissions": "Permissions",
+    "save": "Save role",
+    "saved": "Role saved",
+    "deleteTitle": "Delete role {{name}}?",
+    "deleteImpact": "Everyone holding it loses its permissions. The Broker refuses while it is still assigned.",
+    "delete": "Delete role",
+    "deleted": "Role deleted"
+  },
+  "actions": {
+    "session.read": "Open the console",
+    "projects.read": "See their projects",
+    "configuration.read": "See platform status, configuration and agent instructions",
+    "grants.read": "See access",
+    "grants.write": "Change access",
+    "roles.read": "See admins and roles",
+    "roles.write": "Change admins and roles",
+    "users.read": "See people and services",
+    "users.write": "Change people and services"
+  },
+  "platform": {
+    "title": "Platform status",
+    "description": "How this Broker is running, from what it already knows. It refreshes every 30 seconds.",
+    "error": "The status didn't load",
+    "health": "Health",
+    "database": "Database",
+    "storage": "Storage",
+    "models": "AI models",
+    "realtime": "Now (realtime)",
+    "status": {
+      "ok": "Working",
+      "error": "Failing",
+      "disabled": "Off",
+      "stopped": "Stopped"
+    },
+    "engines": {
+      "sqlite": "SQLite",
+      "postgres": "PostgreSQL",
+      "mysql": "MySQL / MariaDB"
+    },
+    "latency": "answered in {{ms}} ms",
+    "default": "default",
+    "defaultRoute": "Default route",
+    "noRoutes": "No storage routes configured.",
+    "embeddings": "Embeddings",
+    "rerank": "Rerank",
+    "localModel": "on this server",
+    "remoteModel": "remote",
+    "off": "Off",
+    "realtimeText": {
+      "ok": "Live activity is shared between Graphit clients.",
+      "stopped": "The realtime hub stopped; Now is not updating.",
+      "disabled": "Now is turned off on this Broker.",
+      "error": "The realtime hub is failing."
+    },
+    "counts": "Counts",
+    "count": {
+      "projects": "Projects",
+      "people": "People",
+      "services": "Services",
+      "admins": "Admins",
+      "grants": "Grants",
+      "artifacts": "Artifacts",
+      "instances": "Graphit instances"
+    },
+    "unknown": "Not available",
+    "about": "This Broker",
+    "version": "Version",
+    "uptime": "Running for",
+    "upDays": "{{days}} d {{hours}} h",
+    "upHours": "{{hours}} h {{minutes}} min",
+    "upMinutes": "{{minutes}} min",
+    "signIn": "Sign-in methods",
+    "localAccounts": "Local accounts",
+    "noSignIn": "None",
+    "captcha": "CAPTCHA",
+    "captchas": {
+      "turnstile": "Cloudflare Turnstile",
+      "recaptcha": "Google reCAPTCHA"
+    },
+    "activity": "Recent changes",
+    "events": {
+      "grant": "Grant changed:",
+      "person": "Person changed:",
+      "service": "Service changed:",
+      "admin": "Admin role given:"
+    },
+    "noActivity": "No recent changes.",
+    "noAudit": "This Broker keeps no audit log; these come from when records last changed.",
+    "raw": "Raw configuration",
+    "rawTitle": "Deployment configuration",
+    "rawNote": "Secrets are redacted. Changes need a restart.",
+    "copyYaml": "Copy configuration"
+  },
+  "instructions": {
+    "title": "Agent instructions",
+    "description": "Replace the instructions Graphit agents follow, for everyone on this Broker.",
+    "how": {
+      "sync": "Every Graphit client signed in to this Broker syncs the active overrides and uses them instead of its built-in template with the same path.",
+      "precedence": "A project's own overrides and a person's personal overrides still win over these.",
+      "secrets": "Anyone signed in can read active overrides. Keep secrets out of them."
+    },
+    "readOnly": "You can read these, but only an administrator can change them.",
+    "new": "New override",
+    "newTitle": "New override",
+    "list": "Overrides",
+    "active": "Active",
+    "draft": "Draft",
+    "unsaved": "Unsaved",
+    "pick": "Choose an override",
+    "pickBody": "Pick one on the left, or create one for a template path.",
+    "pickReadOnly": "Pick one on the left to read it.",
+    "path": "Template path",
+    "pathHint": "The path inside Graphit's instruction templates, ending in .md.",
+    "markdown": "Template",
+    "markdownHint": "Markdown with the template's variables. Keep any variable the original template uses.",
+    "save": "Save",
+    "saveDraft": "Save draft",
+    "activate": "Activate",
+    "deactivate": "Deactivate",
+    "delete": "Delete",
+    "saved": "Override saved",
+    "activated": "Override active",
+    "deleted": "Override deleted",
+    "failed": "The override wasn't saved",
+    "deleteTitle": "Delete {{path}}?",
+    "deleteImpactActive": "Clients go back to Graphit's built-in template at their next sync.",
+    "deleteImpactDraft": "The draft is removed. Clients never saw it.",
+    "discardTitle": "Discard unsaved changes?",
+    "discardImpact": "Your edits to this override are lost.",
+    "discard": "Discard",
+    "error": "The instructions didn't load",
+    "errors": {
+      "path": "Use a relative path ending in .md, outside defaults/, without empty, . or .. parts.",
+      "taken": "Another override already uses this path."
+    },
+    "empty": {
+      "title": "No overrides",
+      "body": "Graphit agents use the built-in instructions. Add an override to change one template for everyone."
+    }
   }
 }
