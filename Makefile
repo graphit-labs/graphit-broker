@@ -1,4 +1,4 @@
-.PHONY: build package install fmt vet test check qualify docker-build docker-check
+.PHONY: build package install fmt vet test check qualify docker-build docker-check ui ui-check
 
 ifeq ($(OS),Windows_NT)
 SHELL := sh
@@ -58,3 +58,12 @@ docker-build: package
 
 docker-check:
 	cargo test --locked --offline -j4 -p broker-server --test container -- --ignored --exact broker_native_container_contract --test-threads=1
+
+# The administration console (ui/) builds into the one page the Broker embeds:
+# crates/broker-presence/assets/admin/index.html. Commit it with the sources.
+ui:
+	npm --prefix ui ci
+	npm --prefix ui run build
+
+ui-check:
+	npm --prefix ui run check

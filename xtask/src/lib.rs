@@ -94,9 +94,10 @@ const TEST_TOOLS_SYNTAX: Check = Check {
     program: "sh",
     args: &["-n", "scripts/prepare-s3-test-tools.sh"],
 };
+/// Lint, type checks, tests and the embedded-page freshness check of the console in `ui/`.
 const UI: Check = Check {
-    program: "node",
-    args: &["scripts/check-admin-ui.cjs"],
+    program: if cfg!(windows) { "npm.cmd" } else { "npm" },
+    args: &["--prefix", "ui", "run", "check"],
 };
 
 /// Real-service contracts first, then the release-shaped steps that depend on them.
@@ -125,9 +126,7 @@ pub fn checks(event: Event, staged: &[u8]) -> Vec<Check> {
             || path.starts_with(b"scripts/");
         installer |= path == b"install.sh";
         tools |= path == b"scripts/prepare-s3-test-tools.sh";
-        ui |= path.starts_with(b"crates/broker-presence/assets/admin/")
-            || path == b"scripts/check-admin-ui.cjs"
-            || path == b"scripts/test-admin-instructions.cjs";
+        ui |= path.starts_with(b"crates/broker-presence/assets/admin/") || path.starts_with(b"ui/");
     }
     if shell {
         selected.push(SHELL);
@@ -209,6 +208,10 @@ mod tests {
                 Event::PreCommit,
                 b"crates/broker-presence/assets/admin/index.html\0"
             ),
+            vec![DIFF, FMT, UI]
+        );
+        assert_eq!(
+            checks(Event::PreCommit, b"ui/src/main.tsx\0"),
             vec![DIFF, FMT, UI]
         );
         assert_eq!(

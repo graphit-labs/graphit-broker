@@ -5,7 +5,7 @@
 - Rust 1.98 (`rustup toolchain install 1.98.0 --component rustfmt --component clippy`).
 - A C/C++ compiler, CMake 3.28+, libclang and `pkg-config`/OpenSSL headers on Linux. The local
   model engine (llama.cpp through `llama-cpp-sys-2`) is compiled from source.
-- Node 22 for the console checks; Python 3 for the installer tests.
+- Node 22 for the administration console in `ui/`; Python 3 for the installer tests.
 - On Windows, `git config --global core.longpaths true` before fetching.
 
 Every dependency comes from crates.io at the version in `Cargo.lock`, except the llama.cpp
@@ -56,7 +56,8 @@ cargo run --release --locked -p xtask -- package --binary ./graphit-broker --out
 | `make vet` | `cargo clippy --workspace --all-targets -- -D warnings` |
 | `make test` | `cargo test --workspace --all-targets` (offline) |
 | `make check` | The pre-push gate: format check, Clippy, doc tests and workspace tests |
-| `node scripts/check-admin-ui.cjs` | Syntax of the console's inline JavaScript and its controller tests |
+| `make ui` | Builds the administration console (`ui/`) into the embedded page `crates/broker-presence/assets/admin/index.html` |
+| `make ui-check` | The console's lint, type checks and tests, and that the committed page matches a fresh build |
 | `python3 scripts/test-install.py` | Unix installer against local archives |
 | `make qualify` | Tests that need real services (below) |
 
@@ -83,14 +84,15 @@ Hooks are declared under `githooks` in `.graphit/project.json` and installed by
 `graphit git sync`:
 
 - **pre-commit:** actionlint and `xtask hook pre-commit` (whitespace, formatting, and shell or
-  console checks for the staged paths).
+  console checks for the staged paths; console changes run `npm --prefix ui run check`).
 - **pre-push:** format check, Clippy, the CLI and startup tests, xtask tests and the installer
   tests.
 
 ## CI and releases
 
 - **Native CI** (`.github/workflows/ci.yml`) runs `xtask hook pre-push` on Linux, macOS and
-  Windows, and the console check.
+  Windows, and the console's lint, type checks, tests and build, failing when the committed
+  page differs from the fresh build.
 - **Native qualification** (`qualification.yml`) runs `xtask qualify`, builds the Linux
   (with CUDA), macOS and Windows packages and tests the installed packages. Run it manually
   with `gh workflow run qualification.yml -f platform=linux-amd64` (or `darwin-arm64`,
