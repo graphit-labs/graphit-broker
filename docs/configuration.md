@@ -297,8 +297,8 @@ The Broker's own OpenID Provider, used by Graphit Code to sign people in.
 |---|---|---|
 | `enabled` | `true` | |
 | `cli_client_id`, `cli_redirect_path` | required | Public client ID and loopback callback path that Graphit Code uses |
-| `accepted_resources` | required | Resource indicators clients may request (may be `[]`); list a Graphit Code MCP URL here, such as `https://graphit.example.com/mcp` |
-| `dynamic_registration` | required | Serve `POST /oauth/register`, which web MCP clients (Claude, ChatGPT) use to register; see [web MCP clients](authentication.md#web-mcp-clients) |
+| `accepted_resources` | required | Resource indicators clients may request (may be `[]`). A Graphit Code server needs `https://BROKER/v1` for its web UI sign-in and its MCP URL, such as `https://graphit.example.com/mcp`, for web MCP clients |
+| `dynamic_registration` | required | Serve `POST /oauth/register`. Graphit Code's web UI sign-in and web MCP clients (Claude, ChatGPT) register their clients here; see [web MCP clients](authentication.md#web-mcp-clients) |
 | `json_bytes`, `parameter_bytes`, `request_timeout` | required | Limits for the OAuth endpoints |
 | `authorization_ttl` | `60s` | Lifetime of an authorization code |
 | `access_ttl` | `10m` | Lifetime of access and ID tokens |

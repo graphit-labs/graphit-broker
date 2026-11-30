@@ -78,10 +78,13 @@ Graphit Code server through the Broker:
    reads `/.well-known/oauth-authorization-server` (or the OpenID document).
 3. It registers itself at `POST /oauth/register`, then runs the authorization code flow with
    PKCE and `resource=<MCP URL>`. The person signs in on the Broker's page.
-4. The access token carries the MCP URL in `aud`; Graphit Code accepts it on `/mcp`.
+4. The access token carries the MCP URL in `aud`; Graphit Code accepts it on `/mcp` (which tools
+   it serves to such callers is in Graphit Code's remote sharing guide).
 
 For this the Broker needs a public HTTPS `server.public_url`, the MCP URL in
-`oidc.accepted_resources`, and `oidc.dynamic_registration: true`. Registration is open to anyone
+`oidc.accepted_resources`, and `oidc.dynamic_registration: true`. Claude registers
+`https://claude.ai/api/mcp/auth_callback`; ChatGPT registers the callback its connector
+settings show. Registration is open to anyone
 who can reach the Broker: a registered client still needs a person to sign in, and gets only
 that person's access. Leave it `false` when no web client connects.
 
