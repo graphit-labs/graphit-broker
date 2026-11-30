@@ -3,7 +3,7 @@
 //! Every request resolves its admin cookie or bearer to the caller's current roles, checks
 //! one permission, and (for cookie writes) the CSRF token. Responses are JSON with
 //! `Cache-Control: no-store` and the request's `X-Request-Id`; errors are
-//! `{"error":{"code","message"},"request_id"}`.
+//! `{"error":{"code","message"}}`.
 use crate::http::within;
 use axum::{
     Json, Router,
