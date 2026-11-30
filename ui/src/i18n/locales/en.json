@@ -59,18 +59,6 @@
     "member": "Member",
     "signOut": "Sign out"
   },
-  "mock": {
-    "title": "Mock server",
-    "user": "Signed in as",
-    "admin": "Ana (admin)",
-    "plainUser": "Bruno (member)",
-    "data": "Data",
-    "scenarios": {
-      "normal": "Normal",
-      "empty": "Empty",
-      "error": "Errors"
-    }
-  },
   "palette": {
     "title": "Command palette",
     "trigger": "Find a project, a person or a page…",

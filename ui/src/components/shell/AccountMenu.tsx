@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { FlaskConical, LogOut, UserRound } from 'lucide-react'
+import { LogOut, UserRound } from 'lucide-react'
 import { useLogout } from '@/api/queries'
 import { useSession } from '@/app/session'
 import { Button } from '@/components/ui/button'
@@ -7,17 +7,11 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Tooltip } from '@/components/ui/tooltip'
-import { MOCK_SCENARIOS, mockScenario, mockUser, setMock } from '@/mocks/control'
+import { MockMenu } from '@/mocks/DevControls'
 
 function initials(name: string) {
   return name
@@ -55,12 +49,7 @@ export function AccountMenu() {
           <LogOut />
           {t('account.signOut')}
         </DropdownMenuItem>
-        {import.meta.env.DEV && (
-          <>
-            <DropdownMenuSeparator />
-            <MockMenu />
-          </>
-        )}
+        {import.meta.env.DEV && <MockMenu />}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -86,34 +75,5 @@ export function SignOutButton() {
       <LogOut />
       {t('account.signOut')}
     </Button>
-  )
-}
-
-/** Dev-only: who the mock Broker thinks is signed in, and which data it serves. */
-function MockMenu() {
-  const { t } = useTranslation()
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <FlaskConical />
-        {t('mock.title')}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="w-56">
-        <DropdownMenuLabel>{t('mock.user')}</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={mockUser()} onValueChange={(v) => setMock('user', v)}>
-          <DropdownMenuRadioItem value="ana.souza">{t('mock.admin')}</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="bruno.lima">{t('mock.plainUser')}</DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>{t('mock.data')}</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={mockScenario()} onValueChange={(v) => setMock('scenario', v)}>
-          {MOCK_SCENARIOS.map((scenario) => (
-            <DropdownMenuRadioItem key={scenario} value={scenario}>
-              {t(`mock.scenarios.${scenario}`)}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
   )
 }

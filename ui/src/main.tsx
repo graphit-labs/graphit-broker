@@ -1,8 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router'
-import '@fontsource-variable/inter'
-import '@fontsource-variable/jetbrains-mono'
 import './styles/index.css'
 import './i18n'
 import { createQueryClient, Providers } from './app/providers'
@@ -11,9 +9,10 @@ import { SessionGate } from './app/session'
 
 async function enableMocking() {
   if (!import.meta.env.DEV) return
-  const { worker } = await import('./mocks/browser')
+  const [{ worker }, { registerMockStrings }, { default: i18n }] = await Promise.all([import('./mocks/browser'), import('./mocks/i18n'), import('./i18n')])
+  registerMockStrings(i18n)
   try {
-    await worker.start({ onUnhandledRequest: 'bypass', quiet: true })
+    await worker.start({ onUnhandledRequest: 'bypass', quiet: true, serviceWorker: { url: `${import.meta.env.BASE_URL}mockServiceWorker.js` } })
   } catch (error) {
     // Some embedded browsers refuse service workers. Answer from the same handlers in the page.
     console.warn('[mocks] Service worker unavailable, mocking fetch in the page instead.', error)

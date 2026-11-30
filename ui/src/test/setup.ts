@@ -4,6 +4,9 @@ import { cleanup } from '@testing-library/react'
 import i18n from '@/i18n'
 import { server } from '@/mocks/node'
 import { resetMockDb } from '@/mocks/handlers'
+import { registerMockStrings } from '@/mocks/i18n'
+
+registerMockStrings(i18n)
 
 // jsdom has no matchMedia, ResizeObserver or pointer capture; Radix and the theme need them.
 if (typeof window !== 'undefined') {

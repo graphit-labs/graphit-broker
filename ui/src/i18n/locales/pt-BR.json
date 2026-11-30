@@ -59,18 +59,6 @@
     "member": "Membro",
     "signOut": "Sair"
   },
-  "mock": {
-    "title": "Servidor simulado",
-    "user": "Conectado como",
-    "admin": "Ana (admin)",
-    "plainUser": "Bruno (membro)",
-    "data": "Dados",
-    "scenarios": {
-      "normal": "Normal",
-      "empty": "Vazio",
-      "error": "Erros"
-    }
-  },
   "palette": {
     "title": "Paleta de comandos",
     "trigger": "Encontre um projeto, uma pessoa ou uma página…",
