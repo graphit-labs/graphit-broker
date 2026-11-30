@@ -19,7 +19,8 @@ export function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange:
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title={t('nav.more')} mobile>
       <div className="grid gap-4 overflow-y-auto px-5 pb-6 pt-2">
-        <ul className="grid">
+        {secondary.length > 0 && (
+          <ul className="grid">
           {secondary.map((area) => (
             <li key={area.id}>
               <NavLink
@@ -35,8 +36,9 @@ export function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange:
               </NavLink>
             </li>
           ))}
-        </ul>
-        <Separator />
+          </ul>
+        )}
+        {secondary.length > 0 && <Separator />}
         <InlinePreferences />
         <Separator />
         <div className="-mx-2">

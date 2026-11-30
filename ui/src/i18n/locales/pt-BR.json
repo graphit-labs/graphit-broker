@@ -353,7 +353,7 @@
     "disabled": "Esta conta está desligada, então não pode entrar e nenhum destes direitos se aplica.",
     "teamNote": "Mostra o que os acessos da equipe dão. Membros podem ter mais por acessos próprios.",
     "partly": "alguns módulos",
-    "unknownUser": "Não é uma conta local: verificado só pelo nome de usuário, como para quem entra com login único. Times e organização podem dar mais."
+    "unknownUser": "Não é uma conta local: verificado só pelo nome de usuário, como para quem entra com login único. Equipes e organização podem dar mais."
   },
   "remove": {
     "title": "Remover este acesso?",
@@ -409,8 +409,8 @@
     "addPerson": "Adicionar pessoa",
     "addService": "Adicionar serviço",
     "accounts": "Contas",
-    "teams": "Times",
-    "search": "Buscar por nome, usuário, e-mail ou time",
+    "teams": "Equipes",
+    "search": "Buscar por nome, usuário, e-mail ou equipe",
     "kind": "Tipo de conta",
     "kinds": {
       "all": "Todas",
@@ -432,13 +432,13 @@
     },
     "detail": "Detalhes da conta",
     "pick": "Escolha uma conta",
-    "pickBody": "Escolha uma pessoa ou serviço para ver situação, times e tokens.",
+    "pickBody": "Escolha uma pessoa ou serviço para ver situação, equipes e tokens.",
     "notFound": "Esta conta não existe",
     "back": "Todas as contas",
     "copyUsername": "Copiar usuário",
     "edit": "Editar",
     "none": "Não definido",
-    "noTeams": "Sem times",
+    "noTeams": "Sem equipes",
     "noRoles": "Nenhum",
     "adminRoles": "Papéis de admin",
     "manageAdmins": "Gerenciar",
@@ -491,10 +491,10 @@
     "email": "E-mail",
     "organization": "Organização",
     "organizationHint": "Acessos de uma organização valem para todos nela.",
-    "teams": "Times",
-    "teamsHint": "Acessos de um time valem para todos os membros. Tecle Enter depois de cada time.",
-    "addTeam": "Adicionar um time",
-    "removeTeam": "Remover o time {{name}}",
+    "teams": "Equipes",
+    "teamsHint": "Acessos de uma equipe valem para todos os membros. Tecle Enter depois de cada equipe.",
+    "addTeam": "Adicionar uma equipe",
+    "removeTeam": "Remover a equipe {{name}}",
     "password": "Senha temporária",
     "passwordHint": "A pessoa troca no primeiro login e depois configura um autenticador.",
     "copyPassword": "Copiar senha",
@@ -548,24 +548,24 @@
     }
   },
   "teams": {
-    "description": "Times vêm das contas locais. Acessos de um time valem para todos os membros. Quem entra com login único recebe os times do provedor de identidade.",
-    "new": "Novo time",
-    "name": "Nome do time",
+    "description": "Equipes vêm das contas locais. Acessos de uma equipe valem para todos os membros. Quem entra com login único recebe as equipes do provedor de identidade.",
+    "new": "Nova equipe",
+    "name": "Nome da equipe",
     "member": "Membro",
     "membersOf": "Membros de {{name}}",
     "addMember": "Adicionar membro",
     "addTo": "Adicionar alguém a {{team}}",
     "addBody": "A participação fica salva na conta.",
-    "addImpact": "A pessoa recebe o que os acessos do time dão, no próximo login ou atualização.",
+    "addImpact": "A pessoa recebe o que os acessos da equipe dão, no próximo login ou atualização.",
     "added": "{{name}} entrou em {{team}}",
     "removeMember": "Remover {{name}} de {{team}}",
     "removeTitle": "Remover {{name}} de {{team}}?",
     "removeImpact": "A pessoa perde o que os acessos de {{team}} dão, a menos que outro acesso ainda dê. As sessões dela são encerradas.",
-    "remove": "Remover do time",
+    "remove": "Remover da equipe",
     "removed": "{{name}} saiu de {{team}}",
     "empty": {
-      "title": "Nenhum time ainda",
-      "body": "Adicione um time a uma conta, ou crie um aqui com o primeiro membro."
+      "title": "Nenhuma equipe ainda",
+      "body": "Adicione uma equipe a uma conta, ou crie uma aqui com o primeiro membro."
     }
   },
   "admins": {
