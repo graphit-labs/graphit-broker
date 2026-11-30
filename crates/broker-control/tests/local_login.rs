@@ -1,8 +1,8 @@
 //! Local sign-in over `Control`: password, lockout, password change, TOTP and recovery codes.
-use broker_control::{LocalAuthStage, LocalAuthStep, LoginError, PendingLocalAuth};
+use broker_control::{LocalAuthStage, LocalAuthStep, LoginError, PendingLocalAuth, db::Sql};
 use broker_security::{LocalAuthBinding, LocalAuthPurpose};
 use broker_test_support::{
-    backend::Backend,
+    backend::{Backend, deadline},
     backend_test,
     control::{Fixture, LOCAL_AUDIENCE, PASSWORD, local_login, subject},
 };
@@ -13,6 +13,7 @@ backend_test!(
     a_required_password_change_comes_first_and_revokes_tokens,
     totp_enrolment_codes_and_recovery_complete_the_login,
     challenges_are_bound_to_their_browser_flow,
+    a_stage_locks_the_user_before_its_challenge,
 );
 
 const NEW_PASSWORD: &str = "another sufficiently long password";
@@ -296,4 +297,44 @@ async fn challenges_are_bound_to_their_browser_flow(backend: Backend) {
         login.load(&f.control, step.challenge(), flow).await,
         Err(LoginError::Denied)
     ));
+}
+
+/// A stage locks the user before its challenge, the order of the local invalidators
+/// (password sign-in, user edits), so the two never deadlock.
+async fn a_stage_locks_the_user_before_its_challenge(backend: Backend) {
+    static LOCK_USER: Sql =
+        Sql::new("SELECT revision FROM local_users WHERE subject=$1 FOR UPDATE");
+    static LOCK_CHALLENGES: Sql =
+        Sql::new("SELECT challenge_hash FROM local_auth_challenges WHERE subject=$1 FOR UPDATE");
+    let f = Fixture::new(backend).await;
+    f.human("alice", false).await;
+    let login = local_login(true).await;
+    let step = pending(
+        login
+            .password(&f.control, "alice", PASSWORD, None, ADMIN)
+            .await
+            .unwrap(),
+    );
+    let challenge = step.challenge().to_owned();
+    let alice = subject("alice");
+    // An invalidator holds the user ...
+    let mut invalidator = f.db.write(deadline()).await.unwrap();
+    invalidator
+        .one(&LOCK_USER, &[alice.as_str().into()])
+        .await
+        .unwrap();
+    // ... while a stage starts and waits for it ...
+    let stage = tokio::spawn({
+        let (login, control) = (login.clone(), f.control.clone());
+        async move { login.mfa(&control, &challenge, ADMIN, "000000").await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // ... so the invalidator still takes the challenge and commits.
+    invalidator
+        .all(&LOCK_CHALLENGES, &[alice.as_str().into()])
+        .await
+        .unwrap();
+    invalidator.commit().await.unwrap();
+    let step = pending(stage.await.unwrap().unwrap());
+    assert_eq!(step.stage(), LocalAuthStage::Enrollment);
 }

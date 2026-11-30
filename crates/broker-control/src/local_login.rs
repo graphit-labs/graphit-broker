@@ -115,6 +115,18 @@ static DELETE_AUTH_REQUEST: Sql =
 static ALL_CHALLENGES: Sql = Sql::new("DELETE FROM local_auth_challenges WHERE subject=$1");
 static DEVICE_CODES: Sql = Sql::new("DELETE FROM oauth_device_codes WHERE subject=$1");
 
+/// The challenge row `hash` names, through `sql` (plain or locking).
+async fn read_challenge(
+    tx: &mut Tx,
+    sql: &'static Sql,
+    hash: &str,
+) -> Result<Challenge, LoginError> {
+    tx.one(sql, &[hash.into()])
+        .await?
+        .map(Challenge::decode)
+        .transpose()?
+        .ok_or(LoginError::Denied)
+}
 /// A stored challenge row.
 #[derive(Eq, PartialEq)]
 struct Challenge {
@@ -580,6 +592,8 @@ impl LocalLogin {
     }
 
     /// The live challenge `raw` names for this browser binding, and its current user.
+    /// With `lock`, both rows are locked in the order of the local invalidators: the user,
+    /// then its challenge (read unlocked first, then re-read `FOR UPDATE`).
     async fn pending(
         &self,
         control: &Control,
@@ -589,13 +603,7 @@ impl LocalLogin {
         binding: LocalAuthBinding<'_>,
         lock: bool,
     ) -> Result<(Challenge, LocalUserRow), LoginError> {
-        let sql = if lock { &CHALLENGE_LOCKED } else { &CHALLENGE };
-        let challenge = tx
-            .one(sql, &[hash.into()])
-            .await?
-            .map(Challenge::decode)
-            .transpose()?
-            .ok_or(LoginError::Denied)?;
+        let challenge = read_challenge(tx, &CHALLENGE, hash).await?;
         let now = now()?;
         let digester = control.digester();
         let matches = challenge.purpose == purpose_sql(binding.purpose())
@@ -615,6 +623,9 @@ impl LocalLogin {
             .await?
             .filter(|user| user.enabled && user.human() && user.revision == challenge.revision)
             .ok_or(LoginError::Denied)?;
+        if lock && read_challenge(tx, &CHALLENGE_LOCKED, hash).await? != challenge {
+            return Err(LoginError::Denied);
+        }
         Ok((challenge, user))
     }
 
