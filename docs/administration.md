@@ -1,75 +1,118 @@
 # Administration
 
 The console at `/admin/` manages everything that lives in the database: local users, service
-credentials, roles, resource grants and agent instructions. Deployment settings live in
-`config.yaml` and are read-only here.
+credentials, roles, resource grants and agent instructions. It also shows platform health.
+Deployment settings live in `config.yaml` and are read-only here.
 
 Enable it with an `administration` section and a cookie transport (see
 [configuration](configuration.md#administration)). Sign in with a local account or an
 upstream IdP (see [authentication](authentication.md#console-sign-in)). The console shows only
-the sections your [roles](authorization.md#roles) allow; the server checks every action again.
+the areas your [roles](authorization.md#roles) allow, and the server checks every action again.
+A member with only the built-in `user` role sees **My projects**.
 
-## Console sections
+The console is available in English and Brazilian Portuguese, follows the system light or dark
+theme (both can be changed from the top bar), and works from phone width up. **Ctrl+K**
+(**Cmd+K** on macOS) opens a command palette to jump to an area, a project or a person. The
+page is one self-contained file served by the Broker; it loads no fonts or scripts from other
+sites, except the CAPTCHA provider's widget when local sign-in requires one.
 
-### Projects
+## Sign-in
 
-Lists the projects your grants give you, with the Graphit CLI commands to connect them. If
-your access covers all projects, the page says so and points you to Graphit Hub to find
-them.
+Choose an identity provider, or enter a local username and password. Local sign-in then asks
+for what the account still needs: a new password (after a temporary one), the authenticator
+code, or, the first time, authenticator set-up (scan the QR code or type the key) followed by
+ten recovery codes to save. A CAPTCHA appears when the Broker asks for one. Failures are shown
+next to the field they concern; a failed identity-provider sign-in shows a reference to give
+your administrator.
 
-### Project access
+## Areas
 
-The resource grants. Search by audience, project ID or capability (by label, such as
-**Use AI tools**, or by code, such as `rerank`). Entering a full project ID shows the rules
-that name it and the rules that cover all projects. **Details** shows a rule exactly.
+### My projects
 
-With `grants.write` you can **Give access**, **Change** and **Remove access**. The choices
-are described in [authorization](authorization.md#choices-in-the-console). The console
-generates a rule ID for new rules. If someone else changed the rules while you were editing,
-saving fails; copy what you want to keep, choose **Review current rules** and apply your
-change again.
+The projects your grants cover, by name, with what you can do there in plain words (find and
+download from the Hub, upload or publish, read or write tasks, memory, docs and code, see or
+share who is working now, use AI search). The connect card holds the two Graphit CLI commands
+(`graphit provider add …` and `graphit login …`) with copy buttons. If your access covers all
+projects, the page says so.
 
-### Local users
+### Access
 
-A directory of people and services with People, Services, Disabled and MFA-pending filters.
+Who can do what, grouped by project name, with grants that cover every project listed first.
+Filter by person, team, project or grant name.
+
+**Give access** builds a grant in three steps:
+
+1. **Who**: a person or service, a team, or another audience (an organization, an identity
+   `issuer|subject`, everyone signed in, or everyone).
+2. **Where**: projects picked by name, or all projects.
+3. **What**: a preset, plus an **AI search** switch.
+
+| Preset | Gives |
+|---|---|
+| **Read** | Hub discovery and downloads, reading tasks, memory, docs and code, seeing who is working |
+| **Contribute** | Read, plus uploads, writing tasks, memory, docs and code, and sharing your own activity |
+| **Maintain** | Contribute, plus publishing to the Hub and deleting published artifacts |
+
+**Advanced** shows the raw capabilities, storage operations, storage prefixes and route (see
+[authorization](authorization.md#choices-in-the-console)). A grant that matches no preset is
+shown as **Custom**; **Upgrade** proposes the nearest preset and lists every capability and
+storage operation it adds or removes before saving.
+
+**What can they do?** (beside the list, or a button on narrow screens) answers what a person,
+team or audience can do on a project, and which grants give each right. The Broker evaluates it
+with the same rules it uses for real requests. **Remove** first lists who would lose what:
+people who keep a right through another grant, their own or a team's, are not listed.
+
+A refused save names the field at fault and why, for example a storage route the Broker does
+not configure.
+
+### People & services
+
+Local people and services, with search and filters (people, services, turned off, MFA not set
+up, password change pending). On wide screens the list and the selected account sit side by
+side; on narrow screens the account opens on its own page.
 
 - **Add a person**: name, username and a temporary password (15 characters or more). The
-  person must change it at first sign-in and enroll TOTP.
-- **Add a service**: name and username. Services have no password or MFA and use service
-  credentials instead.
-- **Edit account**: change username, name, email, organization, teams, roles or enabled
-  state. The subject never changes. An empty password keeps the current one.
-- **Reset MFA**: removes the user's TOTP and recovery codes and signs them out everywhere;
-  they enroll again at next sign-in.
-- **Service credentials**: create a credential (scopes and expiry), copy the token, which is
-  shown only once, list credentials and revoke them. Credential scopes are labels for the
-  client; access still comes from grants.
+  person changes it and sets up an authenticator at first sign-in.
+- **Add a service**: name and username. Services sign in with tokens only.
+- **Edit**: name, email, organization and teams. The username and subject never change.
+- **Turn off** or **Turn on**, **Reset password** (a new temporary one), **Reset MFA** and
+  **Delete**. Each asks for confirmation and states the effect: turning off, resetting or
+  deleting signs the account out everywhere and revokes its tokens. The last enabled
+  administrator cannot be turned off or deleted.
+- **Tokens** (services): issue a token with an expiry and optional scopes, copy it (it is shown
+  once), and revoke tokens. Scopes are labels for the client; access still comes from grants.
+- **Teams**: every team named on an account, with its members; add or remove members.
 
-Changing a password, username, attributes or enabled state, or deleting a user, invalidates
-that user's sessions, tokens and service credentials.
+### Admins
 
-### Admin roles
+Who administers the Broker: each role assignment, with local accounts shown by name. **Add an
+admin** picks a local account or takes an external identity as `issuer|subject`. Removing an
+assignment asks first; the Broker refuses to remove the last administrator. Roles from an
+upstream role claim win over assignments made here. **Custom roles**, in a side panel, define
+roles from the list of admin actions; the built-in `admin` and `user` roles are read-only.
 
-**Who has roles** gives or removes roles. Pick a local person or service, or enter an
-external identity as `issuer|subject`. **Define roles** shows the built-in roles (read-only)
-and lets you create custom roles from the action list. Roles from an upstream role claim win
-over assignments made here.
+### Platform status
 
-### Configuration
-
-The effective `config.yaml`, with secrets replaced by `[configured-secret]`. Search, jump to a
-section and copy. To change it, edit the file and restart.
+Health of the database (with its engine and response time), storage (each route and the
+default), the embeddings and rerank models, and realtime presence; the Broker version and
+uptime; counts of projects, people, services, administrators, grants, Hub artifacts and live
+Graphit instances; and the newest changes to grants, accounts and admin roles. The Broker keeps
+no audit log, so recent changes come from record timestamps. The effective `config.yaml`, with
+secrets replaced by `[configured-secret]`, is available below as a fallback. Project and
+artifact counts need storage; artifacts are counted up to 10,000.
 
 ### Agent instructions
 
-Broker-wide Markdown overrides for Graphit agent instructions. Name an override with the
-path of the template it replaces, relative to `templates/agent-instructions/` in Graphit Code
-(for example `skills/ast/entry.md`). The override can include the original with
-`defaults/<path>`.
+Broker-wide Markdown overrides for the instruction templates Graphit agents sync. Name an
+override with the path of the template it replaces, relative to `templates/agent-instructions/`
+in Graphit Code (the editor suggests common ones, such as `skills/ast/entry.md`). The override
+can include the original with `defaults/<path>`.
 
 - **Save draft** keeps an inactive override.
-- **Activate** makes it available to clients; **Publish changes** updates an active one.
+- **Activate** makes it available to clients; saving an active override publishes the change.
 - **Deactivate** turns it back into a draft; clients drop it on their next sync.
+- **Delete** removes it after confirmation.
 
 Graphit installations connected to the Broker fetch active overrides when they sync. Project
 rules, personal rules and explicitly selected Hub artifacts still take priority. Every
@@ -84,18 +127,21 @@ supports atomic rename. Viewing needs `configuration.read`; editing needs the `a
 
 The console uses this API; scripts can call it too. Authenticate with the console cookie (and
 `X-CSRF-Token` on writes) or with a bearer token (see
-[authentication](authentication.md#console-sign-in)). All paths are under
-`/admin/api/v1/`.
+[authentication](authentication.md#console-sign-in)); `agent-instructions` takes the cookie
+only. All paths are under `/admin/api/v1/`.
 
 | Method and path | Action needed | Purpose |
 |---|---|---|
 | `GET session` | `session.read` | Current identity, roles and CSRF token |
 | `GET login-options` | none | Sign-in methods offered |
-| `GET projects` | `projects.read` | Projects the caller's grants cover |
+| `GET projects` | `projects.read` | Projects the caller's grants cover, with Hub names |
 | `GET config` | `configuration.read` | Redacted configuration |
-| `GET grants` | `grants.read` | All grants and their `revision` |
+| `GET status` | `configuration.read` | Health, version, uptime, counts and recent changes |
+| `GET grants` | `grants.read` | All grants, plus `projects`: every Hub project and every project a grant names, with names |
 | `POST grants` | `grants.write` | Create a grant |
 | `PUT grants/{id}`, `DELETE grants/{id}` | `grants.write` | Replace or delete a grant |
+| `GET grants/{id}/impact` | `grants.read` | Who loses which capabilities, per project, if the grant is removed |
+| `GET access?principal=P&project=ID` | `grants.read` | What `P` may do on project `ID`, and the grants that give each capability |
 | `GET roles` | `roles.read` | Role definitions |
 | `PUT roles/{name}`, `DELETE roles/{name}` | `roles.write` | Define or delete a custom role: `{"permissions":["users.read"]}` |
 | `GET role-assignments` | `roles.read` | Assignments |
@@ -131,6 +177,22 @@ A user document:
 hashes or credentials, except the token in the response that issues a service credential.
 
 The last grant write wins; each write answers with the resulting grants document.
+
+Errors are `{"error":{"code","message"}}`. A refused write also names the input `field` and a
+`reason`, for example `{"code":"invalid_grant","field":"s3_route","reason":"unknown_route",…}`
+or `{"code":"assignment_failed","field":"subject","reason":"last_admin",…}`.
+
+`access` takes `principal` as `user:USERNAME`, `team:NAME`, `organization:NAME`,
+`subject:ISSUER|SUBJECT`, `authenticated` or `anonymous`. Without `project` it answers for a
+project no grant names. Each capability (`hub`, `s3:read` … `s3:delete`, `task:read` …
+`ast:write`, `presence:read`, `presence:publish`, `embeddings`, `rerank`) comes with `allowed`
+and the ids of the grants that give it on their own. A `user:` that is not a local account is
+evaluated by username only (`"known": false`).
+
+`grants/{id}/impact` lists each local account and the grant's own audience that would lose a
+capability: `{"affected":[{"principal":"user:bob","label":"Bob","lost":[{"project":{"id","name"},"capabilities":[…]}]}],"unaffected":N}`.
+`"project": null` stands for every project no grant names and for AI, which is not tied to a
+project.
 
 ```sh
 curl -i https://broker.example.com/admin/api/v1/grants -H "Authorization: Bearer $TOKEN"

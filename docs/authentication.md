@@ -108,7 +108,7 @@ auth:
   `auth.local.mfa.required: false`. Enrollment shows a QR code and ten one-time recovery
   codes. An administrator can reset a user's MFA, which also signs the user out everywhere.
 - **Service identities** have no password and no MFA. They authenticate with service
-  credentials issued in the console (see [administration](administration.md#local-users)).
+  credentials issued in the console (see [administration](administration.md#people--services)).
 
 Changing a user's password, username, attributes or enabled state, or deleting the user,
 invalidates that user's sessions and local tokens.

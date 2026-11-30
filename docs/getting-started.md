@@ -151,7 +151,7 @@ password, then enroll TOTP (unless `auth.local.mfa.required: false`) and keep th
 recovery codes.
 
 The administrator can manage the Broker but has no project access yet. Give access in
-**Project access** (see [authorization](authorization.md)).
+**Access** (see [authorization](authorization.md)).
 
 ## Run and check health
 

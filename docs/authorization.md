@@ -84,20 +84,18 @@ allows them for its audience.
 
 ### Choices in the console
 
-**Project access → Give access** builds grants from plain choices. The default is
-**People signed in**, **All projects**, **Read project data**.
+**Access → Give access** builds grants from a preset. Each preset bundles everything Graphit
+checks for that level of work; **AI search** adds `embeddings` and `rerank`.
 
-| Choice | Capabilities | Storage operations |
+| Preset | Capabilities | Storage operations |
 |---|---|---|
-| Find projects | `hub` | none |
-| Read project data | `hub`, `s3` | `read` |
-| Work on projects | `hub`, `s3` | `read`, `write` |
-| Manage project data | `hub`, `s3` | `read`, `write`, `publish`, `delete` |
-| Use AI tools | `embeddings`, `rerank` | none |
-| Full project access | `hub`, `s3`, `embeddings`, `rerank` | all four |
+| Read | `hub`, `s3`, `task:read`, `memory:read`, `knowledge:read`, `ast:read`, `presence:read` | `read` |
+| Contribute | Read, plus `task:write`, `memory:write`, `knowledge:write`, `ast:write`, `presence:publish` | `read`, `write` |
+| Maintain | Same capabilities as Contribute | `read`, `write`, `publish`, `delete` |
 
-Choices that include `s3` need a configured storage route. **Choose capabilities** and
-**Advanced details** expose every field above.
+Presets that include `s3` need a configured storage route. **Advanced** exposes every field
+above. Grants that match no preset are shown as **Custom** and can be upgraded to the nearest
+preset after reviewing the difference.
 
 ## Storage credentials
 
