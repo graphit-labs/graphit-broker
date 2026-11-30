@@ -49,4 +49,15 @@ describe('sign-in', () => {
     await user.click(open)
     expect(await screen.findByRole('heading', { level: 1, name: 'My projects' })).toBeInTheDocument()
   })
+
+  it('asks for the CAPTCHA the Broker requires, then signs in', async () => {
+    setMockUser('')
+    const user = userEvent.setup()
+    renderApp('/')
+    await user.type(await screen.findByLabelText('Username'), 'captcha')
+    await user.type(screen.getByLabelText('Password'), 'anything{Enter}')
+    expect(await screen.findByRole('group', { name: "Confirm you're a person" })).toBeInTheDocument()
+    expect(screen.getByText('Complete the check, then sign in again.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled()
+  })
 })
