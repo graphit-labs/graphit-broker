@@ -122,7 +122,6 @@ storage:
 project_access:
   enabled: true
   required_scopes: []
-  grants_json_bytes: 262144
   body_bytes: 4096
   request_timeout: 3s
 
@@ -134,13 +133,10 @@ presence:
   broadcast_capacity: 32
   publish:
     required_scopes: []
-    grants_json_bytes: 262144
     body_bytes: 1048576
     request_timeout: 5s
   realtime:
     required_scopes: []
-    grants_json_bytes: 262144
-    inventory_json_bytes: 1048576
     command_bytes: 1048576
     outbound_bytes: 4194304
     operation_timeout: 5s
@@ -152,8 +148,6 @@ services:
     required_scopes: []
     request_body_bytes: 2097152
     response_body_bytes: 16777216
-    identity_json_bytes: 65536
-    grants_json_bytes: 1048576
     vector_json_bytes: 65536
     metadata_bytes: 8192
     upstream:
@@ -339,7 +333,7 @@ Older per-field limits (`username_bytes`, `subject_bytes`, `role_bytes`, `roles`
 | `default_route` | the only route | Route used by grants that name none. Required with two or more routes |
 | `required_scopes` | `[]` | Scopes a Broker token must carry |
 | `request_timeout`, `sts_timeout` | `10s`, `5s` | Request and STS call budgets |
-| `identity_json_bytes`, `grants_json_bytes`, `head_bytes` | 8192, 262144, 16384 | Size caps |
+| `head_bytes` | 16384 | Size cap |
 
 Route keys:
 
@@ -357,7 +351,7 @@ Route keys:
 
 ### `project_access`
 
-`enabled`, `required_scopes`, `grants_json_bytes`, `body_bytes` and `request_timeout`, all
+`enabled`, `required_scopes`, `body_bytes` and `request_timeout`, all
 required when enabled. Serves `POST /v1/project/access/authorize`.
 
 ### `presence`
@@ -366,15 +360,16 @@ required when enabled. Serves `POST /v1/project/access/authorize`.
 |---|---|---|
 | `enabled` | `true` | Serves instance inventory and `/v1/realtime` |
 | `authentication.type` | required | `broker_jwt` (Broker access tokens) or `local_opaque` (local access and service credentials) |
-| `authentication.audience`, `.identity_json_bytes` | required for `local_opaque` | The local bearer audience and its identity cap |
+| `authentication.audience` | required for `local_opaque` | The local bearer audience |
 | `heartbeat_timeout`, `broadcast_capacity` | required | Realtime liveness (a connection silent this long is closed; Pings go out every third of it, and each connection's grant is re-checked once per period) and the per-project signal buffer |
-| `publish` | required | `required_scopes`, `grants_json_bytes`, `body_bytes`, `request_timeout` |
-| `realtime` | required | `required_scopes`, `grants_json_bytes`, `inventory_json_bytes`, `command_bytes`, `outbound_bytes`, `operation_timeout` |
+| `publish` | required | `required_scopes`, `body_bytes`, `request_timeout` |
+| `realtime` | required | `required_scopes`, `command_bytes`, `outbound_bytes`, `operation_timeout` |
 
 Grants, local bearers and inventories are read as plain rows, and the compiled grant policy is
-reused while the grants revision is unchanged. The `identity_json_bytes`, `grants_json_bytes` and
-`inventory_json_bytes` keys under `storage`, `project_access` and `presence` are still accepted
-and validated but no longer bound anything.
+reused while the grants revision is unchanged. The retired `identity_json_bytes`,
+`grants_json_bytes` and `inventory_json_bytes` keys under `storage`, `project_access`,
+`presence` and `services`, and `revision` (embeddings and rerank) and `upstream.service_revision`,
+are still accepted and ignored.
 
 ### `services.embeddings`
 
@@ -385,7 +380,7 @@ and validated but no longer bound anything.
 | `max_batch` | `256` | Inputs per request |
 | `max_input_bytes` | 1 MiB | Bytes per input |
 | `request_timeout` | `45s` | |
-| `required_scopes`, `request_body_bytes`, `response_body_bytes`, `identity_json_bytes`, `grants_json_bytes`, `vector_json_bytes`, `metadata_bytes` | required | Limits |
+| `required_scopes`, `request_body_bytes`, `response_body_bytes`, `vector_json_bytes`, `metadata_bytes` | required | Limits |
 | `upstream` | required | Provider, below |
 
 ### `services.rerank`
@@ -399,7 +394,7 @@ and validated but no longer bound anything.
 | `request_timeout` | `45s` | |
 | `cache.ttl`, `cache.max_entries` | `5m`, `1000` | In-memory response cache |
 | `dimensions` | optional | Required when the upstream is an embeddings provider (cosine scoring) |
-| `required_scopes`, `request_body_bytes`, `response_body_bytes`, `identity_json_bytes`, `grants_json_bytes` | required | Limits |
+| `required_scopes`, `request_body_bytes`, `response_body_bytes` | required | Limits |
 | `upstream` | required | Provider, below |
 
 ### `upstream` (embeddings and rerank)

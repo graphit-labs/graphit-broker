@@ -29,8 +29,12 @@ struct Embeddings {
     required_scopes: Option<Vec<String>>,
     request_body_bytes: Option<NonZeroUsize>,
     response_body_bytes: Option<NonZeroUsize>,
-    identity_json_bytes: Option<NonZeroUsize>,
-    grants_json_bytes: Option<NonZeroUsize>,
+    #[serde(rename = "identity_json_bytes")]
+    _identity_json_bytes: Unused,
+    #[serde(rename = "grants_json_bytes")]
+    _grants_json_bytes: Unused,
+    #[serde(rename = "revision")]
+    _revision: Unused,
     vector_json_bytes: Option<NonZeroUsize>,
     metadata_bytes: Option<NonZeroUsize>,
     upstream: Option<Upstream>,
@@ -43,6 +47,8 @@ pub(super) struct Upstream {
     #[serde(default)]
     pub(super) model: String,
     pub(super) model_revision: Option<String>,
+    #[serde(rename = "service_revision")]
+    _service_revision: Unused,
     pub(super) recipe: Option<String>,
     /// Rerank only: the document limit of a `graphit-rerank-v1` upstream.
     pub(super) max_documents: Option<NonZeroUsize>,
@@ -458,11 +464,9 @@ impl Embeddings {
             .unwrap_or(Duration::from_secs(45));
         let request = required(self.request_body_bytes)?;
         let response = required(self.response_body_bytes)?;
-        let identity = required(self.identity_json_bytes)?;
-        let grants = required(self.grants_json_bytes)?;
         let vector = required(self.vector_json_bytes)?;
         let metadata = required(self.metadata_bytes)?;
-        for cap in [request, response, identity, grants, vector, metadata] {
+        for cap in [request, response, vector, metadata] {
             presence_sql_cap(cap)?;
         }
         let mut upstream = required(self.upstream)?;
@@ -531,8 +535,7 @@ impl Embeddings {
             "max_batch": max_batch, "max_input_bytes": max_input,
             "request_timeout": admin_config_view::Time(request_timeout),
             "required_scopes": scopes, "request_body_bytes": request,
-            "response_body_bytes": response, "identity_json_bytes": identity,
-            "grants_json_bytes": grants, "vector_json_bytes": vector,
+            "response_body_bytes": response, "vector_json_bytes": vector,
             "metadata_bytes": metadata, "upstream": view,
         });
         Ok(PreparedEmbeddings {
@@ -728,9 +731,20 @@ mod tests {
         let example: serde_json::Value = serde_saphyr::from_str(example).unwrap();
         let documented = parse(example["services"].clone()).unwrap().unwrap();
         assert_eq!(documented.http.dimensions.get(), 1536);
-        let mut revision = remote();
-        revision["embeddings"]["revision"] = serde_json::json!("space-v1");
-        assert!(parse(revision).is_err());
+        // Retired keys are accepted and ignored.
+        let mut retired = remote();
+        retired["embeddings"]["revision"] = serde_json::json!("space-v1");
+        retired["embeddings"]["upstream"]["service_revision"] = serde_json::json!("v1");
+        retired["embeddings"]["identity_json_bytes"] = serde_json::json!(0);
+        retired["embeddings"]["grants_json_bytes"] = serde_json::json!("any value");
+        let mut current = remote();
+        for key in ["identity_json_bytes", "grants_json_bytes"] {
+            current["embeddings"].as_object_mut().unwrap().remove(key);
+        }
+        let retired = parse(retired).unwrap().unwrap();
+        assert_eq!(retired.view, parse(current).unwrap().unwrap().view);
+        assert_eq!(retired.http.space_id(), prepared.http.space_id());
+        assert!(retired.view.get("identity_json_bytes").is_none());
         for change in 0..6 {
             let mut value = remote();
             match change {

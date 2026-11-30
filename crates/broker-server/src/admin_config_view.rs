@@ -130,8 +130,6 @@ enum StorageView {
         required_scopes: Vec<String>,
         request_timeout: Time,
         sts_timeout: Time,
-        identity_json_bytes: NonZeroUsize,
-        grants_json_bytes: NonZeroUsize,
         head_bytes: NonZeroUsize,
         routes: BTreeMap<String, RouteView>,
     },
@@ -481,8 +479,6 @@ impl Deployment {
                     required_scopes: storage.required_scopes.clone(),
                     request_timeout: Time(storage.request_timeout.0),
                     sts_timeout: Time(storage.sts_timeout.0),
-                    identity_json_bytes: storage.identity_json_bytes,
-                    grants_json_bytes: storage.grants_json_bytes,
                     head_bytes: storage.head_bytes,
                     routes: BTreeMap::new(),
                 }

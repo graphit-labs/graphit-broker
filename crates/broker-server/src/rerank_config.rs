@@ -18,8 +18,12 @@ pub(super) struct Rerank {
     required_scopes: Option<Vec<String>>,
     request_body_bytes: Option<NonZeroUsize>,
     response_body_bytes: Option<NonZeroUsize>,
-    identity_json_bytes: Option<NonZeroUsize>,
-    grants_json_bytes: Option<NonZeroUsize>,
+    #[serde(rename = "identity_json_bytes")]
+    _identity_json_bytes: Unused,
+    #[serde(rename = "grants_json_bytes")]
+    _grants_json_bytes: Unused,
+    #[serde(rename = "revision")]
+    _revision: Unused,
     max_batch: Option<NonZeroUsize>,
     dimensions: Option<NonZeroUsize>,
     cache: Option<Cache>,
@@ -73,9 +77,7 @@ impl Rerank {
         presence_sql_cap(batch)?;
         let request = required(self.request_body_bytes)?;
         let response = required(self.response_body_bytes)?;
-        let identity = required(self.identity_json_bytes)?;
-        let grants = required(self.grants_json_bytes)?;
-        for cap in [request, response, identity, grants] {
+        for cap in [request, response] {
             presence_sql_cap(cap)?;
         }
         let timeout = self
@@ -170,7 +172,7 @@ impl Rerank {
             cache_ttl,
             cache_entries,
         };
-        let view = serde_json::json!({"enabled":true,"model":model,"model_revision":model_revision,"recipe":recipe,"max_documents":docs,"max_document_bytes":docbytes,"max_batch":batch,"dimensions":self.dimensions,"request_timeout":admin_config_view::Time(timeout),"required_scopes":scopes,"request_body_bytes":request,"response_body_bytes":response,"identity_json_bytes":identity,"grants_json_bytes":grants,"cache":{"ttl":admin_config_view::Time(cache_ttl),"max_entries":cache_entries},"upstream":view});
+        let view = serde_json::json!({"enabled":true,"model":model,"model_revision":model_revision,"recipe":recipe,"max_documents":docs,"max_document_bytes":docbytes,"max_batch":batch,"dimensions":self.dimensions,"request_timeout":admin_config_view::Time(timeout),"required_scopes":scopes,"request_body_bytes":request,"response_body_bytes":response,"cache":{"ttl":admin_config_view::Time(cache_ttl),"max_entries":cache_entries},"upstream":view});
         Ok(PreparedRerank {
             http,
             backend: Arc::new(backend),
@@ -263,8 +265,6 @@ mod tests {
             "required_scopes",
             "request_body_bytes",
             "response_body_bytes",
-            "identity_json_bytes",
-            "grants_json_bytes",
             "upstream",
         ] {
             let mut v = remote();
@@ -274,16 +274,15 @@ mod tests {
                 "{field}"
             );
         }
-        for variant in 0..8 {
+        for variant in 0..7 {
             let mut v = remote();
             match variant {
                 0 => v["upstream"]["protocol"] = json!("unsupported"),
                 1 => v["upstream"]["device"] = json!("cpu"),
                 2 => v["upstream"]["api_key_header"] = json!("Content-Length"),
-                3 => v["revision"] = json!("rerank-route-v1"),
-                4 => v["request_timeout"] = json!("0s"),
-                5 => v["dimensions"] = json!(2),
-                6 => v["upstream"]["protocol"] = json!("openai"),
+                3 => v["request_timeout"] = json!("0s"),
+                4 => v["dimensions"] = json!(2),
+                5 => v["upstream"]["protocol"] = json!("openai"),
                 _ => v["upstream"]["send_dimensions"] = json!(true),
             };
             assert!(
@@ -304,6 +303,21 @@ mod tests {
             serde_json::from_value(json!({"rerank":{"enabled":false}})).unwrap();
         let (a, b) = services.prepare_all(Path::new("."), "native-api").unwrap();
         assert!(a.is_none() && b.is_none());
+    }
+
+    #[tokio::test]
+    async fn retired_keys_are_accepted_and_ignored() {
+        let mut v = remote();
+        v["revision"] = json!("rerank-route-v1");
+        v["upstream"]["service_revision"] = json!("upstream-v1");
+        v["identity_json_bytes"] = json!(0);
+        v["grants_json_bytes"] = json!("any value");
+        let prepared = parse(v).unwrap();
+        assert_eq!(prepared.view, parse(remote()).unwrap().view);
+        for absent in ["identity_json_bytes", "grants_json_bytes"] {
+            assert!(prepared.view.get(absent).is_none());
+        }
+        prepared.backend.stop();
     }
 
     #[tokio::test]

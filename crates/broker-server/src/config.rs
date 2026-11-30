@@ -163,14 +163,16 @@ enum PresenceAuthentication {
     BrokerJwt {},
     LocalOpaque {
         audience: String,
-        identity_json_bytes: NonZeroUsize,
+        #[serde(rename = "identity_json_bytes")]
+        _identity_json_bytes: Unused,
     },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PresencePublish {
     required_scopes: Vec<String>,
-    grants_json_bytes: NonZeroUsize,
+    #[serde(rename = "grants_json_bytes")]
+    _grants_json_bytes: Unused,
     body_bytes: NonZeroUsize,
     request_timeout: Budget,
 }
@@ -178,8 +180,10 @@ struct PresencePublish {
 #[serde(deny_unknown_fields)]
 struct PresenceRealtime {
     required_scopes: Vec<String>,
-    grants_json_bytes: NonZeroUsize,
-    inventory_json_bytes: NonZeroUsize,
+    #[serde(rename = "grants_json_bytes")]
+    _grants_json_bytes: Unused,
+    #[serde(rename = "inventory_json_bytes")]
+    _inventory_json_bytes: Unused,
     command_bytes: NonZeroUsize,
     outbound_bytes: NonZeroUsize,
     operation_timeout: Budget,
@@ -232,13 +236,6 @@ impl Presence {
             presence_scopes(scopes, native)?;
         }
         for cap in [
-            publish.grants_json_bytes,
-            realtime.grants_json_bytes,
-            realtime.inventory_json_bytes,
-        ] {
-            presence_sql_cap(cap)?;
-        }
-        for cap in [
             publish.body_bytes,
             realtime.command_bytes,
             realtime.outbound_bytes,
@@ -247,14 +244,10 @@ impl Presence {
         }
         let authentication = match authentication {
             PresenceAuthentication::BrokerJwt {} => PreparedPresenceAuthentication::BrokerJwt,
-            PresenceAuthentication::LocalOpaque {
-                audience,
-                identity_json_bytes,
-            } => {
+            PresenceAuthentication::LocalOpaque { audience, .. } => {
                 if audience.trim().is_empty() {
                     return Err(ServerError::Configuration);
                 }
-                presence_sql_cap(identity_json_bytes)?;
                 PreparedPresenceAuthentication::LocalOpaque { audience }
             }
         };
@@ -282,14 +275,14 @@ struct ProjectAccess {
     #[serde(default = "enabled")]
     enabled: bool,
     required_scopes: Option<Vec<String>>,
-    grants_json_bytes: Option<NonZeroUsize>,
+    #[serde(rename = "grants_json_bytes")]
+    _grants_json_bytes: Unused,
     body_bytes: Option<NonZeroUsize>,
     request_timeout: Option<Budget>,
 }
 impl ProjectAccess {
     fn prepare(self) -> Result<BrokerProjectAuthorizationHttpConfig, ServerError> {
         let required = || ServerError::Configuration;
-        let grants_json_bytes = self.grants_json_bytes.ok_or_else(required)?;
         let config = BrokerProjectAuthorizationHttpConfig {
             required_scopes: self.required_scopes.ok_or_else(required)?,
             body_bytes: self.body_bytes.ok_or_else(required)?,
@@ -302,8 +295,6 @@ impl ProjectAccess {
         {
             return Err(ServerError::Configuration);
         }
-        isize::try_from(grants_json_bytes.get()).map_err(|_| ServerError::Configuration)?;
-        i64::try_from(grants_json_bytes.get()).map_err(|_| ServerError::Configuration)?;
         isize::try_from(config.body_bytes.get()).map_err(|_| ServerError::Configuration)?;
         Ok(config)
     }
@@ -1114,10 +1105,10 @@ pub(crate) struct Storage {
     request_timeout: Budget,
     #[serde(default = "seconds::<5>")]
     sts_timeout: Budget,
-    #[serde(default = "bytes::<8192>")]
-    pub identity_json_bytes: NonZeroUsize,
-    #[serde(default = "bytes::<262144>")]
-    pub grants_json_bytes: NonZeroUsize,
+    #[serde(rename = "identity_json_bytes")]
+    _identity_json_bytes: Unused,
+    #[serde(rename = "grants_json_bytes")]
+    _grants_json_bytes: Unused,
     #[serde(default = "bytes::<16384>")]
     pub head_bytes: NonZeroUsize,
 }
@@ -1493,13 +1484,6 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
     if oidc.as_ref().is_some_and(|o| o.enabled) && auth.issuer != server.public_url {
         eprintln!("OIDC requires auth.issuer to equal server.public_url literally");
         return Err(ServerError::Configuration);
-    }
-    if storage.enabled {
-        // Match the actual SQL readers' representability checks before opening SQL.
-        for cap in [storage.identity_json_bytes, storage.grants_json_bytes] {
-            isize::try_from(cap.get()).map_err(|_| ServerError::Configuration)?;
-            i64::try_from(cap.get()).map_err(|_| ServerError::Configuration)?;
-        }
     }
     let mut configuration_view = administration
         .as_ref()
@@ -1905,7 +1889,42 @@ mod tests {
 
 #[cfg(test)]
 mod presence_config_tests {
-    use super::PresenceAuthentication;
+    use super::{Presence, PresenceAuthentication, ProjectAccess, Storage};
+    #[test]
+    fn retired_size_caps_are_optional_and_ignored() {
+        let presence = |caps: serde_json::Value| {
+            let mut value = serde_json::json!({
+                "authentication":{"type":"local_opaque","audience":"opaque-presence"},
+                "heartbeat_timeout":"30s","broadcast_capacity":32,
+                "publish":{"required_scopes":[],"body_bytes":1024,"request_timeout":"5s"},
+                "realtime":{"required_scopes":[],"command_bytes":1024,"outbound_bytes":1024,
+                    "operation_timeout":"5s"}});
+            for (path, cap) in caps.as_object().unwrap() {
+                value.pointer_mut(path).unwrap()[cap.as_str().unwrap()] = serde_json::json!(0);
+            }
+            serde_json::from_value::<Presence>(value).unwrap().prepare()
+        };
+        assert!(presence(serde_json::json!({})).is_ok());
+        assert!(presence(serde_json::json!({"/authentication":"identity_json_bytes"})).is_ok());
+        assert!(presence(serde_json::json!({"/publish":"grants_json_bytes"})).is_ok());
+        assert!(presence(serde_json::json!({"/realtime":"grants_json_bytes"})).is_ok());
+        assert!(presence(serde_json::json!({"/realtime":"inventory_json_bytes"})).is_ok());
+        for grants in [None, Some(serde_json::json!(0))] {
+            let mut value = serde_json::json!({"required_scopes":[],"body_bytes":1024,
+                "request_timeout":"3s"});
+            if let Some(grants) = grants {
+                value["grants_json_bytes"] = grants;
+            }
+            let access = serde_json::from_value::<ProjectAccess>(value).unwrap();
+            assert!(access.prepare().is_ok());
+        }
+        assert!(
+            serde_json::from_value::<Storage>(
+                serde_json::json!({"identity_json_bytes":0,"grants_json_bytes":0})
+            )
+            .is_ok()
+        );
+    }
     #[test]
     fn native_presence_rejects_opaque_mode_fields() {
         assert!(
