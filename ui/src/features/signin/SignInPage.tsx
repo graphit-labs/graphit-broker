@@ -88,7 +88,7 @@ export function SignInPage() {
         : []
 
   return (
-    <div className="flex min-h-dvh flex-col bg-bg">
+    <div className="relative flex h-dvh flex-col overflow-y-auto bg-bg">
       <div className="flex justify-end gap-0.5 p-2">
         <ThemeMenu />
         <LanguageMenu />

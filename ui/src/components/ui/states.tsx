@@ -55,18 +55,18 @@ export function ErrorState({
     <div
       role="alert"
       className={cn(
-        'flex items-start gap-3 rounded-lg border border-danger/30 bg-danger-soft text-left',
+        'flex flex-wrap items-start gap-3 rounded-lg border border-danger/30 bg-danger-soft text-left',
         compact ? 'p-3' : 'p-4',
         className,
       )}
     >
       <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-danger" />
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[min(12rem,100%)] flex-1 basis-0">
         <p className="font-medium text-fg">{title ?? t('common.error.title')}</p>
         {message && <p className="mt-0.5 break-words text-sm text-fg-muted">{message}</p>}
       </div>
       {onRetry && (
-        <Button size="sm" variant="secondary" onClick={onRetry} disabled={retrying}>
+        <Button size="sm" variant="secondary" onClick={onRetry} disabled={retrying} className="ml-auto">
           <RotateCw className={cn(retrying && 'motion-safe:animate-spin')} />
           {t('common.retry')}
         </Button>

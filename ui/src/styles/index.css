@@ -235,6 +235,13 @@
     -webkit-text-size-adjust: 100%;
     text-rendering: optimizeLegibility;
   }
+  /* The shell is exactly one screen tall and scrolls inside its panes, never the page. */
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
   body {
     background: var(--bg);
     color: var(--fg);

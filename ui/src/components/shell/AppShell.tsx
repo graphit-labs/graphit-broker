@@ -36,7 +36,7 @@ export function AppShell() {
         <NavRail collapsed={collapsed} canToggle={desktop} onToggle={toggleRail} />
         <div className="flex min-w-0 flex-1 flex-col">
           <TopBar />
-          <main id="main" tabIndex={-1} key={pathname.split('/')[1]} className="min-h-0 flex-1 overflow-y-auto outline-none scrollbar-thin">
+          <main id="main" tabIndex={-1} key={pathname.split('/')[1]} className="relative min-h-0 flex-1 overflow-y-auto outline-none scrollbar-thin">
             <Outlet />
           </main>
           <BottomTabs onMore={() => setMoreOpen(true)} moreOpen={moreOpen} />
