@@ -454,7 +454,15 @@ pub(crate) fn allows(
     project: Option<&str>,
     capability: &Capability,
 ) -> Result<bool, Error> {
-    let who = principal.map(Principal::who);
+    allows_who(policy, principal.map(Principal::who), project, capability)
+}
+/// Whether `policy` grants `capability` to these caller attributes; `None` is anonymous.
+pub(crate) fn allows_who(
+    policy: &Policy,
+    who: Option<Who<'_>>,
+    project: Option<&str>,
+    capability: &Capability,
+) -> Result<bool, Error> {
     Ok(match capability {
         Capability::Project(module, action) => {
             let capability = module

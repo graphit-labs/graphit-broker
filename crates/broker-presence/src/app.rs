@@ -79,13 +79,15 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
         presence,
         local_login,
     } = config;
-    let catalog = match &storage.service {
-        Some(service) => crate::hub_catalog_router(
-            control.clone(),
-            Arc::new(HubCatalogReader::new(service.clone(), storage.object_bytes)),
-            storage.catalog,
-        )?
-        .reset_fallback(),
+    let reader = storage
+        .service
+        .as_ref()
+        .map(|service| Arc::new(HubCatalogReader::new(service.clone(), storage.object_bytes)));
+    let catalog = match &reader {
+        Some(reader) => {
+            crate::hub_catalog_router(control.clone(), reader.clone(), storage.catalog)?
+                .reset_fallback()
+        }
         None => Router::new(),
     };
     let mut app =
@@ -154,7 +156,16 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
             None => router,
         });
     }
-    if let Some(admin) = administration {
+    if let Some(mut admin) = administration {
+        let platform = &mut admin.api.platform;
+        platform.catalog = reader.map(|reader| crate::AdminCatalog {
+            reader,
+            routes: admin.api.routes.names().map(str::to_owned).collect(),
+        });
+        platform.embeddings = embeddings.as_ref().map(|(_, backend)| backend.clone());
+        platform.rerank = rerank.as_ref().map(|(_, backend)| backend.clone());
+        platform.realtime = presence.as_ref().map(|presence| presence.hub.clone());
+        platform.local_login = local_login.clone();
         let instructions = match admin.instructions {
             Some(config) if admin.local_login.cookie.is_some() => {
                 crate::instruction_overrides_router(control.clone(), config)

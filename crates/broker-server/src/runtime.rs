@@ -366,6 +366,11 @@ async fn serve_inner(
                     routes: grant_routes,
                     service_credential_audience: audience.clone(),
                     service_credential_max_ttl,
+                    platform: broker_presence::AdminPlatform {
+                        version: env!("CARGO_PKG_VERSION").to_owned(),
+                        started_at: Some(std::time::SystemTime::now()),
+                        ..Default::default()
+                    },
                 },
             }),
             None => None,

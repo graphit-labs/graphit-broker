@@ -10,7 +10,10 @@ pub use embeddings::{EmbeddingsHttpConfig, disabled_embeddings_router, embedding
 mod instruction_overrides;
 pub use instruction_overrides::{InstructionHttpConfig, instruction_overrides_router};
 mod admin;
-pub use admin::{AdminCookieHttpConfig, AdminHttpConfig, admin_cookie_header, admin_router};
+pub use admin::{
+    AdminCatalog, AdminCookieHttpConfig, AdminHttpConfig, AdminPlatform, admin_cookie_header,
+    admin_router,
+};
 mod admin_upstream_login;
 pub use admin_upstream_login::{
     AdminUpstreamLoginHttpConfig, OidcUpstreamLoginHttpConfig, UpstreamLoginHttpConfig,

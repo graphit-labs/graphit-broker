@@ -17,7 +17,9 @@ mod command;
 mod support;
 
 mod admin;
+mod admin_access;
 mod admin_grants;
+mod admin_overview;
 mod admin_rbac;
 mod admin_read;
 mod admin_users;
@@ -25,7 +27,12 @@ pub use admin::{
     ADMIN_COOKIE_MAX_LIFETIME, AdminAccess, AdminCookie, AdminCredential, AdminSession,
     csrf_failed, new_admin_request_id,
 };
+pub use admin_access::{
+    ACCESS_CAPABILITIES, AccessPrincipal, CapabilityAccess, EffectiveAccess, GrantImpact,
+    ImpactEntry,
+};
 pub use admin_grants::{AdminGrantInput, AdminGrantRequest, AdminGrantRoutes};
+pub use admin_overview::{Overview, OverviewChange};
 pub use admin_read::{AdminDocument, AdminReadKind, AdminReadRequest, grants_document};
 pub use admin_users::{
     AdminServiceCredentialInput, AdminUserInput, IssuedCredential, ServiceCredential,
@@ -79,7 +86,7 @@ mod resource_policy;
 mod storage_admission;
 mod storage_policy;
 pub use config::{ConnectionLimits, Credentials, DbConfig, Endpoint, PoolConfig};
-pub use error::{Error, ErrorKind};
+pub use error::{Detail as ErrorDetail, Error, ErrorKind, FieldError};
 pub use flow::{FlowContinuation, FlowLimits, FlowPurpose, OidcFlow};
 pub use hub_access::HubAccess;
 pub use identity::{LocalIdentityKind, SystemAction, SystemPermission};

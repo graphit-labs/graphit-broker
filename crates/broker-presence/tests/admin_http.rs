@@ -17,6 +17,7 @@ use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 backend_test!(
     the_api_authorizes_every_request_by_current_role,
     local_sign_in_issues_a_cookie_session_with_csrf,
+    the_console_reads_rights_removal_impact_status_and_field_errors,
 );
 
 fn n(v: usize) -> NonZeroUsize {
@@ -42,6 +43,7 @@ async fn serve(f: &Fixture) -> (Server, String) {
             routes: Arc::new(AdminGrantRoutes::new(Vec::new(), String::new()).unwrap()),
             service_credential_audience: LOCAL_AUDIENCE.into(),
             service_credential_max_ttl: Duration::from_secs(86400),
+            platform: Default::default(),
         },
     )
     .unwrap();
@@ -341,4 +343,198 @@ async fn local_sign_in_issues_a_cookie_session_with_csrf(backend: Backend) {
     .await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     server.stop().await;
+}
+
+const PROJECT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+async fn the_console_reads_rights_removal_impact_status_and_field_errors(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    f.user("alice", "human", &["platform"]).await;
+    f.user("bob", "human", &["platform"]).await;
+    f.user("carol", "human", &[]).await;
+    f.assign(&format!("local|{}", subject("alice")), "admin")
+        .await;
+    f.bearer(
+        "gb_at_alice",
+        "alice",
+        LOCAL_AUDIENCE,
+        &[],
+        Duration::from_secs(3600),
+    )
+    .await;
+    f.bearer(
+        "gb_at_carol",
+        "carol",
+        LOCAL_AUDIENCE,
+        &[],
+        Duration::from_secs(3600),
+    )
+    .await;
+    let (_server, base) = serve(&f).await;
+    let admin = [("authorization", "Bearer gb_at_alice")];
+    let carol = [("authorization", "Bearer gb_at_carol")];
+    let grant = |id: &str, access: &str, principal: &str, caps: &[&str]| json!({"id":id,"name":id,"access":access,"principal":principal,"capabilities":caps,"projects":[PROJECT]});
+    let post = |body: Value| {
+        call(
+            &base,
+            Method::POST,
+            "/admin/api/v1/grants",
+            &admin,
+            Some(body),
+        )
+    };
+
+    // A refused grant names the field and why.
+    let reply = post(grant("team-read", "team", "", &["task:read"])).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&reply), "invalid_grant");
+    assert_eq!(reply.body["error"]["field"], "principal");
+    assert_eq!(reply.body["error"]["reason"], "required");
+    let reply = post(grant("team-read", "team", "platform", &["s3"])).await;
+    assert_eq!(
+        (
+            reply.body["error"]["field"].as_str(),
+            reply.body["error"]["reason"].as_str()
+        ),
+        (Some("s3_route"), Some("required"))
+    );
+    let reply = post(
+        json!({"id":"bad","name":"bad","access":"user","principal":"bob",
+        "capabilities":["task:read"],"projects":["not-a-project"]}),
+    )
+    .await;
+    assert_eq!(reply.body["error"]["field"], "projects");
+    assert_eq!(reply.body["error"]["reason"], "invalid_project");
+
+    // The team reads every module; Bob also writes tasks on his own.
+    let reply = post(grant(
+        "team-read",
+        "team",
+        "platform",
+        &["task:read", "memory:read", "knowledge:read", "ast:read"],
+    ))
+    .await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    assert_eq!(reply.body["projects"], json!([{"id":PROJECT}]));
+    let reply = post(grant(
+        "bob-tasks",
+        "user",
+        "bob",
+        &["task:read", "task:write"],
+    ))
+    .await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    let reply = post(grant("team-read", "team", "platform", &["task:read"])).await;
+    assert_eq!(reply.body["error"]["field"], "id");
+    assert_eq!(reply.body["error"]["reason"], "taken");
+
+    // What can Bob do on the project? Each capability lists the grants that give it.
+    let path = format!("/admin/api/v1/access?principal=user:bob&project={PROJECT}");
+    let reply = call(&base, Method::GET, &path, &carol, None).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    let reply = call(&base, Method::GET, &path, &admin, None).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["known"], true);
+    assert_eq!(reply.body["project"], json!({"id":PROJECT}));
+    let caps = reply.body["capabilities"].as_array().unwrap();
+    let find = |name: &str| {
+        caps.iter()
+            .find(|c| c["capability"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        find("task:read")["grants"],
+        json!(["bob-tasks", "team-read"])
+    );
+    assert_eq!(find("task:write")["grants"], json!(["bob-tasks"]));
+    assert_eq!(find("memory:read")["allowed"], true);
+    assert_eq!(find("hub")["allowed"], false);
+    assert_eq!(caps.len(), 17);
+    let reply = call(
+        &base,
+        Method::GET,
+        "/admin/api/v1/access?principal=role:x",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(reply.body["error"]["field"], "principal");
+
+    // Removing the team grant: Alice loses every read; Bob keeps task reads through his own.
+    let reply = call(
+        &base,
+        Method::GET,
+        "/admin/api/v1/grants/team-read/impact",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let affected = reply.body["affected"].as_array().unwrap();
+    let lost = |who: &str| {
+        affected
+            .iter()
+            .find(|a| a["principal"] == who)
+            .map(|a| a["lost"].clone())
+    };
+    assert_eq!(
+        lost("user:alice"),
+        Some(
+            json!([{"project":{"id":PROJECT},"capabilities":["task:read","memory:read","knowledge:read","ast:read"]}])
+        )
+    );
+    assert_eq!(
+        lost("user:bob"),
+        Some(
+            json!([{"project":{"id":PROJECT},"capabilities":["memory:read","knowledge:read","ast:read"]}])
+        )
+    );
+    assert!(lost("user:carol").is_none());
+    assert!(lost("team:platform").is_some());
+    let reply = call(
+        &base,
+        Method::GET,
+        "/admin/api/v1/grants/missing/impact",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+
+    // Status: database health and counts from rows the Broker keeps.
+    let reply = call(&base, Method::GET, "/admin/api/v1/status", &admin, None).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["database"]["status"], "ok");
+    assert_eq!(reply.body["storage"]["status"], "disabled");
+    assert_eq!(reply.body["models"]["embeddings"]["status"], "disabled");
+    assert_eq!(reply.body["counts"]["people"], 3);
+    assert_eq!(reply.body["counts"]["admins"], 1);
+    assert_eq!(reply.body["counts"]["grants"], 2);
+    assert_eq!(reply.body["counts"]["projects"], Value::Null);
+    assert_eq!(reply.body["activity"][0]["kind"], "grant");
+    let reply = call(&base, Method::GET, "/admin/api/v1/status", &carol, None).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+
+    // The last administrator cannot lose the role; the refusal names the field.
+    let reply = call(
+        &base,
+        Method::DELETE,
+        "/admin/api/v1/role-assignments",
+        &admin,
+        Some(json!({"subject":format!("local|{}", subject("alice")),"role":"admin"})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.body["error"]["reason"], "last_admin");
+    let reply = call(
+        &base,
+        Method::POST,
+        "/admin/api/v1/local-users",
+        &admin,
+        Some(json!({"username":"dave","subject":"dave-subject","password":"short"})),
+    )
+    .await;
+    assert_eq!(reply.body["error"]["field"], "password");
+    assert_eq!(reply.body["error"]["reason"], "too_short");
 }

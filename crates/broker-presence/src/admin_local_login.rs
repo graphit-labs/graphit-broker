@@ -360,7 +360,7 @@ async fn page(State(state): State<Arc<LoginState>>, request: Request) -> Respons
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
     let csp = format!(
-        "default-src 'self'; script-src 'unsafe-inline'{scripts}; style-src 'unsafe-inline'; connect-src 'self'{connect}; img-src 'self' data:; frame-src {frames}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        "default-src 'self'; script-src 'unsafe-inline'{scripts}; style-src 'unsafe-inline'; font-src data:; connect-src 'self'{connect}; img-src 'self' data:; frame-src {frames}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     );
     let Ok(csp) = HeaderValue::from_str(&csp) else {
         return failure(

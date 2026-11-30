@@ -314,9 +314,9 @@ async fn broker_admin_upstream_login_http_contract() {
                 .contains("frame-src 'none'")
         );
         let html = response.text().await.unwrap();
-        assert!(
-            html.contains("/admin/api/v1/login-options") && html.contains("/admin/api/v1/projects")
-        );
+        // The embedded console: one self-contained page that talks to the admin API.
+        assert!(html.contains(r#"<div id="root"></div>"#) && html.contains("/admin/api/v1"));
+        assert!(!html.contains("mockServiceWorker"));
         assert!(
             client
                 .head(h.url("/admin/"))

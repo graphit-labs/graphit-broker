@@ -7,6 +7,7 @@ use broker_store::time::TimestampMicros;
 use std::collections::BTreeMap;
 
 /// One stored rule. Raw selectors and capabilities only mean something once compiled.
+#[derive(Clone)]
 pub struct ResourceGrantRule {
     id: String,
     name: String,
@@ -70,6 +71,14 @@ impl ResourceGrantSnapshot {
     }
     pub fn rules(&self) -> &[ResourceGrantRule] {
         &self.rules
+    }
+    /// The same revision with only the rules `keep` selects, to evaluate them apart.
+    pub(crate) fn subset(&self, keep: impl Fn(&ResourceGrantRule) -> bool) -> Self {
+        Self {
+            revision: self.revision,
+            updated_at: self.updated_at,
+            rules: self.rules.iter().filter(|r| keep(r)).cloned().collect(),
+        }
     }
 }
 broker_security::redacted!(ResourceGrantRule, ResourceGrantSnapshot);

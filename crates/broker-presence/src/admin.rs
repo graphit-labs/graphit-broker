@@ -28,6 +28,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod platform;
+pub use platform::{AdminCatalog, AdminPlatform};
+
 /// Admin cookie sessions: how long a session lasts and whether the cookie is `Secure`.
 #[derive(Clone, Copy, Debug)]
 pub struct AdminCookieHttpConfig {
@@ -47,6 +50,8 @@ pub struct AdminHttpConfig {
     pub routes: Arc<AdminGrantRoutes>,
     pub service_credential_audience: String,
     pub service_credential_max_ttl: Duration,
+    /// What the platform status page reports and where project names come from.
+    pub platform: AdminPlatform,
 }
 broker_security::redacted!(AdminHttpConfig);
 impl AdminHttpConfig {
@@ -64,6 +69,7 @@ struct AdminState {
     engine: Arc<LocalPasswordEngine>,
     access: AdminAccess,
     config: AdminHttpConfig,
+    caches: platform::Caches,
 }
 
 pub fn admin_router(
@@ -109,6 +115,9 @@ pub fn admin_router(
             "/admin/api/v1/grants/{id}",
             put(update_grant).delete(delete_grant),
         )
+        .route("/admin/api/v1/grants/{id}/impact", get(platform::impact))
+        .route("/admin/api/v1/access", get(platform::access))
+        .route("/admin/api/v1/status", get(platform::status))
         .route(
             "/admin/api/v1/local-users",
             get(read_users).post(create_user),
@@ -138,6 +147,7 @@ pub fn admin_router(
         engine,
         access: config.access(),
         config,
+        caches: platform::Caches::default(),
     })))
 }
 pub(crate) fn valid_cookie_ttl(ttl: Duration) -> bool {
@@ -219,7 +229,10 @@ pub(crate) fn failure(error: &Error, id: &str) -> Response {
             "authorization_failed",
             "Administrative authorization failed",
         ),
-        _ => (error.status(), error.code, error.message.as_ref()),
+        _ => {
+            let value = serde_json::json!({ "error": error.detail() });
+            return response(error.status(), value.to_string().into_bytes(), id);
+        }
     };
     error_body(status, code, message, id)
 }
@@ -386,7 +399,17 @@ async fn read(state: &AdminState, headers: &HeaderMap, kind: AdminReadKind) -> R
             .control
             .admin_read(request, &session, state.config.response_json_bytes.get())
             .await?;
-        Ok(ok(StatusCode::OK, document.body))
+        let body = match kind {
+            AdminReadKind::Projects => platform::name_projects(document.body, &state.names().await),
+            AdminReadKind::Grants => {
+                platform::grants_directory(document.body, &state.names().await)
+            }
+            _ => Some(document.body),
+        };
+        let body = body
+            .filter(|b| b.len() <= state.config.response_json_bytes.get())
+            .ok_or_else(|| kind.failed())?;
+        Ok(ok(StatusCode::OK, body))
     })
     .await
 }
@@ -508,7 +531,10 @@ async fn grant_write(
             .write_grant(request, &state.config.routes)
             .await?;
         let document = grants_document(&snapshot, state.config.response_json_bytes.get())?;
-        Ok(ok(status, document.body))
+        let body = platform::grants_directory(document.body, &state.names().await)
+            .filter(|b| b.len() <= state.config.response_json_bytes.get())
+            .ok_or_else(|| AdminReadKind::Grants.failed())?;
+        Ok(ok(status, body))
     })
     .await
 }

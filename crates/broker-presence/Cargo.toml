@@ -24,6 +24,7 @@ minijinja = { version = "=2.24.0", default-features = false, features = ["builti
 sha2 = "=0.11.0"
 hex = { version = "=0.4.3", default-features = false, features = ["alloc"] }
 form_urlencoded = "=1.2.2"
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 percent-encoding = "=2.3.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["raw_value"] }
@@ -47,7 +48,6 @@ url = "=2.5.8"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 totp-rs = { version = "=6.0.0", default-features = false, features = ["alloc", "otpauth", "zeroize"] }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
-chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 getrandom = "=0.4.3"
 object_store = { version = "=0.14.2", default-features = false, features = ["aws"] }
 base64 = "=0.22.1"

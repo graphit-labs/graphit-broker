@@ -10,4 +10,6 @@ mod service;
 pub use service::StorageCredentialsService;
 
 mod hub_catalog;
-pub use hub_catalog::{HubCatalogError, HubCatalogPage, HubCatalogQuery, HubCatalogReader};
+pub use hub_catalog::{
+    HubCatalogError, HubCatalogPage, HubCatalogProject, HubCatalogQuery, HubCatalogReader,
+};

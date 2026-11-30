@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{Error, HubAccess};
 use futures_util::StreamExt;
 use object_store::{
-    ObjectStoreExt,
+    ObjectStore, ObjectStoreExt,
     list::{PaginatedListOptions, PaginatedListStore},
     path::Path,
 };
@@ -36,7 +36,7 @@ pub struct HubCatalogQuery {
     pub limit: usize,
     pub cursor: Option<String>,
 }
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct HubCatalogProject {
     pub id: String,
     pub name: String,
@@ -240,6 +240,68 @@ impl HubCatalogReader {
             projects,
             next_cursor: None,
         })
+    }
+    /// Every project with Hub metadata on `routes`, by name, at most `limit` of them. For the
+    /// administration console, which names projects regardless of the caller's own grants.
+    pub async fn directory(
+        &self,
+        routes: &[String],
+        limit: usize,
+    ) -> Result<Vec<HubCatalogProject>, HubCatalogError> {
+        let mut projects = Vec::new();
+        for route in routes {
+            let mut after = String::new();
+            loop {
+                let (ids, more) = self.candidates(route, &after, 1000).await?;
+                for id in &ids {
+                    if projects.len() >= limit {
+                        return Ok(projects);
+                    }
+                    if let Some(project) = self.project(route, id).await? {
+                        projects.push(project);
+                    }
+                }
+                match ids.last() {
+                    Some(last) if more => after = last.clone(),
+                    _ => break,
+                }
+            }
+        }
+        projects.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        Ok(projects)
+    }
+    /// The Hub name of project `id` on `route`, if it has metadata.
+    pub async fn name(&self, route: &str, id: &str) -> Result<Option<String>, HubCatalogError> {
+        if !project_id(id) {
+            return Ok(None);
+        }
+        Ok(self.project(route, id).await?.map(|p| p.name))
+    }
+    /// How many artifact objects the projects on `route` hold, counting at most `cap`.
+    pub async fn count_artifacts(
+        &self,
+        route: &str,
+        ids: &[String],
+        cap: usize,
+    ) -> Result<usize, HubCatalogError> {
+        let issuer = self.service.issuer(route).ok_or(HubCatalogError::Storage)?;
+        let (store, base) = issuer
+            .catalog(route)
+            .await
+            .map_err(|_| HubCatalogError::Storage)?;
+        let mut count = 0;
+        for id in ids.iter().filter(|id| project_id(id)) {
+            let prefix = Path::from(format!("{base}/v1/projects/{id}/artifacts"));
+            let mut listing = store.list(Some(&prefix));
+            while let Some(item) = listing.next().await {
+                item.map_err(|_| HubCatalogError::Storage)?;
+                count += 1;
+                if count >= cap {
+                    return Ok(count);
+                }
+            }
+        }
+        Ok(count)
     }
     async fn candidates(
         &self,
