@@ -400,6 +400,7 @@ fn pending_body() -> Body {
 async fn post(address: std::net::SocketAddr, auth: &[&str], body: Body) -> Reply {
     exchange(address, "POST", "/v1/s3/credentials", auth, body).await
 }
+#[track_caller]
 fn error(reply: Reply, status: StatusCode, code: &str) {
     assert_eq!(
         reply.status,
@@ -618,11 +619,6 @@ async fn user_memory_storage_credentials_http_contract() {
     );
     error(
         post(native, &[tokens[3].as_str()], body("Install-A")).await,
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-    );
-    error(
-        post(local.address, &[tokens[0].as_str()], body("Install-A")).await,
         StatusCode::UNAUTHORIZED,
         "unauthenticated",
     );

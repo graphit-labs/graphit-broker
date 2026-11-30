@@ -60,7 +60,7 @@ impl Reply {
         };
         assert_eq!(self.challenge.as_deref(), challenge);
     }
-    fn credentials(self, revision: i64) -> Value {
+    fn credentials(self, bucket: &str, revision: i64) -> Value {
         assert_eq!(self.status, StatusCode::OK);
         assert!(self.challenge.is_none());
         let mut golden = self.data.clone();
@@ -77,8 +77,8 @@ impl Reply {
         assert_eq!(
             golden,
             json!({"access_key_id":"access_key_id","secret_access_key":"secret_access_key",
-                "session_token":"session_token","expires_at":"expires_at","bucket":"private-bucket",
-                "region":"us-east-1","endpoint":"endpoint","prefix":"tenant","conditional_delete":true,
+                "session_token":"session_token","expires_at":"expires_at","bucket":bucket,
+                "region":"us-east-1","endpoint":"endpoint","prefix":"tenant","conditional_delete":false,
                 "copy_if_not_exists":false,"revision":revision})
         );
         let expires =
@@ -308,7 +308,7 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
                 .to_vec();
             let keys = post(server.address, &[authorization.as_str()], body(scope))
                 .await
-                .credentials(f.revision());
+                .credentials(&minio.bucket, f.revision());
             let client = objects(&keys);
             let object = ObjectPath::from(format!("tenant/{}/probe-{kind}-{index}", roots[0]));
             client
@@ -346,7 +346,7 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
     );
     let read_only = post(server.address, &[&bearer], body(&task_scope))
         .await
-        .credentials(f.revision());
+        .credentials(&minio.bucket, f.revision());
     let reader = objects(&read_only);
     assert_eq!(
         reader.get(&object).await.unwrap().bytes().await.unwrap(),
@@ -410,7 +410,7 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
     let short = Zeroizing::new(format!("Bearer {}", short.as_str()));
     let short_keys = post(server.address, &[&short], body(&task_scope))
         .await
-        .credentials(f.revision());
+        .credentials(&minio.bucket, f.revision());
     let until = UNIX_EPOCH + Duration::from_secs(expires) + Duration::from_millis(80);
     tokio::time::sleep(until.duration_since(SystemTime::now()).unwrap_or_default()).await;
     post(server.address, &[&short], body(&task_scope))

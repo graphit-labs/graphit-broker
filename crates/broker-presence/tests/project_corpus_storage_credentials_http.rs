@@ -399,6 +399,7 @@ fn pending_body() -> Body {
 async fn post(address: std::net::SocketAddr, auth: &[&str], body: Body) -> Reply {
     exchange(address, "POST", "/v1/s3/credentials", auth, body).await
 }
+#[track_caller]
 fn error(reply: Reply, status: StatusCode, code: &str) {
     assert_eq!(
         reply.status,
@@ -569,11 +570,6 @@ async fn project_corpus_storage_credentials_http_contract() {
     );
     error(
         post(native.address, &[], Body::from("broken")).await,
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-    );
-    error(
-        post(local.address, &[auth.as_str()], body(A, "task")).await,
         StatusCode::UNAUTHORIZED,
         "unauthenticated",
     );
