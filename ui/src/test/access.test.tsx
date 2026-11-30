@@ -66,6 +66,18 @@ describe('access', () => {
     expect(asked).toContain('principal=user%3Abruno.lima')
   })
 
+  it('keeps the single sign-on note for people, not teams', async () => {
+    server.use(
+      http.get(`${API}/access`, () =>
+        HttpResponse.json({ principal: 'team:mobile', project: { id: '01JC1B7N8P9Q0R1S2T3V4W5X6Y', name: 'field-app' }, known: false, enabled: true, capabilities: [] }),
+      ),
+    )
+    renderApp('/access?who=team%3Amobile&on=01JC1B7N8P9Q0R1S2T3V4W5X6Y')
+    const sheet = await screen.findByRole('dialog')
+    expect(await within(sheet).findByText(/Shows what the team's grants give/)).toBeInTheDocument()
+    expect(within(sheet).queryByText(/Not a local account/)).not.toBeInTheDocument()
+  })
+
   it('shows a refused field next to the field, in words', async () => {
     const user = userEvent.setup()
     renderApp('/access')

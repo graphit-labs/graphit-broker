@@ -338,7 +338,7 @@ export const handlers = [
       return HttpResponse.json({
         principal,
         project: project ? ref(project) : null,
-        known: !principal.startsWith('user:') || !!user,
+        known: !!user,
         enabled: user?.enabled ?? true,
         capabilities: evaluate(isEmpty() ? [] : db.grants, caller, project),
       })

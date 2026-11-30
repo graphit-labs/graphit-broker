@@ -99,7 +99,7 @@ export function WhatCanPanel({
       ) : (
         <div className="grid gap-3" aria-live="polite">
           {!access.data.enabled && <p className="rounded-md bg-warning-soft px-3 py-2 text-sm text-fg">{t('whatCan.disabled')}</p>}
-          {!access.data.known && <p className="text-xs text-fg-muted">{t('whatCan.unknownUser')}</p>}
+          {!access.data.known && who.startsWith('user:') && <p className="text-xs text-fg-muted">{t('whatCan.unknownUser')}</p>}
           {who.startsWith('team:') && <p className="text-xs text-fg-muted">{t('whatCan.teamNote')}</p>}
           {granted.length === 0 ? (
             <p className="rounded-md bg-surface-2 px-3 py-2 text-sm">{t('whatCan.nothing')}</p>
