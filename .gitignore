@@ -50,3 +50,9 @@
 
 # Graphit project document writer lock
 **/.graphit/.project.json.lock
+
+# Admin UI (ui/)
+ui/node_modules/
+ui/dist/
+ui/coverage/
+*.tsbuildinfo

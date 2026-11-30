@@ -1,0 +1,380 @@
+{
+  "common": {
+    "cancel": "Cancelar",
+    "close": "Fechar",
+    "copied": "Copiado",
+    "dismiss": "Dispensar",
+    "loading": "Carregando",
+    "notifications": "Notificações",
+    "retry": "Tentar de novo",
+    "error": {
+      "title": "Algo deu errado",
+      "unexpected": "Esta página encontrou um erro inesperado"
+    }
+  },
+  "errors": {
+    "network": "O Broker não está respondendo. Confira sua conexão e tente de novo.",
+    "unknown": "Aconteceu algo inesperado. Tente de novo e, se continuar falhando, fale com a equipe de plataforma.",
+    "invalid_response": "O Broker enviou uma resposta que esta página não entende. O Broker e este console podem estar em versões diferentes.",
+    "admin_unauthorized": "Sua sessão terminou. Entre de novo.",
+    "admin_forbidden": "Você não tem permissão para fazer isso.",
+    "administration_unavailable": "A administração está indisponível agora. Tente de novo em instantes.",
+    "authorization_failed": "O Broker não conseguiu verificar as permissões. Tente de novo em instantes.",
+    "csrf_failed": "Esta página está desatualizada. Recarregue e tente de novo.",
+    "grant_write_failed": "O acesso não pôde ser salvo: outro acesso pode já usar este ID, ou ele foi removido nesse meio-tempo.",
+    "projects_read_failed": "Seus projetos não puderam ser lidos agora.",
+    "grants_read_failed": "Os acessos não puderam ser lidos agora.",
+    "users_read_failed": "A lista de pessoas não pôde ser lida agora."
+  },
+  "session": {
+    "failed": "O console não conseguiu iniciar"
+  },
+  "nav": {
+    "label": "Principal",
+    "admin": "Console de administração",
+    "skip": "Pular para o conteúdo",
+    "projects": "Meus projetos",
+    "access": "Acessos",
+    "people": "Pessoas e serviços",
+    "admins": "Administradores",
+    "platform": "Status da plataforma",
+    "instructions": "Instruções dos agentes",
+    "more": "Mais",
+    "collapse": "Recolher menu",
+    "expand": "Expandir menu"
+  },
+  "prefs": {
+    "theme": "Tema",
+    "themeCurrent": "Tema: {{theme}}",
+    "language": "Idioma",
+    "themes": {
+      "light": "Claro",
+      "dark": "Escuro",
+      "system": "Sistema"
+    }
+  },
+  "account": {
+    "label": "Conta",
+    "admin": "Administrador",
+    "member": "Membro",
+    "signOut": "Sair"
+  },
+  "mock": {
+    "title": "Servidor simulado",
+    "user": "Conectado como",
+    "admin": "Ana (admin)",
+    "plainUser": "Bruno (membro)",
+    "data": "Dados",
+    "scenarios": {
+      "normal": "Normal",
+      "empty": "Vazio",
+      "error": "Erros"
+    }
+  },
+  "palette": {
+    "title": "Paleta de comandos",
+    "trigger": "Encontre um projeto, uma pessoa ou uma página…",
+    "placeholder": "Digite um projeto, uma pessoa ou uma página…",
+    "empty": "Nada encontrado.",
+    "goTo": "Ir para",
+    "projects": "Projetos",
+    "people": "Pessoas e serviços",
+    "preferences": "Preferências",
+    "darkTheme": "Usar tema escuro",
+    "lightTheme": "Usar tema claro",
+    "hintMove": "mover",
+    "hintOpen": "abrir",
+    "hintClose": "fechar"
+  },
+  "signin": {
+    "title": "Entrar no Graphit Broker",
+    "subtitle": "Gerencie projetos, acessos e pessoas.",
+    "continueWith": "Continuar com {{name}}",
+    "or": "ou",
+    "localForm": "Entrar com uma conta do Broker",
+    "username": "Usuário",
+    "password": "Senha",
+    "signIn": "Entrar",
+    "signingIn": "Entrando…",
+    "continue": "Continuar",
+    "verify": "Verificar",
+    "startOver": "Recomeçar",
+    "progress": "Etapas de entrada",
+    "reference": "Referência:",
+    "steps": {
+      "password": "Senha",
+      "newPassword": "Nova senha",
+      "code": "Código",
+      "authenticator": "Autenticador",
+      "recovery": "Códigos de recuperação"
+    },
+    "sso": {
+      "invalid_state": "A entrada demorou demais ou foi iniciada em outra aba. Tente de novo.",
+      "invalid_identity": "Seu provedor de identidade não enviou os dados de que o Broker precisa.",
+      "oidc_error": "Seu provedor de identidade informou um erro. Tente de novo.",
+      "admin_forbidden": "Você entrou, mas esta conta não pode abrir o console de administração.",
+      "unknown": "Não foi possível entrar com seu provedor de identidade. Tente de novo."
+    },
+    "captcha": {
+      "title": "Confirme que você é uma pessoa",
+      "standIn": "Não sou um robô (substituto da verificação real nesta prévia)"
+    },
+    "newPassword": {
+      "title": "Escolha uma nova senha",
+      "body": "Sua senha foi definida por um administrador. Escolha a sua antes de continuar.",
+      "label": "Nova senha",
+      "hint": "Pelo menos 15 caracteres. Algumas palavras sem relação funcionam bem.",
+      "confirm": "Repita a nova senha"
+    },
+    "code": {
+      "title": "Digite o código do autenticador",
+      "body": "Abra o aplicativo autenticador e digite o código de 6 dígitos do Graphit Broker.",
+      "label": "Código de 6 dígitos",
+      "hint": "O código muda a cada 30 segundos."
+    },
+    "enrol": {
+      "title": "Configure seu autenticador",
+      "body": "Leia este código com um aplicativo autenticador e digite o código de 6 dígitos que ele mostrar.",
+      "qrAlt": "Código QR para adicionar o Graphit Broker a um aplicativo autenticador",
+      "manual": "Não consegue ler? Digite esta chave:",
+      "copySecret": "Copiar chave"
+    },
+    "recovery": {
+      "title": "Guarde seus códigos de recuperação",
+      "body": "Cada código permite entrar uma vez se você perder o autenticador. Eles não serão mostrados de novo.",
+      "copy": "Copiar códigos",
+      "confirm": "Guardei estes códigos em um lugar seguro",
+      "done": "Abrir o console"
+    },
+    "errors": {
+      "credentials": "Usuário ou senha incorretos.",
+      "code": "Esse código não funcionou. Confira a hora do celular e use o código mais recente.",
+      "newPassword": "Escolha outra senha com pelo menos 15 caracteres.",
+      "mismatch": "As duas senhas não são iguais.",
+      "rateLimited": "Tentativas demais. Aguarde um minuto e tente de novo.",
+      "unavailable": "A entrada está indisponível agora. Tente de novo em instantes.",
+      "generic": "Não foi possível entrar. Tente de novo."
+    }
+  },
+  "rights": {
+    "hub": "Encontrar no Hub",
+    "storage:read": "Baixar artefatos",
+    "storage:write": "Enviar artefatos",
+    "storage:publish": "Publicar no Hub",
+    "storage:delete": "Excluir artefatos publicados",
+    "modules:read": "Ler tarefas, memória, docs e código",
+    "modules:write": "Escrever tarefas, memória e docs",
+    "presence:read": "Ver quem está trabalhando agora",
+    "presence:publish": "Compartilhar a própria atividade",
+    "ai": "Busca com IA"
+  },
+  "projects": {
+    "title": "Meus projetos",
+    "description": "Projetos que você alcança por este Broker e o que pode fazer em cada um.",
+    "list": "Projetos",
+    "allProjects": "Você alcança todos os projetos deste Broker.",
+    "unnamed": "Projeto sem nome",
+    "copyId": "Copiar ID do projeto",
+    "rightsLabel": "O que você pode fazer",
+    "error": "Seus projetos não carregaram",
+    "empty": {
+      "title": "Nenhum projeto ainda",
+      "body": "Você não tem acesso a nenhum projeto. Peça acesso a um administrador."
+    },
+    "connect": {
+      "title": "Conectar o Graphit",
+      "body": "Rode estes comandos na sua máquina para usar este Broker pelo Graphit.",
+      "step1": "1. Adicione este Broker",
+      "step2": "2. Entre",
+      "copyOne": "Copiar comando",
+      "copyAll": "Copiar os dois",
+      "after": "Depois disso, seus agentes veem estes projetos pelo Graphit."
+    }
+  },
+  "audience": {
+    "team": "Equipe {{name}}",
+    "organization": "Organização {{name}}",
+    "subject": "Identidade {{name}}",
+    "authenticated": "Todos que entraram",
+    "global": "Todos, inclusive quem não entrou",
+    "anonymous": "Quem não entrou"
+  },
+  "presets": {
+    "read": {
+      "name": "Leitura",
+      "body": "Encontrar e baixar do Hub, ler tarefas, memória, docs e código, e ver quem está trabalhando agora."
+    },
+    "contribute": {
+      "name": "Contribuição",
+      "body": "Tudo da Leitura, mais enviar artefatos, escrever tarefas, memória e docs, e compartilhar a própria atividade."
+    },
+    "maintain": {
+      "name": "Manutenção",
+      "body": "Tudo da Contribuição, mais publicar no Hub e excluir artefatos publicados."
+    },
+    "custom": {
+      "name": "Personalizado",
+      "body": "Este acesso foi montado à mão e não corresponde a nenhum modelo. Escolher um modelo substitui seus direitos."
+    },
+    "ai-only": {
+      "name": "Só IA",
+      "body": "Este acesso só libera a busca com IA. Vale para todos os projetos."
+    }
+  },
+  "capGroups": {
+    "hub": "Hub",
+    "storage": "Armazenamento",
+    "modules": "Tarefas, memória, docs e código",
+    "presence": "Presença (Agora)",
+    "ai": "IA"
+  },
+  "ops": {
+    "read": "Baixar",
+    "write": "Enviar",
+    "publish": "Publicar",
+    "delete": "Excluir"
+  },
+  "access": {
+    "title": "Acessos",
+    "description": "Quem pode usar quais projetos, e quanto. Os acessos só somam: nada aqui retira direitos.",
+    "grant": "Dar acesso",
+    "filter": "Filtrar por projeto, pessoa ou equipe",
+    "allProjects": "Todos os projetos",
+    "allProjectsHint": "Estes acessos valem em todo lugar",
+    "unnamed": "Projeto sem nome no Hub",
+    "grantsFor": "Acessos em {{name}}",
+    "actionsFor": "Ações para {{name}}",
+    "edit": "Editar",
+    "remove": "Remover",
+    "error": "Os acessos não carregaram",
+    "namesFailed": "Os nomes dos projetos não carregaram, então alguns aparecem só com o ID.",
+    "noMatch": "Nada corresponde a “{{query}}”",
+    "empty": {
+      "title": "Ninguém tem acesso ainda",
+      "body": "Dê acesso a projetos para uma pessoa ou equipe. Elas passam a ver esses projetos no Graphit."
+    }
+  },
+  "editor": {
+    "newTitle": "Dar acesso",
+    "editTitle": "Editar acesso",
+    "description": "Escolha quem, em quais projetos e o quanto pode fazer.",
+    "who": "Quem",
+    "audienceKind": "Tipo de público",
+    "person": "Pessoa",
+    "team": "Equipe",
+    "otherAudience": "Outro",
+    "audience": "Público",
+    "audiences": {
+      "organization": "Uma organização",
+      "subject": "Uma identidade (emissor e sujeito)",
+      "authenticated": "Todos que entraram",
+      "global": "Todos, inclusive quem não entrou"
+    },
+    "audienceHelp": {
+      "organization": "Todos cujo provedor de identidade informa esta organização.",
+      "subject": "Uma única identidade, escrita como emissor|sujeito.",
+      "authenticated": "Qualquer pessoa com conta ou login no Broker.",
+      "global": "Inclui quem não entrou. Essas pessoas só têm Hub e downloads, nunca tarefas, memória ou presença."
+    },
+    "principal": {
+      "user": "Pessoa ou serviço",
+      "team": "Equipe",
+      "organization": "Organização",
+      "subject": "Identidade"
+    },
+    "pickPerson": "Escolha uma pessoa ou um serviço",
+    "pickTeam": "Escolha uma equipe",
+    "service": "Serviço",
+    "members_one": "{{count}} membro",
+    "members_other": "{{count}} membros",
+    "noMatch": "Nada encontrado. Continue digitando para usar o nome como está.",
+    "useTyped": "Usar “{{value}}”",
+    "where": "Em quais projetos",
+    "pickProjects": "Escolha os projetos",
+    "projectsChosen_one": "{{count}} projeto",
+    "projectsChosen_other": "{{count}} projetos",
+    "findProject": "Procurar projeto",
+    "noProject": "Nenhum projeto encontrado.",
+    "projects": "Projetos",
+    "removeProject": "Remover {{name}}",
+    "what": "O que podem fazer",
+    "ai": "Busca com IA",
+    "aiHelp": "Permite usar os modelos de embeddings e de reordenação do Broker. Vale em todos os projetos.",
+    "name": "Nome",
+    "nameHint": "Aparece nas listas. Preenchido para você.",
+    "advanced": "Avançado",
+    "id": "ID do acesso",
+    "idHint": "Letras, números, pontos, hífens e sublinhados. Gerado a partir do nome.",
+    "idFixed": "O ID não pode mudar depois que o acesso é criado.",
+    "capabilities": "Capacidades brutas",
+    "otherCaps": "Também mantém:",
+    "storageOps": "Operações de armazenamento",
+    "storageOpsHint": "Nenhuma marcada significa todas as operações.",
+    "prefixes": "Caminhos de armazenamento",
+    "prefixesHint": "Um por linha. Deixe vazio para todo o espaço do projeto. Marcadores: {project}, {username}, {organization}, {subject}.",
+    "route": "Rota de armazenamento",
+    "routeHint": "Deixe vazio para a rota padrão.",
+    "create": "Dar acesso",
+    "save": "Salvar alterações",
+    "created": "Acesso concedido",
+    "saved": "Acesso atualizado",
+    "refused": "O Broker recusou este acesso",
+    "causes": {
+      "route": "A rota de armazenamento não está configurada, ou não existe rota padrão.",
+      "prefix": "Um caminho de armazenamento usa caracteres ou marcadores que o Broker não aceita.",
+      "principal": "O nome tem caracteres que o Broker não aceita."
+    },
+    "fixErrors": "Corrija primeiro os campos destacados.",
+    "errors": {
+      "principal": {
+        "user": "Escolha uma pessoa ou um serviço.",
+        "team": "Escolha uma equipe.",
+        "organization": "Digite o nome da organização.",
+        "subject": "Digite a identidade como emissor|sujeito."
+      },
+      "projects": "Escolha pelo menos um projeto, ou Todos os projetos.",
+      "capabilities": "Escolha um nível ou ligue a busca com IA.",
+      "name": "Dê um nome ao acesso.",
+      "id": "Use de 1 a 128 letras, números, pontos, hífens ou sublinhados, começando por letra ou número.",
+      "idTaken": "Outro acesso já usa este ID."
+    }
+  },
+  "whatCan": {
+    "title": "O que podem fazer?",
+    "description": "Escolha uma pessoa ou equipe e um projeto para ver seus direitos e de onde cada um vem.",
+    "who": "Pessoa ou equipe",
+    "pickWho": "Escolha alguém",
+    "project": "Projeto",
+    "pickProject": "Escolha um projeto",
+    "idle": "Escolha alguém e um projeto.",
+    "can": "Permitido",
+    "via": "Vem de: {{names}}",
+    "nothing": "Sem acesso neste projeto.",
+    "cannot_one": "{{count}} coisa que não podem fazer",
+    "cannot_other": "{{count}} coisas que não podem fazer",
+    "disabled": "Esta conta está desligada, então não pode entrar e nenhum destes direitos se aplica.",
+    "teamNote": "Mostra o que os acessos da equipe dão. Membros podem ter mais por acessos próprios."
+  },
+  "remove": {
+    "title": "Remover este acesso?",
+    "confirm": "Remover acesso",
+    "done": "Acesso removido",
+    "failed": "O acesso não foi removido",
+    "nothingLost": "Ninguém perde nada: outros acessos ainda dão os mesmos direitos.",
+    "loses": "{{who}} vai perder:",
+    "people_one": "Afeta {{count}} conta: {{names}}.",
+    "people_other": "Afeta {{count}} contas: {{names}}."
+  },
+  "soon": {
+    "people": "Adicione pessoas com senha temporária, adicione serviços e gerencie seus tokens, desligue contas, redefina o MFA e filtre por configuração pendente.",
+    "admins": "Dê e retire papéis de administrador e gerencie papéis personalizados em um painel lateral.",
+    "platform": "Métodos de entrada, rotas de armazenamento, modelos de embeddings e de reordenação, presença e instâncias ativas, com a configuração bruta como alternativa.",
+    "instructions": "Substituições, para toda a organização, das instruções que os agentes do Graphit sincronizam, escolhidas da lista de modelos válidos.",
+    "note": "Chega na fase de construção.",
+    "back": "Voltar para o console"
+  },
+  "notFound": {
+    "title": "Esta página não existe",
+    "body": "O link pode estar desatualizado, ou sua conta não pode abrir esta área."
+  }
+}

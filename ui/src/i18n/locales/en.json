@@ -1,0 +1,380 @@
+{
+  "common": {
+    "cancel": "Cancel",
+    "close": "Close",
+    "copied": "Copied",
+    "dismiss": "Dismiss",
+    "loading": "Loading",
+    "notifications": "Notifications",
+    "retry": "Retry",
+    "error": {
+      "title": "Something went wrong",
+      "unexpected": "This page hit an unexpected error"
+    }
+  },
+  "errors": {
+    "network": "The Broker isn't answering. Check your connection, then retry.",
+    "unknown": "Something unexpected happened. Retry, and if it keeps failing ask the platform team.",
+    "invalid_response": "The Broker sent an answer this page doesn't understand. The Broker and this console may be different versions.",
+    "admin_unauthorized": "Your session ended. Sign in again.",
+    "admin_forbidden": "You don't have permission to do this.",
+    "administration_unavailable": "Administration is unavailable right now. Retry in a moment.",
+    "authorization_failed": "The Broker couldn't check permissions. Retry in a moment.",
+    "csrf_failed": "This page is out of date. Reload it and try again.",
+    "grant_write_failed": "The grant couldn't be saved: another grant may already use this ID, or it was removed meanwhile.",
+    "projects_read_failed": "Your projects couldn't be read right now.",
+    "grants_read_failed": "The grants couldn't be read right now.",
+    "users_read_failed": "The people list couldn't be read right now."
+  },
+  "session": {
+    "failed": "The console couldn't start"
+  },
+  "nav": {
+    "label": "Main",
+    "admin": "Admin console",
+    "skip": "Skip to content",
+    "projects": "My projects",
+    "access": "Access",
+    "people": "People & services",
+    "admins": "Admins",
+    "platform": "Platform status",
+    "instructions": "Agent instructions",
+    "more": "More",
+    "collapse": "Collapse sidebar",
+    "expand": "Expand sidebar"
+  },
+  "prefs": {
+    "theme": "Theme",
+    "themeCurrent": "Theme: {{theme}}",
+    "language": "Language",
+    "themes": {
+      "light": "Light",
+      "dark": "Dark",
+      "system": "System"
+    }
+  },
+  "account": {
+    "label": "Account",
+    "admin": "Administrator",
+    "member": "Member",
+    "signOut": "Sign out"
+  },
+  "mock": {
+    "title": "Mock server",
+    "user": "Signed in as",
+    "admin": "Ana (admin)",
+    "plainUser": "Bruno (member)",
+    "data": "Data",
+    "scenarios": {
+      "normal": "Normal",
+      "empty": "Empty",
+      "error": "Errors"
+    }
+  },
+  "palette": {
+    "title": "Command palette",
+    "trigger": "Find a project, a person or a page…",
+    "placeholder": "Type a project, a person or a page…",
+    "empty": "Nothing found.",
+    "goTo": "Go to",
+    "projects": "Projects",
+    "people": "People & services",
+    "preferences": "Preferences",
+    "darkTheme": "Use dark theme",
+    "lightTheme": "Use light theme",
+    "hintMove": "move",
+    "hintOpen": "open",
+    "hintClose": "close"
+  },
+  "signin": {
+    "title": "Sign in to Graphit Broker",
+    "subtitle": "Manage projects, access and people.",
+    "continueWith": "Continue with {{name}}",
+    "or": "or",
+    "localForm": "Sign in with a Broker account",
+    "username": "Username",
+    "password": "Password",
+    "signIn": "Sign in",
+    "signingIn": "Signing in…",
+    "continue": "Continue",
+    "verify": "Verify",
+    "startOver": "Start over",
+    "progress": "Sign-in steps",
+    "reference": "Reference:",
+    "steps": {
+      "password": "Password",
+      "newPassword": "New password",
+      "code": "Code",
+      "authenticator": "Authenticator",
+      "recovery": "Recovery codes"
+    },
+    "sso": {
+      "invalid_state": "The sign-in took too long or was started in another tab. Try again.",
+      "invalid_identity": "Your identity provider didn't send the details the Broker needs.",
+      "oidc_error": "Your identity provider reported an error. Try again.",
+      "admin_forbidden": "You signed in, but this account can't open the admin console.",
+      "unknown": "Signing in with your identity provider didn't work. Try again."
+    },
+    "captcha": {
+      "title": "Confirm you're a person",
+      "standIn": "I'm not a robot (preview stand-in for the real check)"
+    },
+    "newPassword": {
+      "title": "Choose a new password",
+      "body": "Your password was set by an administrator. Pick your own before continuing.",
+      "label": "New password",
+      "hint": "At least 15 characters. A few unrelated words work well.",
+      "confirm": "Repeat the new password"
+    },
+    "code": {
+      "title": "Enter your authenticator code",
+      "body": "Open your authenticator app and type the 6-digit code for Graphit Broker.",
+      "label": "6-digit code",
+      "hint": "The code changes every 30 seconds."
+    },
+    "enrol": {
+      "title": "Set up your authenticator",
+      "body": "Scan this code with an authenticator app, then type the 6-digit code it shows.",
+      "qrAlt": "QR code to add Graphit Broker to an authenticator app",
+      "manual": "Can't scan? Enter this key instead:",
+      "copySecret": "Copy key"
+    },
+    "recovery": {
+      "title": "Save your recovery codes",
+      "body": "Each code signs you in once if you lose your authenticator. They won't be shown again.",
+      "copy": "Copy codes",
+      "confirm": "I saved these codes somewhere safe",
+      "done": "Open the console"
+    },
+    "errors": {
+      "credentials": "The username or password is wrong.",
+      "code": "That code didn't work. Check the time on your phone and try the newest code.",
+      "newPassword": "Choose a different password with at least 15 characters.",
+      "mismatch": "The two passwords don't match.",
+      "rateLimited": "Too many attempts. Wait a minute, then try again.",
+      "unavailable": "Sign-in is unavailable right now. Try again in a moment.",
+      "generic": "Signing in didn't work. Try again."
+    }
+  },
+  "rights": {
+    "hub": "Find it in the Hub",
+    "storage:read": "Download artifacts",
+    "storage:write": "Upload artifacts",
+    "storage:publish": "Publish to the Hub",
+    "storage:delete": "Delete published artifacts",
+    "modules:read": "Read tasks, memory, docs and code",
+    "modules:write": "Write tasks, memory and docs",
+    "presence:read": "See who's working now",
+    "presence:publish": "Share their own activity",
+    "ai": "AI search"
+  },
+  "projects": {
+    "title": "My projects",
+    "description": "Projects you can reach through this Broker, and what you can do in each.",
+    "list": "Projects",
+    "allProjects": "You can reach every project on this Broker.",
+    "unnamed": "Unnamed project",
+    "copyId": "Copy project ID",
+    "rightsLabel": "What you can do",
+    "error": "Your projects didn't load",
+    "empty": {
+      "title": "No projects yet",
+      "body": "You don't have access to any project. Ask an administrator to give you access."
+    },
+    "connect": {
+      "title": "Connect Graphit",
+      "body": "Run these on your machine to use this Broker from Graphit.",
+      "step1": "1. Add this Broker",
+      "step2": "2. Sign in",
+      "copyOne": "Copy command",
+      "copyAll": "Copy both",
+      "after": "Your agents then see these projects through Graphit."
+    }
+  },
+  "audience": {
+    "team": "Team {{name}}",
+    "organization": "Organization {{name}}",
+    "subject": "Identity {{name}}",
+    "authenticated": "Everyone signed in",
+    "global": "Everyone, including people not signed in",
+    "anonymous": "People not signed in"
+  },
+  "presets": {
+    "read": {
+      "name": "Read",
+      "body": "Find and download from the Hub, read tasks, memory, docs and code, and see who's working now."
+    },
+    "contribute": {
+      "name": "Contribute",
+      "body": "Everything in Read, plus upload artifacts, write tasks, memory and docs, and share their own activity."
+    },
+    "maintain": {
+      "name": "Maintain",
+      "body": "Everything in Contribute, plus publish to the Hub and delete published artifacts."
+    },
+    "custom": {
+      "name": "Custom",
+      "body": "This grant was set up by hand and matches no preset. Picking a preset replaces its rights."
+    },
+    "ai-only": {
+      "name": "AI only",
+      "body": "This grant only gives AI search. It applies to every project."
+    }
+  },
+  "capGroups": {
+    "hub": "Hub",
+    "storage": "Storage",
+    "modules": "Tasks, memory, docs and code",
+    "presence": "Presence (Now)",
+    "ai": "AI"
+  },
+  "ops": {
+    "read": "Download",
+    "write": "Upload",
+    "publish": "Publish",
+    "delete": "Delete"
+  },
+  "access": {
+    "title": "Access",
+    "description": "Who can use which projects, and how much. Access only adds up: nothing here takes rights away.",
+    "grant": "Give access",
+    "filter": "Filter by project, person or team",
+    "allProjects": "All projects",
+    "allProjectsHint": "These grants apply everywhere",
+    "unnamed": "Project without a Hub name",
+    "grantsFor": "Grants on {{name}}",
+    "actionsFor": "Actions for {{name}}",
+    "edit": "Edit",
+    "remove": "Remove",
+    "error": "The grants didn't load",
+    "namesFailed": "Project names didn't load, so some projects show only their ID.",
+    "noMatch": "Nothing matches “{{query}}”",
+    "empty": {
+      "title": "Nobody has access yet",
+      "body": "Give a person or a team access to projects. They then see those projects in Graphit."
+    }
+  },
+  "editor": {
+    "newTitle": "Give access",
+    "editTitle": "Edit access",
+    "description": "Choose who, on which projects, and how much they can do.",
+    "who": "Who",
+    "audienceKind": "Kind of audience",
+    "person": "Person",
+    "team": "Team",
+    "otherAudience": "Other",
+    "audience": "Audience",
+    "audiences": {
+      "organization": "An organization",
+      "subject": "One identity (issuer and subject)",
+      "authenticated": "Everyone signed in",
+      "global": "Everyone, including people not signed in"
+    },
+    "audienceHelp": {
+      "organization": "Everyone whose identity provider reports this organization.",
+      "subject": "A single identity, written as issuer|subject.",
+      "authenticated": "Anyone with a Broker account or a Broker sign-in.",
+      "global": "Also people who aren't signed in. They only get Hub and downloads, never tasks, memory or presence."
+    },
+    "principal": {
+      "user": "Person or service",
+      "team": "Team",
+      "organization": "Organization",
+      "subject": "Identity"
+    },
+    "pickPerson": "Choose a person or a service",
+    "pickTeam": "Choose a team",
+    "service": "Service",
+    "members_one": "{{count}} member",
+    "members_other": "{{count}} members",
+    "noMatch": "No match. Keep typing to use the name as is.",
+    "useTyped": "Use “{{value}}”",
+    "where": "On which projects",
+    "pickProjects": "Choose projects",
+    "projectsChosen_one": "{{count}} project",
+    "projectsChosen_other": "{{count}} projects",
+    "findProject": "Find a project",
+    "noProject": "No project matches.",
+    "projects": "Projects",
+    "removeProject": "Remove {{name}}",
+    "what": "What they can do",
+    "ai": "AI search",
+    "aiHelp": "Lets them use the Broker's embedding and rerank models. Applies on every project.",
+    "name": "Name",
+    "nameHint": "Shown in lists. Filled in for you.",
+    "advanced": "Advanced",
+    "id": "Grant ID",
+    "idHint": "Letters, numbers, dots, dashes and underscores. Made from the name.",
+    "idFixed": "The ID can't change after the grant is created.",
+    "capabilities": "Raw capabilities",
+    "otherCaps": "Also keeps:",
+    "storageOps": "Storage operations",
+    "storageOpsHint": "None checked means every operation.",
+    "prefixes": "Storage paths",
+    "prefixesHint": "One per line. Leave empty for the project's whole space. Placeholders: {project}, {username}, {organization}, {subject}.",
+    "route": "Storage route",
+    "routeHint": "Leave empty for the default route.",
+    "create": "Give access",
+    "save": "Save changes",
+    "created": "Access given",
+    "saved": "Access updated",
+    "refused": "The Broker refused this grant",
+    "causes": {
+      "route": "The storage route isn't configured, or there's no default route.",
+      "prefix": "A storage path uses characters or placeholders the Broker doesn't accept.",
+      "principal": "The name has characters the Broker doesn't accept."
+    },
+    "fixErrors": "Fix the highlighted fields first.",
+    "errors": {
+      "principal": {
+        "user": "Choose a person or a service.",
+        "team": "Choose a team.",
+        "organization": "Type the organization's name.",
+        "subject": "Type the identity as issuer|subject."
+      },
+      "projects": "Choose at least one project, or All projects.",
+      "capabilities": "Pick a level or turn on AI search.",
+      "name": "Give the grant a name.",
+      "id": "Use 1–128 letters, numbers, dots, dashes or underscores, starting with a letter or number.",
+      "idTaken": "Another grant already uses this ID."
+    }
+  },
+  "whatCan": {
+    "title": "What can they do?",
+    "description": "Pick a person or team and a project to see their rights and where each comes from.",
+    "who": "Person or team",
+    "pickWho": "Choose someone",
+    "project": "Project",
+    "pickProject": "Choose a project",
+    "idle": "Choose someone and a project.",
+    "can": "Allowed",
+    "via": "From: {{names}}",
+    "nothing": "No access on this project.",
+    "cannot_one": "{{count}} thing they can't do",
+    "cannot_other": "{{count}} things they can't do",
+    "disabled": "This account is turned off, so it can't sign in and none of these rights apply.",
+    "teamNote": "Shows what the team's grants give. Members can have more through their own grants."
+  },
+  "remove": {
+    "title": "Remove this access?",
+    "confirm": "Remove access",
+    "done": "Access removed",
+    "failed": "The access wasn't removed",
+    "nothingLost": "Nobody loses anything: other grants still give the same rights.",
+    "loses": "{{who}} will lose:",
+    "people_one": "Affects {{count}} account: {{names}}.",
+    "people_other": "Affects {{count}} accounts: {{names}}."
+  },
+  "soon": {
+    "people": "Add people with a temporary password, add services and manage their tokens, turn accounts off, reset MFA, and filter by pending set-up.",
+    "admins": "Give and remove admin roles, and manage custom roles in a side panel.",
+    "platform": "Sign-in methods, storage routes, embedding and rerank models, presence and live instances, with the raw configuration as a fallback.",
+    "instructions": "Organization-wide overrides for the instructions Graphit agents sync, picked from the list of valid templates.",
+    "note": "Coming in the build phase.",
+    "back": "Back to the console"
+  },
+  "notFound": {
+    "title": "This page doesn't exist",
+    "body": "The link may be old, or your account can't open this area."
+  }
+}
