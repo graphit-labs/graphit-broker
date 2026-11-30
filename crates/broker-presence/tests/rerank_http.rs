@@ -275,7 +275,8 @@ async fn current_sql_private_cache_and_strict_http_boundaries() {
     issuer.close().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn in_flight_remote_revocation_prevents_result_and_cache() {
+/// A request is admitted once, at its start: a revocation lands on the next request.
+async fn revocation_applies_to_the_next_request() {
     let f = Fixture::new().await;
     let issuer = ingress::fixture::Fixture::new().await;
     grants(&f, "rerank", "authenticated");
@@ -322,8 +323,11 @@ async fn in_flight_remote_revocation_prevents_result_and_cache() {
         }
         p.state.release.notify_one();
         let reply = request.await.unwrap();
+        assert_eq!(reply.status.as_u16(), 200, "{}", reply.json());
+        assert_eq!(reply.headers["x-graphit-cache"], "MISS");
+        p.state.hold.store(false, Ordering::SeqCst);
         error(
-            &reply,
+            &send(&server, Some(&auth), body).await,
             if identity { 401 } else { 403 },
             if identity {
                 "unauthenticated"
@@ -331,7 +335,6 @@ async fn in_flight_remote_revocation_prevents_result_and_cache() {
                 "forbidden"
             },
         );
-        p.state.hold.store(false, Ordering::SeqCst);
         if identity {
             f.db()
                 .execute(
@@ -344,8 +347,8 @@ async fn in_flight_remote_revocation_prevents_result_and_cache() {
         }
         let recovered = send(&server, Some(&auth), body).await;
         assert_eq!(recovered.status.as_u16(), 200, "{}", recovered.json());
-        assert_eq!(recovered.headers["x-graphit-cache"], "MISS");
-        assert_eq!(p.hits(), before + 2);
+        assert_eq!(recovered.headers["x-graphit-cache"], "HIT");
+        assert_eq!(p.hits(), before + 1);
     }
     Arc::try_unwrap(server).ok().unwrap().close().await;
     backend.stop();

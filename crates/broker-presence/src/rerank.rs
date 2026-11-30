@@ -162,27 +162,11 @@ async fn serve(
             (Arc::new(results), false)
         }
     };
-    // Refresh SQL after computation/HIT; retain the first genuine authentication cutoff.
-    check_owner(&state.backend, &mut proof)?;
-    let captured_cutoff = proof.deadline();
-    let mut fresh = match authorize(state, raw, captured_cutoff).await {
-        Ok(fresh) => fresh,
-        Err(error) => {
-            if admission_temporal(&error) {
-                proof.check().map_err(WireError::admission)?;
-            }
-            return Err(WireError::admission(error));
-        }
-    };
-    check_current(state, &mut proof, &mut fresh)?;
-    if fresh.cache_scope() != proof.cache_scope() {
-        return Err(WireError::Authentication);
-    }
-    let bytes = encode(state, &results, &mut proof, &mut fresh)?;
+    let bytes = encode(state, &results, &mut proof)?;
     if !was_hit && !state.config.cache_ttl.is_zero() && state.config.cache_entries > 0 {
         state.cache.insert(key, results);
     }
-    check_current(state, &mut proof, &mut fresh)?;
+    check_owner(&state.backend, &mut proof)?;
     let mut response = Response::new(Body::from(bytes));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -234,29 +218,26 @@ struct Output<'a> {
     bytes: Vec<u8>,
     maximum: usize,
     proof: &'a mut ModelAdmission,
-    fresh: &'a mut ModelAdmission,
     backend: &'a RerankBackend,
     error: Option<WireError>,
 }
 impl Write for Output<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let result = check_owner(self.backend, self.proof)
-            .and_then(|()| self.fresh.check().map_err(WireError::admission))
-            .and_then(|()| {
-                if self
-                    .bytes
-                    .len()
-                    .checked_add(buf.len())
-                    .is_none_or(|n| n > self.maximum)
-                {
-                    return Err(WireError::Upstream);
-                }
-                self.bytes
-                    .try_reserve(buf.len())
-                    .map_err(|_| WireError::Upstream)?;
-                self.bytes.extend_from_slice(buf);
-                Ok(())
-            });
+        let result = check_owner(self.backend, self.proof).and_then(|()| {
+            if self
+                .bytes
+                .len()
+                .checked_add(buf.len())
+                .is_none_or(|n| n > self.maximum)
+            {
+                return Err(WireError::Upstream);
+            }
+            self.bytes
+                .try_reserve(buf.len())
+                .map_err(|_| WireError::Upstream)?;
+            self.bytes.extend_from_slice(buf);
+            Ok(())
+        });
         if let Err(error) = result {
             self.error = Some(error);
             return Err(io::Error::other("rerank response rejected"));
@@ -271,13 +252,11 @@ fn encode(
     state: &RerankState,
     results: &[RerankResult],
     proof: &mut ModelAdmission,
-    fresh: &mut ModelAdmission,
 ) -> Result<Vec<u8>, WireError> {
     let mut output = Output {
         bytes: Vec::new(),
         maximum: state.config.response_body_bytes.get(),
         proof,
-        fresh,
         backend: &state.backend,
         error: None,
     };
@@ -288,7 +267,6 @@ fn encode(
     serde_json::to_writer(&mut output, &response)
         .map_err(|_| output.error.unwrap_or(WireError::Upstream))?;
     check_owner(output.backend, output.proof)?;
-    output.fresh.check().map_err(WireError::admission)?;
     Ok(output.bytes)
 }
 
@@ -307,16 +285,4 @@ async fn authorize(
             original,
         )
         .await
-}
-
-fn admission_temporal(error: &ModelAdmissionError) -> bool {
-    error.code == "deadline"
-}
-fn check_current(
-    state: &RerankState,
-    proof: &mut ModelAdmission,
-    fresh: &mut ModelAdmission,
-) -> Result<(), WireError> {
-    check_owner(&state.backend, proof)?;
-    fresh.check().map_err(WireError::admission)
 }
