@@ -11,13 +11,15 @@ use sqlx_core::{
     error::BoxDynError,
     pool::PoolConnection,
     row::Row as _,
+    sql_str::SqlSafeStr,
+    transaction::TransactionManager,
     type_info::TypeInfo,
     types::Type,
     value::ValueRef,
 };
 use sqlx_postgres::{
-    PgArgumentBuffer, PgConnectOptions, PgPool, PgPoolOptions, PgRow, PgSslMode, PgTypeInfo,
-    Postgres, types::Oid,
+    PgArgumentBuffer, PgConnectOptions, PgPool, PgPoolOptions, PgRow, PgSslMode,
+    PgTransactionManager, PgTypeInfo, Postgres, types::Oid,
 };
 use std::time::Instant;
 
@@ -80,13 +82,21 @@ pub(super) async fn begin(pool: &PgPool, read: bool) -> Result<Conn, Error> {
     } else {
         "BEGIN ISOLATION LEVEL READ COMMITTED"
     };
-    match sqlx_core::raw_sql::raw_sql(sql).execute(&mut *conn).await {
-        Ok(_) => Ok(conn),
+    // sqlx tracks the transaction, so a dropped one is rolled back on release.
+    match PgTransactionManager::begin(&mut conn, Some(sql.into_sql_str())).await {
+        Ok(()) => Ok(conn),
         Err(e) => {
             conn.close_on_drop();
             Err(error(e))
         }
     }
+}
+pub(super) async fn commit(conn: &mut Conn) -> Result<(), Error> {
+    PgTransactionManager::commit(conn).await.map_err(error)
+}
+/// Queues `ROLLBACK`; the pool sends it before the connection is reused.
+pub(super) fn rollback_on_release(conn: &mut Conn) {
+    PgTransactionManager::start_rollback(conn);
 }
 
 /// A NULL whose type the server infers from the statement (parameter OID 0).

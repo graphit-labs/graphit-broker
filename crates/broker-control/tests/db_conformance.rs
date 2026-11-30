@@ -20,6 +20,7 @@ backend_test!(
     deadline_before_commit_writes_nothing,
     duplicate_key_is_a_conflict,
     reads_are_one_snapshot_and_never_block_writers,
+    dropped_transactions_roll_back_and_keep_their_connection,
     concurrent_startup_migrates_once,
     fresh_install_records_every_migration,
     existing_database_is_adopted,
@@ -265,6 +266,48 @@ async fn newer_database_is_refused(backend: Backend) {
     write(&db, &BUMP, &[(SchemaVersion::EPOCH + 1).into()]).await;
     db.close(deadline()).await.unwrap();
     assert_eq!(harness.open().await.unwrap_err().code, "schema_too_new");
+}
+
+/// An early return drops its transaction: it rolls back and the connection goes back to the
+/// pool, so failing requests never force new connections.
+async fn dropped_transactions_roll_back_and_keep_their_connection(backend: Backend) {
+    let harness = backend.start().await;
+    let db = harness.open().await.unwrap();
+    static SESSION: [Sql; 3] = [
+        Sql::new("SELECT pg_backend_pid()"),
+        Sql::new("SELECT CAST(CONNECTION_ID() AS SIGNED)"),
+        Sql::new("SELECT 0"),
+    ];
+    let session = &SESSION[match db.dialect() {
+        Dialect::Postgres => 0,
+        Dialect::Mysql => 1,
+        Dialect::Sqlite => 2,
+    }];
+    let mut sessions = std::collections::HashSet::new();
+    for _ in 0..12 {
+        let mut tx = db.write(deadline()).await.unwrap();
+        let row = tx.one(session, &[]).await.unwrap().unwrap();
+        sessions.insert(row.int(0).unwrap());
+        tx.exec(&INSERT_ROLE, &["dropped".into(), 1.into()])
+            .await
+            .unwrap();
+        drop(tx);
+        // A failed statement aborts the transaction; dropping it still rolls back.
+        let mut tx = db.write(deadline()).await.unwrap();
+        tx.exec(&INSERT_ROLE, &["admin".into(), 1.into()])
+            .await
+            .unwrap_err();
+        drop(tx);
+        let mut read = db.read(deadline()).await.unwrap();
+        read.one(&COUNT_ROLE, &["dropped".into()]).await.unwrap();
+        drop(read);
+    }
+    assert_eq!(role_count(&db, "dropped").await, 0);
+    // The pool holds at most four connections; closing each dropped one would open dozens.
+    assert!(sessions.len() <= 4, "{} connections", sessions.len());
+    write(&db, &INSERT_ROLE, &["kept".into(), 1.into()]).await;
+    assert_eq!(role_count(&db, "kept").await, 1);
+    db.close(deadline()).await.unwrap();
 }
 
 /// A read is one snapshot (a grant policy compiled from it is never torn), and an open read

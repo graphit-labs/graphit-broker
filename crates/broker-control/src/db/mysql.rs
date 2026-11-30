@@ -8,10 +8,14 @@ use sqlx_core::{
     connection::ConnectOptions,
     pool::{PoolConnection, PoolOptions},
     row::Row as _,
+    sql_str::SqlSafeStr,
+    transaction::TransactionManager,
     type_info::TypeInfo,
     value::ValueRef,
 };
-use sqlx_mysql::{MySql, MySqlConnectOptions, MySqlPool, MySqlRow, MySqlSslMode};
+use sqlx_mysql::{
+    MySql, MySqlConnectOptions, MySqlPool, MySqlRow, MySqlSslMode, MySqlTransactionManager,
+};
 use std::time::Instant;
 
 pub(super) type Conn = PoolConnection<MySql>;
@@ -87,18 +91,34 @@ pub(super) async fn connect(server: &Server, deadline: Instant) -> Result<MySqlP
 pub(super) async fn begin(pool: &MySqlPool, read: bool) -> Result<Conn, Error> {
     let mut conn = pool.acquire().await.map_err(error)?;
     // SET TRANSACTION applies to the next transaction only; the session stays READ COMMITTED.
-    let sql = if read {
-        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; START TRANSACTION READ ONLY"
-    } else {
-        "START TRANSACTION"
+    // sqlx tracks the transaction, so a dropped one is rolled back on release.
+    let begun = async {
+        if read {
+            sqlx_core::raw_sql::raw_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                .execute(&mut *conn)
+                .await?;
+        }
+        let sql = if read {
+            "START TRANSACTION READ ONLY"
+        } else {
+            "START TRANSACTION"
+        };
+        MySqlTransactionManager::begin(&mut conn, Some(sql.into_sql_str())).await
     };
-    match sqlx_core::raw_sql::raw_sql(sql).execute(&mut *conn).await {
-        Ok(_) => Ok(conn),
+    match begun.await {
+        Ok(()) => Ok(conn),
         Err(e) => {
             conn.close_on_drop();
             Err(error(e))
         }
     }
+}
+pub(super) async fn commit(conn: &mut Conn) -> Result<(), Error> {
+    MySqlTransactionManager::commit(conn).await.map_err(error)
+}
+/// Queues `ROLLBACK`; the pool sends it before the connection is reused.
+pub(super) fn rollback_on_release(conn: &mut Conn) {
+    MySqlTransactionManager::start_rollback(conn);
 }
 
 type Query<'q> = sqlx_core::query::Query<'q, MySql, sqlx_mysql::MySqlArguments>;

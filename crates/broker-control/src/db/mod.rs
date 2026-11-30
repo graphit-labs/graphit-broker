@@ -4,7 +4,8 @@
 //! [`Tx`] from [`Db::read`] or [`Db::write`]. A transaction carries its caller's deadline: every
 //! statement and the commit run under it. Running out of time before `COMMIT` is sent is
 //! `deadline`; any failure once it was sent is `outcome_uncertain`. Dropping a transaction
-//! without committing rolls it back (SQLite) or discards its connection (PostgreSQL, MySQL).
+//! without committing rolls it back and returns its connection to the pool; a connection
+//! whose statement was cut short is closed instead.
 mod mysql;
 mod pg;
 pub mod schema;
@@ -98,6 +99,8 @@ impl Db {
             deadline,
             failed: false,
             done: false,
+            in_flight: false,
+            pooled: true,
         })
     }
     /// A MySQL connection outside any transaction, for DDL (which commits implicitly).
@@ -106,11 +109,14 @@ impl Db {
             return self.write(deadline).await;
         };
         let conn = timed(deadline, async { pool.acquire().await.map_err(error) }).await?;
+        // GET_LOCK and any raw transaction belong to the session: it ends by closing.
         Ok(Tx {
             conn: Conn::My(Some(conn)),
             deadline,
             failed: false,
             done: false,
+            in_flight: false,
+            pooled: false,
         })
     }
     /// Stops new work and closes every connection, waiting for current owners.
@@ -155,6 +161,10 @@ pub struct Tx {
     /// A statement failed: PostgreSQL has aborted the transaction, so never send COMMIT.
     failed: bool,
     done: bool,
+    /// A networked statement is awaiting its reply; dropped now, the protocol is mid-message.
+    in_flight: bool,
+    /// A dropped transaction rolls back and its connection returns to the pool; else it closes.
+    pooled: bool,
 }
 impl std::fmt::Debug for Tx {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -168,7 +178,10 @@ macro_rules! net {
     ($self:ident, $slot:expr, $f:path $(, $arg:expr)*) => {{
         let deadline = $self.deadline;
         let conn = $slot.as_mut().ok_or_else(Error::closed)?;
-        match tokio::time::timeout_at(deadline.into(), $f(conn $(, $arg)*)).await {
+        $self.in_flight = true;
+        let outcome = tokio::time::timeout_at(deadline.into(), $f(conn $(, $arg)*)).await;
+        $self.in_flight = false;
+        match outcome {
             Ok(result) => result,
             Err(_) => {
                 if let Some(mut conn) = $slot.take() {
@@ -255,8 +268,8 @@ impl Tx {
         // Once COMMIT is sent, any failure leaves the outcome unknown.
         let uncertain = |_| Error::outcome_uncertain();
         match &mut self.conn {
-            Conn::Pg(slot) => net!(self, slot, pg::raw, "COMMIT").map_err(uncertain)?,
-            Conn::My(slot) => net!(self, slot, mysql::raw, "COMMIT").map_err(uncertain)?,
+            Conn::Pg(slot) => net!(self, slot, pg::commit).map_err(uncertain)?,
+            Conn::My(slot) => net!(self, slot, mysql::commit).map_err(uncertain)?,
             Conn::Lite(tx) => tx.commit(self.deadline).await?,
         }
         self.done = true;
@@ -268,10 +281,12 @@ impl Drop for Tx {
         if self.done {
             return;
         }
-        // An unfinished transaction never goes back to the pool.
+        let close = self.in_flight || !self.pooled;
         match &mut self.conn {
-            Conn::Pg(Some(conn)) => conn.close_on_drop(),
-            Conn::My(Some(conn)) => conn.close_on_drop(),
+            Conn::Pg(Some(conn)) if close => conn.close_on_drop(),
+            Conn::My(Some(conn)) if close => conn.close_on_drop(),
+            Conn::Pg(Some(conn)) => pg::rollback_on_release(conn),
+            Conn::My(Some(conn)) => mysql::rollback_on_release(conn),
             _ => {}
         }
     }
