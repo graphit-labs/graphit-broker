@@ -43,7 +43,7 @@ macro_rules! realtime_test {
 }
 realtime_test!(
     publishers_and_subscribers_share_masked_views,
-    subscribers_are_reauthorized_every_ttl_without_replay,
+    connections_are_reauthorized_every_ttl_without_replay,
     missing_pong_drops_the_slot_after_the_ttl,
     token_expiry_closes_the_slot,
     frames_are_bounded_whole,
@@ -388,15 +388,13 @@ async fn publishers_and_subscribers_share_masked_views(backend: Backend) {
     local_server.stop().await;
 }
 
-async fn subscribers_are_reauthorized_every_ttl_without_replay(backend: Backend) {
+async fn connections_are_reauthorized_every_ttl_without_replay(backend: Backend) {
     let f = Fixture::new(backend).await;
     policy(&f, 7).await;
     let raw = native(&f, "alice", &["native"]).await;
-    carol(&f).await;
     let ttl = Duration::from_millis(900);
     let hub = RealtimeHub::new(ttl, n(32)).unwrap();
     let server = serve(&f, &hub, false, 65536).await;
-    let local_server = serve(&f, &hub, true, 65536).await;
     let (mut reader, view) =
         subscriber(&server, &raw, json!({"op":"subscribe","project_id":A})).await;
     assert_eq!(view["instances"], json!([]));
@@ -412,27 +410,26 @@ async fn subscribers_are_reauthorized_every_ttl_without_replay(backend: Backend)
     )])
     .await;
     closed(&mut reader, "forbidden", 1008).await;
-    // A revoked local bearer is unauthenticated at the next re-authorization.
-    policy(&f, 7).await;
-    let (mut local, _) = subscriber(
-        &local_server,
-        LOCAL_RAW,
-        json!({"op":"subscribe","project_id":A}),
-    )
-    .await;
-    f.exec(
-        "DELETE FROM local_tokens WHERE token_id=$1",
-        &[LOCAL_RAW.into()],
-    )
-    .await;
-    closed(&mut local, "unauthenticated", 1008).await;
     // The client heartbeat command no longer exists.
+    policy(&f, 7).await;
     let (mut reader, _) = subscriber(&server, &raw, json!({"op":"subscribe","project_id":A})).await;
     send(&mut reader, json!({"op":"heartbeat"})).await;
     closed(&mut reader, "invalid_data", 1008).await;
+    // An idle publisher that only answers pings stays live, and a revoked publish grant
+    // closes it at the next re-authorization.
+    let mut idle = publisher(&server, &raw, "native", A, "main").await;
+    quiet(&mut idle, ttl * 3).await;
+    f.grants(&[rule(
+        "read-only",
+        "authenticated",
+        "",
+        &["presence:read"],
+        &[A],
+    )])
+    .await;
+    closed(&mut idle, "forbidden", 1008).await;
     hub.close().await;
     server.stop().await;
-    local_server.stop().await;
 }
 
 async fn missing_pong_drops_the_slot_after_the_ttl(backend: Backend) {

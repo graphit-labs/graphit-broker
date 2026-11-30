@@ -367,7 +367,7 @@ required when enabled. Serves `POST /v1/project/access/authorize`.
 | `enabled` | `true` | Serves instance inventory and `/v1/realtime` |
 | `authentication.type` | required | `broker_jwt` (Broker access tokens) or `local_opaque` (local access and service credentials) |
 | `authentication.audience`, `.identity_json_bytes` | required for `local_opaque` | The local bearer audience and its identity cap |
-| `heartbeat_timeout`, `broadcast_capacity` | required | Realtime liveness (a connection silent this long is closed; Pings go out every third of it, and subscribers are re-authorized once per period) and the per-project signal buffer |
+| `heartbeat_timeout`, `broadcast_capacity` | required | Realtime liveness (a connection silent this long is closed; Pings go out every third of it, and each connection's grant is re-checked once per period) and the per-project signal buffer |
 | `publish` | required | `required_scopes`, `grants_json_bytes`, `body_bytes`, `request_timeout` |
 | `realtime` | required | `required_scopes`, `grants_json_bytes`, `inventory_json_bytes`, `command_bytes`, `outbound_bytes`, `operation_timeout` |
 

@@ -1,8 +1,10 @@
 //! `WS /v1/realtime`: Now publishers and subscribers over one [`RealtimeHub`].
 //!
-//! A connection lives until its token expires or one hub TTL passes without an inbound
-//! frame. The server pings every third of the TTL, so a peer that answers stays live, and
-//! re-authorizes a subscriber's project every TTL without a replay.
+//! The bearer is verified once, at the upgrade. A connection lives until that token expires
+//! or one hub TTL passes without an inbound frame. The server pings every third of the TTL,
+//! so a peer that answers stays live, and every TTL it re-checks the connection's grant
+//! against the current policy: a subscriber's project read, without a replay, or a
+//! publisher's channel publish.
 use super::{
     RealtimeHub, RealtimeHubError, RealtimeHubSignalError, RealtimeProjectSubscription,
     RealtimePublisherHandle,
@@ -48,11 +50,6 @@ struct RouteState {
     accept: Accept,
     config: RealtimeHttpConfig,
     hub: Arc<RealtimeHub>,
-}
-impl RouteState {
-    async fn principal(&self, raw: &str) -> Result<Principal, Error> {
-        self.control.authenticate(raw, &self.accept).await
-    }
 }
 /// `WS /v1/realtime` over `hub`. Callers present Broker JWTs, or local bearers of
 /// `local_audience`.
@@ -100,9 +97,12 @@ async fn upgrade(
         .flatten()
         .ok_or_else(Error::unauthorized)?;
     let raw = Zeroizing::new(credential.token().to_owned());
-    let principal = tokio::time::timeout(route.config.operation_timeout, route.principal(&raw))
-        .await
-        .map_err(|_| Failure::DEADLINE.http())??;
+    let principal = tokio::time::timeout(
+        route.config.operation_timeout,
+        route.control.authenticate(&raw, &route.accept),
+    )
+    .await
+    .map_err(|_| Failure::DEADLINE.http())??;
     let auth_expiry = principal.authentication_expiry();
     if Instant::now() >= auth_expiry {
         return Err(Failure::UNAUTHENTICATED.http());
@@ -119,7 +119,7 @@ async fn upgrade(
             let connection = Connection {
                 socket,
                 route,
-                raw,
+                principal,
                 auth_expiry,
                 last_seen: Instant::now(),
                 write_incomplete: false,
@@ -360,7 +360,7 @@ enum Event {
 struct Connection {
     socket: WebSocket,
     route: Arc<RouteState>,
-    raw: Zeroizing<String>,
+    principal: Principal,
     auth_expiry: Instant,
     last_seen: Instant,
     /// A send was cut off mid-frame; the socket cannot carry an error notice.
@@ -451,11 +451,6 @@ impl Connection {
         self.send(Message::Text(r#"{"type":"welcome"}"#.into()))
             .await
     }
-    async fn principal(&mut self) -> Result<Principal, Failure> {
-        let principal = self.route.principal(&self.raw).await?;
-        self.auth_expiry = self.auth_expiry.min(principal.authentication_expiry());
-        Ok(principal)
-    }
     /// Authorizes the filtered view afresh and sends it; the first replay subscribes and
     /// sends the welcome first.
     async fn replay(
@@ -463,11 +458,10 @@ impl Connection {
         filter: &Filter,
         subscribe: bool,
     ) -> Result<Option<RealtimeProjectSubscription>, Failure> {
-        let principal = self.principal().await?;
         let route = self.route.clone();
         let project = route
             .control
-            .now_project(&principal, &filter.project, PresenceOp::Read)
+            .now_project(&self.principal, &filter.project, PresenceOp::Read)
             .await?;
         let subscription = match subscribe {
             true => Some(route.hub.subscribe(&project)?),
@@ -479,7 +473,7 @@ impl Connection {
                 channels.push(
                     route
                         .control
-                        .now_channel(&principal, &channel, PresenceOp::Read)
+                        .now_channel(&self.principal, &channel, PresenceOp::Read)
                         .await?,
                 );
             }
@@ -495,14 +489,21 @@ impl Connection {
         .await?;
         Ok(subscription)
     }
-    /// Re-authorizes the subscribed project; it never replays.
-    async fn reauthorize(&mut self, project: &str) -> Result<(), Failure> {
-        let principal = self.principal().await?;
-        self.route
-            .control
-            .now_project(&principal, project, PresenceOp::Read)
-            .await?;
-        Ok(())
+    /// Re-checks the role's grant: the subscribed project (it never replays) or the
+    /// published channel.
+    async fn reauthorize(&mut self, role: &Role) -> Result<(), Failure> {
+        let control = &self.route.control;
+        match role {
+            Role::Subscriber { filter, .. } => control
+                .now_project(&self.principal, &filter.project, PresenceOp::Read)
+                .await
+                .map(drop),
+            Role::Publisher { channel, .. } => control
+                .now_channel(&self.principal, channel, PresenceOp::Publish)
+                .await
+                .map(drop),
+        }
+        .map_err(Failure::from)
     }
     async fn publish(
         &mut self,
@@ -510,11 +511,10 @@ impl Connection {
         snapshot: NowSnapshotData,
         handle: Option<&RealtimePublisherHandle>,
     ) -> Result<Option<RealtimePublisherHandle>, Failure> {
-        let principal = self.principal().await?;
         let proof = self
             .route
             .control
-            .now_channel(&principal, channel, PresenceOp::Publish)
+            .now_channel(&self.principal, channel, PresenceOp::Publish)
             .await?;
         if let Some(handle) = handle {
             handle.publish(proof, snapshot)?;
@@ -576,6 +576,7 @@ impl Connection {
                     frame = self.socket.next() => Event::Frame(frame),
                     reason = handle.wait_inactive() => Event::Inactive(reason),
                     _ = ping.tick() => Event::Ping,
+                    _ = reauthorize.tick() => Event::Reauthorize,
                     () = lapse => Event::Lapsed,
                     () = hub.shutdown().cancelled() => Event::Shutdown,
                 },
@@ -639,10 +640,7 @@ impl Connection {
                 }
                 Event::Inactive(reason) => return Err(reason.into()),
                 Event::Reauthorize => {
-                    let Role::Subscriber { filter, .. } = &role else {
-                        return Err(Failure::UNAVAILABLE);
-                    };
-                    timeout_at(self.deadline(), self.reauthorize(&filter.project))
+                    timeout_at(self.deadline(), self.reauthorize(&role))
                         .await
                         .unwrap_or_else(|_| Err(self.overrun()))?;
                 }
