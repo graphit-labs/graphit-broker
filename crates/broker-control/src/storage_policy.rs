@@ -27,16 +27,7 @@ pub(crate) fn compile(snapshot: &ResourceGrantSnapshot) -> Result<Vec<StorageRul
                 .collect::<Result<Vec<_>, _>>()?;
             let mut templates = Vec::with_capacity(r.s3_prefixes().len());
             for raw in r.s3_prefixes() {
-                let template = raw.trim().trim_matches('/').to_owned();
-                // A lexical probe only; placeholder values are never stored or admitted.
-                let mut probe = template.clone();
-                for name in ["{project}", "{username}", "{organization}", "{subject}"] {
-                    probe = probe.replace(name, "validation");
-                }
-                if !safe_path(&probe) {
-                    return Err(InvalidPolicy);
-                }
-                templates.push(template);
+                templates.push(template(raw).ok_or(InvalidPolicy)?);
             }
             Ok(StorageRule {
                 operations,
@@ -44,6 +35,16 @@ pub(crate) fn compile(snapshot: &ResourceGrantSnapshot) -> Result<Vec<StorageRul
             })
         })
         .collect()
+}
+/// A stored prefix template, trimmed of slashes, when its literal parts are a safe path.
+pub(crate) fn template(raw: &str) -> Option<String> {
+    let template = raw.trim().trim_matches('/').to_owned();
+    // A lexical probe only; placeholder values are never stored or admitted.
+    let mut probe = template.clone();
+    for name in ["{project}", "{username}", "{organization}", "{subject}"] {
+        probe = probe.replace(name, "validation");
+    }
+    safe_path(&probe).then_some(template)
 }
 /// The prefixes each operation may reach under `scope`, and the single route serving them.
 /// `None` when nothing is granted.

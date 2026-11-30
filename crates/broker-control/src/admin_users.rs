@@ -130,13 +130,22 @@ fn service_identity_not_found() -> Error {
         "service_identity_not_found",
         "Service identity does not exist",
     )
+    .on_field("username", "not_found")
 }
 /// A rejected statement (a duplicate, a missing role, a constraint) fails the request.
 fn rejected(error: fn() -> Error) -> impl Fn(Error) -> Error {
     move |e| match e.code {
-        "storage" | "duplicate" => error(),
+        "duplicate" => error()
+            .on_field("username", "taken")
+            .saying("This username or subject is already in use"),
+        "storage" => error(),
         _ => e,
     }
+}
+fn last_admin(error: fn() -> Error, field: &'static str) -> Error {
+    error()
+        .on_field(field, "last_admin")
+        .saying("The last administrator must stay an enabled administrator")
 }
 
 static INSERT_USER: Sql = Sql::new(
@@ -221,6 +230,7 @@ async fn keep_an_admin(
     tx: &mut Tx,
     user: &LocalUserRow,
     error: fn() -> Error,
+    field: &'static str,
 ) -> Result<(), Error> {
     let canonical = user.canonical();
     if tx
@@ -230,7 +240,7 @@ async fn keep_an_admin(
     {
         another_admin(tx, &canonical).await.map_err(|e| {
             if e.code == "assignment_failed" {
-                error()
+                last_admin(error, field)
             } else {
                 e
             }
@@ -329,7 +339,8 @@ impl Control {
             return Err(error());
         }
         if !user.enabled || !user.roles.contains("admin") {
-            keep_an_admin(&mut tx, &current, error).await?;
+            let field = if user.enabled { "roles" } else { "enabled" };
+            keep_an_admin(&mut tx, &current, error, field).await?;
         }
         let revision = current.revision.checked_add(1).ok_or_else(error)?;
         let teams = serde_json::to_string(&user.teams).map_err(db::corrupt)?;
@@ -374,7 +385,7 @@ impl Control {
         let mut tx = self.db().write(self.deadline()).await?;
         lock_admin(&mut tx).await?;
         let current = target(&mut tx, username, error).await?;
-        keep_an_admin(&mut tx, &current, error).await?;
+        keep_an_admin(&mut tx, &current, error, "username").await?;
         let subject = Value::from(current.subject.as_str());
         invalidate_local_user(&mut tx, &current.subject, false, now()?).await?;
         tx.exec(&DELETE_LOCAL_SESSIONS, std::slice::from_ref(&subject))
@@ -493,21 +504,31 @@ impl Control {
         let mut tx = self.db().write(self.deadline()).await?;
         let user = service_target(&mut tx, username).await?;
         if !user.enabled {
-            return Err(credential_create_failed());
+            return Err(credential_create_failed()
+                .on_field("username", "disabled")
+                .saying("Turn the service on before issuing a token"));
         }
         let client = match input.client_id.trim() {
             "" => user.username.as_str(),
             client => client,
         };
         if !safe_identity_segment(client, 128) {
-            return Err(invalid_credential());
+            return Err(invalid_credential().on_field("client_id", "invalid"));
         }
+        let out_of_range = || {
+            invalid_credential()
+                .on_field("expires_in", "out_of_range")
+                .saying(format!(
+                    "Tokens last between 1 hour and {} days",
+                    max_ttl.as_secs() / 86400
+                ))
+        };
         let seconds = match input.expires_in {
             0 => max_ttl.as_secs().min(90 * 86400),
-            seconds => u64::try_from(seconds).map_err(|_| invalid_credential())?,
+            seconds => u64::try_from(seconds).map_err(|_| out_of_range())?,
         };
         if seconds < 3600 || seconds > max_ttl.as_secs() {
-            return Err(invalid_credential());
+            return Err(out_of_range());
         }
         let created = now()?;
         let expires = i64::try_from(seconds)

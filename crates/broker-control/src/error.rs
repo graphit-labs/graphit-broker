@@ -31,15 +31,24 @@ impl ErrorKind {
     }
 }
 
+/// The input field a validation failure concerns, and why, as stable machine words.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct FieldError {
+    pub field: &'static str,
+    pub reason: &'static str,
+}
+
 /// A failure with a stable machine `code` and a human `message`. Neither ever carries SQL,
 /// driver text, credentials or caller input. `status` overrides the kind's status only where
 /// HTTP itself requires another (413 for an oversized body, 405 for an unserved method).
+/// `field` names the rejected input of a validation failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Error {
     pub kind: ErrorKind,
     pub code: &'static str,
     pub message: Cow<'static, str>,
     pub status: Option<StatusCode>,
+    pub field: Option<FieldError>,
 }
 impl Error {
     pub fn new(kind: ErrorKind, code: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
@@ -48,7 +57,18 @@ impl Error {
             code,
             message: message.into(),
             status: None,
+            field: None,
         }
+    }
+    /// Names the input `field` that failed validation and the `reason`.
+    pub fn on_field(mut self, field: &'static str, reason: &'static str) -> Self {
+        self.field = Some(FieldError { field, reason });
+        self
+    }
+    /// The same error with another human message.
+    pub fn saying(mut self, message: impl Into<Cow<'static, str>>) -> Self {
+        self.message = message.into();
+        self
     }
     pub fn with_status(mut self, status: StatusCode) -> Self {
         self.status = Some(status);
@@ -156,6 +176,23 @@ impl Error {
         response
     }
 }
+/// The `error` member of a JSON error body.
+#[derive(Serialize)]
+pub struct Detail<'a> {
+    pub code: &'a str,
+    pub message: &'a str,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub field: Option<FieldError>,
+}
+impl Error {
+    pub fn detail(&self) -> Detail<'_> {
+        Detail {
+            code: self.code,
+            message: &self.message,
+            field: self.field,
+        }
+    }
+}
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
@@ -165,11 +202,6 @@ impl std::error::Error for Error {}
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         #[derive(Serialize)]
-        struct Detail<'a> {
-            code: &'a str,
-            message: &'a str,
-        }
-        #[derive(Serialize)]
         struct Body<'a> {
             error: Detail<'a>,
         }
@@ -177,10 +209,7 @@ impl IntoResponse for Error {
         let mut response = (
             status,
             Json(Body {
-                error: Detail {
-                    code: self.code,
-                    message: &self.message,
-                },
+                error: self.detail(),
             }),
         )
             .into_response();
@@ -218,6 +247,13 @@ mod tests {
         assert_eq!(
             body(response).await,
             serde_json::json!({"error":{"code":"unauthenticated","message":"sign in"}})
+        );
+        let response = Error::invalid("invalid_grant", "bad")
+            .on_field("s3_route", "unknown_route")
+            .into_response();
+        assert_eq!(
+            body(response).await,
+            serde_json::json!({"error":{"code":"invalid_grant","message":"bad","field":"s3_route","reason":"unknown_route"}})
         );
         let response = Error::forbidden("insufficient_scope", "scope").into_response();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);

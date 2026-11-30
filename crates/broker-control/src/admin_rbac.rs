@@ -92,19 +92,21 @@ pub(crate) async fn another_admin(tx: &mut Tx, subject: &str) -> Result<(), Erro
     match tx.one(&OTHER_LOCAL_ADMIN, &[subject.into()]).await? {
         Some(row) if valid_identity_subject(row.text(0)?, 512) => Ok(()),
         Some(_) => Err(crate::db::corrupt(())),
-        None => Err(assignment_failed()),
+        None => Err(assignment_failed()
+            .on_field("subject", "last_admin")
+            .saying("The last administrator cannot lose the admin role")),
     }
 }
 
 fn assignment<'a>(subject: &'a str, role: &'a str) -> Result<(&'a str, &'a str), Error> {
     let subject = subject.trim();
     let role = role.trim();
-    if subject.is_empty()
-        || subject.chars().count() > 512
-        || subject.chars().any(char::is_control)
-        || !safe_identity_segment(role, 128)
+    if subject.is_empty() || subject.chars().count() > 512 || subject.chars().any(char::is_control)
     {
-        return Err(assignment_failed());
+        return Err(assignment_failed().on_field("subject", "invalid"));
+    }
+    if !safe_identity_segment(role, 128) {
+        return Err(assignment_failed().on_field("role", "invalid"));
     }
     Ok((subject, role))
 }
@@ -114,11 +116,20 @@ impl Control {
     pub async fn set_role(&self, name: &str, permissions: &[String]) -> Result<(), Error> {
         let name = name.trim();
         if matches!(name, "admin" | "user") {
-            return Err(invalid_role());
+            return Err(invalid_role().on_field("name", "builtin"));
+        }
+        if !safe_identity_segment(name, 128) {
+            return Err(invalid_role().on_field("name", "invalid"));
+        }
+        if permissions.is_empty() {
+            return Err(invalid_role().on_field("permissions", "required"));
         }
         let permissions = permissions
             .iter()
-            .map(|p| SystemPermission::stored(p).ok_or_else(invalid_role))
+            .map(|p| {
+                SystemPermission::stored(p)
+                    .ok_or_else(|| invalid_role().on_field("permissions", "invalid"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let actions = role_actions(name, &permissions)?;
         let mut tx = self.db().write(self.deadline()).await?;
@@ -128,13 +139,16 @@ impl Control {
     }
     pub async fn delete_role(&self, name: &str) -> Result<(), Error> {
         let name = name.trim();
-        if !safe_identity_segment(name, 128) || matches!(name, "admin" | "user") {
-            return Err(delete_failed());
+        if matches!(name, "admin" | "user") {
+            return Err(delete_failed().on_field("name", "builtin"));
+        }
+        if !safe_identity_segment(name, 128) {
+            return Err(delete_failed().on_field("name", "invalid"));
         }
         let mut tx = self.db().write(self.deadline()).await?;
         lock_admin(&mut tx).await?;
         if tx.exec(&DELETE_ROLE, &[name.into()]).await? != 1 {
-            return Err(delete_failed());
+            return Err(delete_failed().on_field("name", "not_found"));
         }
         tx.commit().await
     }
@@ -144,7 +158,7 @@ impl Control {
         lock_admin(&mut tx).await?;
         tx.one(&LOCK_ROLE, &[role.into()])
             .await?
-            .ok_or_else(assignment_failed)?;
+            .ok_or_else(|| assignment_failed().on_field("role", "not_found"))?;
         tx.exec(&ASSIGN, &[subject.into(), role.into(), now()?.into()])
             .await?;
         tx.commit().await

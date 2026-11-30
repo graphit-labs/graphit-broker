@@ -66,6 +66,14 @@ impl AdminGrantRoutes {
         }
         Ok(Self { names, default })
     }
+    /// The configured route names, sorted.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.names.iter().map(String::as_str)
+    }
+    /// The route grants use when they name none; empty when there is no default.
+    pub fn default_route(&self) -> &str {
+        &self.default
+    }
 }
 impl fmt::Debug for AdminGrantRoutes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -78,6 +86,16 @@ pub(crate) fn invalid_grant() -> Error {
 }
 fn write_failed() -> Error {
     Error::invalid("grant_write_failed", "Resource grant write failed")
+}
+fn taken() -> Error {
+    write_failed()
+        .on_field("id", "taken")
+        .saying("A grant with this id already exists")
+}
+fn missing() -> Error {
+    write_failed()
+        .on_field("id", "not_found")
+        .saying("The grant no longer exists")
 }
 static LOCK_STATE: Sql = Sql::new("SELECT revision FROM resource_acl_state WHERE id=1 FOR UPDATE");
 static INSERT: Sql = Sql::new(
@@ -128,21 +146,21 @@ impl Control {
         let now = now()?;
         match request {
             AdminGrantRequest::Create(input) => {
-                write_rule(&mut tx, &INSERT, &normalized(input, &input.id)?, now).await?
+                write_rule(&mut tx, &INSERT, &normalized(input, &input.id)?, now, taken).await?
             }
             AdminGrantRequest::Update { id, grant } => {
-                write_rule(&mut tx, &UPDATE, &normalized(grant, id)?, now).await?
+                write_rule(&mut tx, &UPDATE, &normalized(grant, id)?, now, missing).await?
             }
             AdminGrantRequest::Delete { id } => {
                 let id = id.trim();
                 if !safe_identity_segment(id, 128) {
-                    return Err(invalid_grant());
+                    return Err(invalid_grant().on_field("id", "invalid"));
                 }
                 for (delete, _) in &CHILDREN {
                     tx.exec(delete, &[id.into()]).await?;
                 }
                 if tx.exec(&DELETE, &[id.into()]).await? != 1 {
-                    return Err(write_failed());
+                    return Err(missing());
                 }
             }
         }
@@ -159,6 +177,7 @@ async fn write_rule(
     statement: &'static Sql,
     grant: &AdminGrantInput,
     now: i64,
+    failed: fn() -> Error,
 ) -> Result<(), Error> {
     let changed = tx
         .exec(
@@ -173,15 +192,9 @@ async fn write_rule(
             ],
         )
         .await
-        .map_err(|e| {
-            if e.code == "duplicate" {
-                write_failed()
-            } else {
-                e
-            }
-        })?;
+        .map_err(|e| if e.code == "duplicate" { taken() } else { e })?;
     if changed != 1 {
-        return Err(write_failed());
+        return Err(failed());
     }
     for ((delete, insert), values) in CHILDREN.iter().zip([
         &grant.capabilities,

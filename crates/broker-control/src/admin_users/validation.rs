@@ -25,29 +25,55 @@ pub(crate) fn values<'a>(
 ) -> Result<UserValues<'a>, Error> {
     let username = input.username.trim();
     let subject = input.subject.trim();
+    let fail = |field, reason, message| Err(error().on_field(field, reason).saying(message));
     let roles = input
         .roles
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty() && *s != "user")
         .collect::<BTreeSet<_>>();
-    if !safe_identity_segment(username, 128)
-        || !valid_identity_subject(subject, 512)
-        || subject.chars().any(char::is_control)
-        || !matches!(kind, "human" | "service")
-        || roles.iter().any(|s| !safe_identity_segment(s, 128))
-        || [&input.name, &input.email, &input.organization]
-            .iter()
-            .any(|s| s.trim().chars().count() > 512 || s.contains('\0'))
-    {
-        return Err(error());
+    if !safe_identity_segment(username, 128) {
+        return fail(
+            "username",
+            "invalid",
+            "Use 1-128 letters, digits, dots, dashes or underscores, starting with a letter or digit",
+        );
     }
-    if kind == "service" && !input.password.is_empty()
-        || kind == "human"
-            && (creating || !input.password.is_empty())
-            && !valid_new_password(&input.password)
-    {
-        return Err(error());
+    if !valid_identity_subject(subject, 512) || subject.chars().any(char::is_control) {
+        return fail("subject", "invalid", "Invalid subject");
+    }
+    if !matches!(kind, "human" | "service") {
+        return fail("kind", "invalid", "Choose a person or a service");
+    }
+    if roles.iter().any(|s| !safe_identity_segment(s, 128)) {
+        return fail("roles", "invalid", "Invalid role name");
+    }
+    for (field, value) in [
+        ("name", &input.name),
+        ("email", &input.email),
+        ("organization", &input.organization),
+    ] {
+        if value.trim().chars().count() > 512 || value.contains('\0') {
+            return fail(field, "too_long", "The value is too long");
+        }
+    }
+    if kind == "service" && !input.password.is_empty() {
+        return fail(
+            "password",
+            "not_allowed",
+            "Services sign in with tokens, not passwords",
+        );
+    }
+    if kind == "human" && (creating || !input.password.is_empty()) {
+        if creating && input.password.is_empty() {
+            return fail("password", "required", "A temporary password is required");
+        }
+        if input.password.len() > LOCAL_PASSWORD_MAX_BYTES {
+            return fail("password", "too_long", "The password is too long");
+        }
+        if !valid_new_password(&input.password) {
+            return fail("password", "too_short", "Use at least 15 characters");
+        }
     }
     Ok(UserValues {
         username,

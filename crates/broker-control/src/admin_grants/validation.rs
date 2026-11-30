@@ -1,29 +1,56 @@
-//! Grant normalization and whole-policy validation.
+//! Grant normalization and whole-policy validation. Each refusal names the field at fault.
 use super::invalid_grant;
-use crate::{AdminGrantRoutes, ResourceGrantSnapshot, error::Error};
+use crate::{AdminGrantRoutes, ResourceGrantRule, ResourceGrantSnapshot, error::Error};
 
-fn text(value: &str, max: usize, required: bool) -> Result<(), Error> {
-    if (required && value.is_empty())
-        || value.chars().count() > max
-        || value.chars().any(char::is_control)
-    {
-        return Err(invalid_grant());
+fn refused(field: &'static str, reason: &'static str, message: &'static str) -> Error {
+    invalid_grant().on_field(field, reason).saying(message)
+}
+fn text(field: &'static str, value: &str, max: usize, required: bool) -> Result<(), Error> {
+    if required && value.is_empty() {
+        return Err(refused(field, "required", "This field is required"));
+    }
+    if value.chars().count() > max {
+        return Err(refused(field, "too_long", "The value is too long"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(refused(
+            field,
+            "invalid",
+            "The value contains control characters",
+        ));
     }
     Ok(())
 }
-fn set(values: &[String], max: usize) -> Result<Vec<String>, Error> {
+fn set(field: &'static str, values: &[String], max: usize) -> Result<Vec<String>, Error> {
     let mut values = values
         .iter()
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
         .map(|value| {
-            text(value, max, true)?;
+            text(field, value, max, true)?;
             Ok(value.to_owned())
         })
         .collect::<Result<Vec<_>, Error>>()?;
     values.sort_unstable();
     values.dedup();
     Ok(values)
+}
+fn audience(access: &str, principal: &str) -> Result<(), Error> {
+    match access {
+        "global" | "anonymous" | "authenticated" if principal.is_empty() => Ok(()),
+        "global" | "anonymous" | "authenticated" => Err(refused(
+            "principal",
+            "not_allowed",
+            "This audience takes no principal",
+        )),
+        "user" | "team" | "organization" | "subject" if !principal.is_empty() => Ok(()),
+        "user" | "team" | "organization" | "subject" => Err(refused(
+            "principal",
+            "required",
+            "This audience needs a principal",
+        )),
+        _ => Err(refused("access", "invalid", "Unknown audience")),
+    }
 }
 pub(crate) fn normalized(
     input: &crate::AdminGrantInput,
@@ -34,59 +61,124 @@ pub(crate) fn normalized(
         name: input.name.trim().to_owned(),
         access: input.access.trim().to_ascii_lowercase(),
         principal: input.principal.trim().to_owned(),
-        capabilities: set(&input.capabilities, 128)?,
-        projects: set(&input.projects, 256)?,
-        s3_operations: set(&input.s3_operations, 32)?,
-        s3_prefixes: set(&input.s3_prefixes, 512)?,
+        capabilities: set("capabilities", &input.capabilities, 128)?,
+        projects: set("projects", &input.projects, 256)?,
+        s3_operations: set("s3_operations", &input.s3_operations, 32)?,
+        s3_prefixes: set("s3_prefixes", &input.s3_prefixes, 512)?,
         s3_route: input.s3_route.trim().to_owned(),
     };
-    if !crate::identity::safe_identity_segment(&grant.id, 128) || grant.capabilities.is_empty() {
-        return Err(invalid_grant());
+    if !crate::identity::safe_identity_segment(&grant.id, 128) {
+        return Err(refused(
+            "id",
+            "invalid",
+            "Use 1-128 letters, digits, dots, dashes or underscores",
+        ));
     }
-    text(&grant.name, 256, true)?;
-    text(&grant.principal, 512, false)?;
-    text(&grant.s3_route, 128, false)?;
-    match grant.access.as_str() {
-        "global" | "anonymous" | "authenticated" if grant.principal.is_empty() => {}
-        "user" | "team" | "organization" | "subject" if !grant.principal.is_empty() => {}
-        _ => return Err(invalid_grant()),
+    if grant.capabilities.is_empty() {
+        return Err(refused(
+            "capabilities",
+            "required",
+            "Choose at least one capability",
+        ));
     }
+    text("name", &grant.name, 256, true)?;
+    text("principal", &grant.principal, 512, false)?;
+    text("s3_route", &grant.s3_route, 128, false)?;
+    audience(&grant.access, &grant.principal)?;
     Ok(grant)
+}
+
+/// The first field of `rule` the policy cannot compile or the server cannot serve.
+fn rule_problem(rule: &ResourceGrantRule, routes: &AdminGrantRoutes) -> Result<(), Error> {
+    use crate::resource_policy::pattern;
+    if !crate::identity::safe_identity_segment(rule.id(), 128) {
+        return Err(refused("id", "invalid", "Invalid grant id"));
+    }
+    if rule.capabilities().is_empty() {
+        return Err(refused(
+            "capabilities",
+            "required",
+            "Choose at least one capability",
+        ));
+    }
+    text("name", rule.name(), 256, true)?;
+    text("principal", rule.principal(), 512, false)?;
+    audience(rule.access_kind(), rule.principal())?;
+    if !rule.principal().is_empty() && pattern(rule.principal()).is_err() {
+        return Err(refused(
+            "principal",
+            "invalid_pattern",
+            "The principal is not a valid pattern",
+        ));
+    }
+    if rule
+        .projects()
+        .iter()
+        .any(|p| p.trim() != "*" && !crate::instance_registry::canonical_project_id(p.trim()))
+    {
+        return Err(refused(
+            "projects",
+            "invalid_project",
+            "A project is not a valid project id",
+        ));
+    }
+    if !rule.s3_route().is_empty() && !routes.names.contains(rule.s3_route()) {
+        return Err(refused(
+            "s3_route",
+            "unknown_route",
+            "This storage route is not configured on the Broker",
+        ));
+    }
+    for capability in rule.capabilities() {
+        let pattern = pattern(capability).map_err(|_| {
+            refused(
+                "capabilities",
+                "invalid_pattern",
+                "A capability is not a valid pattern",
+            )
+        })?;
+        let s3 = pattern.is_match(b"s3")
+            || crate::StorageOperation::ALL
+                .iter()
+                .any(|op| pattern.is_match(format!("s3:{}", op.name()).as_bytes()));
+        if s3 && rule.s3_route().is_empty() && !routes.names.contains(&routes.default) {
+            return Err(refused(
+                "s3_route",
+                "required",
+                "Storage access needs a storage route; the Broker has no default route",
+            ));
+        }
+    }
+    if rule.s3_operations().iter().any(|op| pattern(op).is_err()) {
+        return Err(refused(
+            "s3_operations",
+            "invalid_pattern",
+            "A storage operation is not a valid pattern",
+        ));
+    }
+    if rule
+        .s3_prefixes()
+        .iter()
+        .any(|raw| crate::storage_policy::template(raw).is_none())
+    {
+        return Err(refused(
+            "s3_prefixes",
+            "invalid_prefix",
+            "A storage prefix is not a safe path",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_snapshot(
     snapshot: &ResourceGrantSnapshot,
     routes: &AdminGrantRoutes,
 ) -> Result<(), Error> {
+    for rule in snapshot.rules() {
+        rule_problem(rule, routes)?;
+    }
     if !crate::Policy::compile(snapshot).is_valid() {
         return Err(invalid_grant());
-    }
-    for rule in snapshot.rules() {
-        if !crate::identity::safe_identity_segment(rule.id(), 128) || rule.capabilities().is_empty()
-        {
-            return Err(invalid_grant());
-        }
-        text(rule.name(), 256, true)?;
-        text(rule.principal(), 512, false)?;
-        match rule.access_kind() {
-            "global" | "anonymous" | "authenticated" if rule.principal().is_empty() => {}
-            "user" | "team" | "organization" | "subject" if !rule.principal().is_empty() => {}
-            _ => return Err(invalid_grant()),
-        }
-        if !rule.s3_route().is_empty() && !routes.names.contains(rule.s3_route()) {
-            return Err(invalid_grant());
-        }
-        for capability in rule.capabilities() {
-            let pattern =
-                crate::resource_policy::pattern(capability).map_err(|_| invalid_grant())?;
-            let s3 = pattern.is_match(b"s3")
-                || crate::StorageOperation::ALL
-                    .iter()
-                    .any(|op| pattern.is_match(format!("s3:{}", op.name()).as_bytes()));
-            if s3 && rule.s3_route().is_empty() && !routes.names.contains(&routes.default) {
-                return Err(invalid_grant());
-            }
-        }
     }
     Ok(())
 }
