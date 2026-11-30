@@ -62,7 +62,8 @@ impl AdminState {
         if let Some(cached) = self.caches.directory.get(&()) {
             return Some(cached);
         }
-        let read = catalog.reader.directory(&catalog.routes, DIRECTORY_LIMIT);
+        // Boxed: the storage client's futures are large and the caller is already deep.
+        let read = Box::pin(catalog.reader.directory(&catalog.routes, DIRECTORY_LIMIT));
         let projects = Arc::new(
             within(self.config.request_timeout, async {
                 read.await.map_err(|_| Error::temporarily_unavailable())
@@ -99,16 +100,35 @@ fn project_ref<'a>(id: &'a str, names: &'a BTreeMap<String, String>) -> ProjectR
     }
 }
 
-/// Adds `name` to every project of a `projects` document.
-pub(super) fn name_projects(body: Vec<u8>, names: &BTreeMap<String, String>) -> Option<Vec<u8>> {
-    let mut value: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    for project in value.get_mut("projects")?.as_array_mut()? {
-        let id = project.get("id")?.as_str()?.to_owned();
-        if let Some(name) = names.get(&id) {
+/// Adds `name` and the caller's evaluated capabilities (`allowed`) to every project of a
+/// `projects` document.
+pub(super) async fn name_projects(
+    state: &AdminState,
+    session: &broker_control::AdminSession,
+    body: Vec<u8>,
+) -> Result<Option<Vec<u8>>, Error> {
+    let names = state.names().await;
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return Ok(None);
+    };
+    let Some(projects) = value.get_mut("projects").and_then(|p| p.as_array_mut()) else {
+        return Ok(None);
+    };
+    let ids: Vec<String> = projects
+        .iter()
+        .filter_map(|p| p.get("id")?.as_str().map(str::to_owned))
+        .collect();
+    if ids.len() != projects.len() {
+        return Ok(None);
+    }
+    let allowed = state.control.session_capabilities(session, &ids).await?;
+    for ((project, id), allowed) in projects.iter_mut().zip(&ids).zip(allowed) {
+        if let Some(name) = names.get(id) {
             project["name"] = name.clone().into();
         }
+        project["allowed"] = allowed.into();
     }
-    serde_json::to_vec(&value).ok()
+    Ok(serde_json::to_vec(&value).ok())
 }
 /// Adds the project directory to a grants document: every Hub project plus every project
 /// id a rule names, with the names the Hub knows.
@@ -264,9 +284,7 @@ pub(super) async fn status(State(state): State<Arc<AdminState>>, headers: Header
                     let mut total = Some(0usize);
                     for route in &catalog.routes {
                         let count = within(state.config.request_timeout, async {
-                            catalog
-                                .reader
-                                .count_artifacts(route, &ids, ARTIFACT_CAP)
+                            Box::pin(catalog.reader.count_artifacts(route, &ids, ARTIFACT_CAP))
                                 .await
                                 .map_err(|_| Error::temporarily_unavailable())
                         })

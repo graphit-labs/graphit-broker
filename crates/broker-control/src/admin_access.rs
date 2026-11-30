@@ -243,6 +243,34 @@ fn invalid_project() -> Error {
 }
 
 impl Control {
+    /// The capabilities the signed-in caller holds on each of `projects`.
+    pub async fn session_capabilities(
+        &self,
+        session: &crate::AdminSession,
+        projects: &[String],
+    ) -> Result<Vec<Vec<&'static str>>, Error> {
+        let policy = self.policy().await?;
+        let caller = Caller {
+            anonymous: false,
+            issuer: session.issuer.clone(),
+            subject: session.subject.clone(),
+            username: Some(session.username.clone()),
+            organization: Some(session.organization.clone()),
+            teams: session.teams.clone(),
+        };
+        let who = caller.who();
+        Ok(projects
+            .iter()
+            .map(|project| {
+                ACCESS_CAPABILITIES
+                    .iter()
+                    .copied()
+                    .filter(|cap| granted(&policy, who, project, cap))
+                    .collect()
+            })
+            .collect())
+    }
+
     async fn snapshot_and_users(
         &self,
         users: bool,

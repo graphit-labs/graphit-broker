@@ -428,6 +428,31 @@ async fn the_console_reads_rights_removal_impact_status_and_field_errors(backend
     assert_eq!(reply.body["error"]["field"], "id");
     assert_eq!(reply.body["error"]["reason"], "taken");
 
+    // My projects lists what the caller may do there, evaluated by the Broker.
+    let reply = post(grant("alice-hub", "user", "alice", &["hub"])).await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    let reply = call(&base, Method::GET, "/admin/api/v1/projects", &admin, None).await;
+    assert_eq!(reply.body["projects"][0]["id"], PROJECT);
+    assert_eq!(
+        reply.body["projects"][0]["allowed"],
+        json!([
+            "hub",
+            "task:read",
+            "memory:read",
+            "knowledge:read",
+            "ast:read"
+        ])
+    );
+    let reply = call(
+        &base,
+        Method::DELETE,
+        "/admin/api/v1/grants/alice-hub",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+
     // What can Bob do on the project? Each capability lists the grants that give it.
     let path = format!("/admin/api/v1/access?principal=user:bob&project={PROJECT}");
     let reply = call(&base, Method::GET, &path, &carol, None).await;

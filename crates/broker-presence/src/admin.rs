@@ -247,7 +247,8 @@ async fn respond(
         Err(error) => return failure(&error, ""),
     };
     let limit = state.config.request_timeout + crate::http::COMMIT_GRACE;
-    let mut response = match within(limit, work).await {
+    // Boxed so large handler futures (storage reads) live on the heap, not the worker stack.
+    let mut response = match within(limit, Box::pin(work)).await {
         Ok(response) => response,
         Err(error) => return failure(&error, &id),
     };
@@ -400,7 +401,9 @@ async fn read(state: &AdminState, headers: &HeaderMap, kind: AdminReadKind) -> R
             .admin_read(request, &session, state.config.response_json_bytes.get())
             .await?;
         let body = match kind {
-            AdminReadKind::Projects => platform::name_projects(document.body, &state.names().await),
+            AdminReadKind::Projects => {
+                platform::name_projects(state, &session, document.body).await?
+            }
             AdminReadKind::Grants => {
                 platform::grants_directory(document.body, &state.names().await)
             }
