@@ -48,7 +48,6 @@ database:
 
 auth:
   audience: graphit-broker               # audience of Broker access tokens
-  resource: https://broker.example.com/v1 # optional extra accepted audience
   kid: broker-2026-11
   pkcs8_file: signing.pk8                # Ed25519 PKCS#8 DER
   pepper: ${BROKER_PEPPER:?at least 32 random bytes}
@@ -233,7 +232,7 @@ Connection URIs and in-memory SQLite paths are rejected. See
 |---|---|---|
 | `issuer` | `server.public_url` | Issuer of Broker tokens. Must equal `server.public_url` exactly when `oidc.enabled` |
 | `audience` | required | Audience of Broker access tokens |
-| `resource` | optional | Additional accepted audience, for example an MCP resource URL |
+| `resource` | unset | A second audience that **every** `/v1` token must also carry. Leave it unset unless all clients request tokens for it: `graphit login` and web MCP tokens do not, so the Broker refuses them while it is set |
 | `kid` | required | Key ID published in the JWKS |
 | `pkcs8_file` | required | Signing key file |
 | `key_bytes` | `8192` | Size cap of the signing key file |
