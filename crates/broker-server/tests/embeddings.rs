@@ -73,7 +73,7 @@ fn config(
     value["auth"]["issuer"] = json!(ISSUER);
     value["auth"]["audience"] = json!(AUDIENCE);
     value["services"] = json!({"embeddings":{
-        "enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
+        "enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
         "upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"api_key":KEY,"send_dimensions":true,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}
     }});
     let path = root.join("broker.json");

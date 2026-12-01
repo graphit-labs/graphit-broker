@@ -18,12 +18,6 @@ pub(super) struct Rerank {
     required_scopes: Option<Vec<String>>,
     request_body_bytes: Option<NonZeroUsize>,
     response_body_bytes: Option<NonZeroUsize>,
-    #[serde(rename = "identity_json_bytes")]
-    _identity_json_bytes: Unused,
-    #[serde(rename = "grants_json_bytes")]
-    _grants_json_bytes: Unused,
-    #[serde(rename = "revision")]
-    _revision: Unused,
     max_batch: Option<NonZeroUsize>,
     dimensions: Option<NonZeroUsize>,
     cache: Option<Cache>,
@@ -188,8 +182,7 @@ mod tests {
     fn remote() -> Value {
         json!({
         "enabled":true,"max_batch":2,"required_scopes":[],
-        "request_body_bytes":8192,"response_body_bytes":8192,"identity_json_bytes":8192,"grants_json_bytes":16384,
-        "upstream":{"protocol":"graphit-rerank-v1","max_documents":8,"model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1","url":"http://127.0.0.1:19091/rerank","api_key":"private-config-canary",
+        "request_body_bytes":8192,"response_body_bytes":8192,"upstream":{"protocol":"graphit-rerank-v1","max_documents":8,"model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1","url":"http://127.0.0.1:19091/rerank","api_key":"private-config-canary",
         "transport":{"request_body_bytes":8192,"response_body_bytes":8192,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"30s","max_certificates":8,"max_certificate_bytes":65536,"allow_loopback_http":true}}
         })
     }
@@ -306,18 +299,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retired_keys_are_accepted_and_ignored() {
-        let mut v = remote();
-        v["revision"] = json!("rerank-route-v1");
-        v["upstream"]["service_revision"] = json!("upstream-v1");
-        v["identity_json_bytes"] = json!(0);
-        v["grants_json_bytes"] = json!("any value");
-        let prepared = parse(v).unwrap();
-        assert_eq!(prepared.view, parse(remote()).unwrap().view);
-        for absent in ["identity_json_bytes", "grants_json_bytes"] {
-            assert!(prepared.view.get(absent).is_none());
+    async fn retired_keys_are_rejected() {
+        for (upstream, key) in [
+            (false, "revision"),
+            (true, "service_revision"),
+            (false, "identity_json_bytes"),
+            (false, "grants_json_bytes"),
+        ] {
+            let mut v = remote();
+            let target = if upstream { &mut v["upstream"] } else { &mut v };
+            target[key] = json!(0);
+            assert!(parse(v).is_err(), "{key}");
         }
-        prepared.backend.stop();
     }
 
     #[tokio::test]

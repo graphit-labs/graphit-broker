@@ -29,12 +29,6 @@ struct Embeddings {
     required_scopes: Option<Vec<String>>,
     request_body_bytes: Option<NonZeroUsize>,
     response_body_bytes: Option<NonZeroUsize>,
-    #[serde(rename = "identity_json_bytes")]
-    _identity_json_bytes: Unused,
-    #[serde(rename = "grants_json_bytes")]
-    _grants_json_bytes: Unused,
-    #[serde(rename = "revision")]
-    _revision: Unused,
     vector_json_bytes: Option<NonZeroUsize>,
     metadata_bytes: Option<NonZeroUsize>,
     upstream: Option<Upstream>,
@@ -47,8 +41,6 @@ pub(super) struct Upstream {
     #[serde(default)]
     pub(super) model: String,
     pub(super) model_revision: Option<String>,
-    #[serde(rename = "service_revision")]
-    _service_revision: Unused,
     pub(super) recipe: Option<String>,
     /// Rerank only: the document limit of a `graphit-rerank-v1` upstream.
     pub(super) max_documents: Option<NonZeroUsize>,
@@ -685,8 +677,7 @@ mod tests {
     fn remote() -> serde_json::Value {
         serde_json::json!({"embeddings":{
             "enabled":true,"dimensions":2,"required_scopes":[],
-            "request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,
-            "grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":4096,
+            "request_body_bytes":4096,"response_body_bytes":16384,"vector_json_bytes":256,"metadata_bytes":4096,
             "upstream":{"protocol":" OpenAI-compatible ","model":"fixture","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":"http://127.0.0.1:19091/embeddings",
                 "api_key":"synthetic-private-config-key","transport":{
                     "request_body_bytes":65536,"response_body_bytes":65536,"url_bytes":2048,
@@ -731,20 +722,17 @@ mod tests {
         let example: serde_json::Value = serde_saphyr::from_str(example).unwrap();
         let documented = parse(example["services"].clone()).unwrap().unwrap();
         assert_eq!(documented.http.dimensions.get(), 1536);
-        // Retired keys are accepted and ignored.
-        let mut retired = remote();
-        retired["embeddings"]["revision"] = serde_json::json!("space-v1");
-        retired["embeddings"]["upstream"]["service_revision"] = serde_json::json!("v1");
-        retired["embeddings"]["identity_json_bytes"] = serde_json::json!(0);
-        retired["embeddings"]["grants_json_bytes"] = serde_json::json!("any value");
-        let mut current = remote();
-        for key in ["identity_json_bytes", "grants_json_bytes"] {
-            current["embeddings"].as_object_mut().unwrap().remove(key);
+        // Retired keys are rejected.
+        for (path, key) in [
+            ("/embeddings", "revision"),
+            ("/embeddings/upstream", "service_revision"),
+            ("/embeddings", "identity_json_bytes"),
+            ("/embeddings", "grants_json_bytes"),
+        ] {
+            let mut retired = remote();
+            retired.pointer_mut(path).unwrap()[key] = serde_json::json!(0);
+            assert!(parse(retired).is_err(), "{key}");
         }
-        let retired = parse(retired).unwrap().unwrap();
-        assert_eq!(retired.view, parse(current).unwrap().unwrap().view);
-        assert_eq!(retired.http.space_id(), prepared.http.space_id());
-        assert!(retired.view.get("identity_json_bytes").is_none());
         for change in 0..6 {
             let mut value = remote();
             match change {

@@ -161,18 +161,12 @@ struct Presence {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum PresenceAuthentication {
     BrokerJwt {},
-    LocalOpaque {
-        audience: String,
-        #[serde(rename = "identity_json_bytes")]
-        _identity_json_bytes: Unused,
-    },
+    LocalOpaque { audience: String },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PresencePublish {
     required_scopes: Vec<String>,
-    #[serde(rename = "grants_json_bytes")]
-    _grants_json_bytes: Unused,
     body_bytes: NonZeroUsize,
     request_timeout: Budget,
 }
@@ -180,10 +174,6 @@ struct PresencePublish {
 #[serde(deny_unknown_fields)]
 struct PresenceRealtime {
     required_scopes: Vec<String>,
-    #[serde(rename = "grants_json_bytes")]
-    _grants_json_bytes: Unused,
-    #[serde(rename = "inventory_json_bytes")]
-    _inventory_json_bytes: Unused,
     command_bytes: NonZeroUsize,
     outbound_bytes: NonZeroUsize,
     operation_timeout: Budget,
@@ -275,8 +265,6 @@ struct ProjectAccess {
     #[serde(default = "enabled")]
     enabled: bool,
     required_scopes: Option<Vec<String>>,
-    #[serde(rename = "grants_json_bytes")]
-    _grants_json_bytes: Unused,
     body_bytes: Option<NonZeroUsize>,
     request_timeout: Option<Budget>,
 }
@@ -299,8 +287,6 @@ impl ProjectAccess {
         Ok(config)
     }
 }
-/// A configuration key that is accepted for compatibility and no longer used.
-type Unused = Option<serde::de::IgnoredAny>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Administration {
@@ -308,20 +294,6 @@ struct Administration {
     enabled: bool,
     request_timeout: Option<Budget>,
     response_json_bytes: Option<NonZeroUsize>,
-    #[serde(rename = "username_bytes")]
-    _username_bytes: Unused,
-    #[serde(rename = "subject_bytes")]
-    _subject_bytes: Unused,
-    #[serde(rename = "role_bytes")]
-    _role_bytes: Unused,
-    #[serde(rename = "roles")]
-    _roles: Unused,
-    #[serde(rename = "rows")]
-    _rows: Unused,
-    #[serde(rename = "profile_json_bytes")]
-    _profile_json_bytes: Unused,
-    #[serde(rename = "grants_json_bytes")]
-    _grants_json_bytes: Unused,
     cli: Option<AdminCli>,
     local_bearer: Option<AdminLocalBearer>,
     cookie: Option<AdminCookie>,
@@ -339,18 +311,6 @@ struct AdminCli {
 struct AdminCookie {
     #[serde(default = "enabled")]
     enabled: bool,
-    #[serde(rename = "text_bytes")]
-    _text_bytes: Unused,
-    #[serde(rename = "csrf_bytes")]
-    _csrf_bytes: Unused,
-    #[serde(rename = "team_bytes")]
-    _team_bytes: Unused,
-    #[serde(rename = "max_teams")]
-    _max_teams: Unused,
-    #[serde(rename = "teams_json_bytes")]
-    _teams_json_bytes: Unused,
-    #[serde(rename = "roles_json_bytes")]
-    _roles_json_bytes: Unused,
 }
 fn validate_cookie_secure(secure: bool, public_url: &str) -> Result<(), ServerError> {
     if !secure
@@ -367,8 +327,6 @@ struct AdminLocalBearer {
     #[serde(default = "enabled")]
     enabled: bool,
     audience: Option<String>,
-    #[serde(rename = "identity_json_bytes")]
-    _identity_json_bytes: Unused,
     required_scopes: Option<Vec<String>>,
 }
 pub(crate) struct PreparedAdministration {
@@ -1105,10 +1063,6 @@ pub(crate) struct Storage {
     request_timeout: Budget,
     #[serde(default = "seconds::<5>")]
     sts_timeout: Budget,
-    #[serde(rename = "identity_json_bytes")]
-    _identity_json_bytes: Unused,
-    #[serde(rename = "grants_json_bytes")]
-    _grants_json_bytes: Unused,
     #[serde(default = "bytes::<16384>")]
     pub head_bytes: NonZeroUsize,
 }
@@ -1891,7 +1845,7 @@ mod tests {
 mod presence_config_tests {
     use super::{Presence, PresenceAuthentication, ProjectAccess, Storage};
     #[test]
-    fn retired_size_caps_are_optional_and_ignored() {
+    fn retired_size_caps_are_rejected() {
         let presence = |caps: serde_json::Value| {
             let mut value = serde_json::json!({
                 "authentication":{"type":"local_opaque","audience":"opaque-presence"},
@@ -1902,27 +1856,20 @@ mod presence_config_tests {
             for (path, cap) in caps.as_object().unwrap() {
                 value.pointer_mut(path).unwrap()[cap.as_str().unwrap()] = serde_json::json!(0);
             }
-            serde_json::from_value::<Presence>(value).unwrap().prepare()
+            serde_json::from_value::<Presence>(value).map(|_| ())
         };
         assert!(presence(serde_json::json!({})).is_ok());
-        assert!(presence(serde_json::json!({"/authentication":"identity_json_bytes"})).is_ok());
-        assert!(presence(serde_json::json!({"/publish":"grants_json_bytes"})).is_ok());
-        assert!(presence(serde_json::json!({"/realtime":"grants_json_bytes"})).is_ok());
-        assert!(presence(serde_json::json!({"/realtime":"inventory_json_bytes"})).is_ok());
-        for grants in [None, Some(serde_json::json!(0))] {
-            let mut value = serde_json::json!({"required_scopes":[],"body_bytes":1024,
-                "request_timeout":"3s"});
-            if let Some(grants) = grants {
-                value["grants_json_bytes"] = grants;
-            }
-            let access = serde_json::from_value::<ProjectAccess>(value).unwrap();
-            assert!(access.prepare().is_ok());
-        }
+        assert!(presence(serde_json::json!({"/authentication":"identity_json_bytes"})).is_err());
+        assert!(presence(serde_json::json!({"/publish":"grants_json_bytes"})).is_err());
+        assert!(presence(serde_json::json!({"/realtime":"inventory_json_bytes"})).is_err());
+        let access = serde_json::json!({"required_scopes":[],"body_bytes":1024,
+            "request_timeout":"3s","grants_json_bytes":0});
+        assert!(serde_json::from_value::<ProjectAccess>(access).is_err());
         assert!(
             serde_json::from_value::<Storage>(
                 serde_json::json!({"identity_json_bytes":0,"grants_json_bytes":0})
             )
-            .is_ok()
+            .is_err()
         );
     }
     #[test]

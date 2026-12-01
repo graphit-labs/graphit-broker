@@ -48,8 +48,6 @@ storage:
   required_scopes: []
   request_timeout: 10s
   sts_timeout: 5s
-  identity_json_bytes: 8192
-  grants_json_bytes: 65536
   head_bytes: 16384
   routes:
     primary:

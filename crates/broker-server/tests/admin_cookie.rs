@@ -87,7 +87,7 @@ fn yaml(address: SocketAddr, pg: u16, op: &upstream::UpstreamFixture) -> String 
     let base = base.replace("storage:\n", &format!("{federation}storage:\n"));
     let cookie=include_str!("fixtures/admin-cookie.yaml")
         .replace("  cookie_secure: true","  cookie_secure: false")
-        .replace("  cookie:\n","  local_bearer:\n    enabled: true\n    audience: explicit-admin-api\n    identity_json_bytes: 8192\n    required_scopes: [admin:session]\n  cookie:\n");
+        .replace("  cookie:\n","  local_bearer:\n    enabled: true\n    audience: explicit-admin-api\n    required_scopes: [admin:session]\n  cookie:\n");
     format!("{base}{}{cookie}", include_str!("fixtures/oidc.yaml"))
 }
 fn write(root: &Path, config: &str) -> PathBuf {

@@ -94,8 +94,6 @@ storage:
   required_scopes: []
   request_timeout: 10s
   sts_timeout: 5s
-  identity_json_bytes: 8192
-  grants_json_bytes: 65536
   head_bytes: 16384
   routes:
     primary:
@@ -249,20 +247,12 @@ async fn actual_cli_configuration_without_effects() {
     let overflow = config.replace("  key_bytes: 8192", &format!("  key_bytes: {}", u64::MAX));
     write_config(root.path(), &overflow);
     assert!(load_config(&path).await.is_err());
+    // Retired caps are rejected.
     for field in ["identity_json_bytes", "grants_json_bytes"] {
-        let old = format!(
-            "  {field}: {}",
-            if field == "identity_json_bytes" {
-                8192
-            } else {
-                65536
-            }
-        );
-        // Retired caps are accepted and ignored, whatever their value.
-        let retired = config.replace(&old, &format!("  {field}: {}", usize::MAX as u128));
+        let retired = config.replace("storage:\n", &format!("storage:\n  {field}: 8192\n"));
         assert_ne!(retired, config);
         write_config(root.path(), &retired);
-        assert!(check(&path).await.status.success());
+        assert!(!check(&path).await.status.success());
         assert!(TcpStream::connect(address).await.is_err());
     }
     write_config(root.path(), &config);

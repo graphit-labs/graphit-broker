@@ -8,8 +8,6 @@ services:
     required_scopes: []
     request_body_bytes: 2097152
     response_body_bytes: 1048576
-    identity_json_bytes: 8192
-    grants_json_bytes: 1048576
     cache:
       ttl: 5m
       max_entries: 1000

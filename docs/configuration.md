@@ -318,8 +318,6 @@ The Broker's own OpenID Provider, used by Graphit Code to sign people in.
 | `cookie_secure` | `true` | `false` is accepted only with an `http://` loopback `public_url` |
 | `cookie` | optional | Browser cookie sessions for the console: `enabled` |
 | `local_bearer` | optional | Accept local access and service credentials on the admin API: `enabled`, `audience`, `required_scopes` |
-
-Older per-field limits (`username_bytes`, `subject_bytes`, `role_bytes`, `roles`, `rows`, `profile_json_bytes`, `grants_json_bytes`, the cookie's `*_bytes` and `max_teams`, and `local_bearer.identity_json_bytes`) are still accepted and ignored.
 | `cli.provider_name` | `organization-broker` | Name used in the Graphit CLI commands that the console shows |
 | `cli.profile_name` | same as `provider_name` | Profile name in those commands |
 
@@ -365,10 +363,7 @@ required when enabled. Serves `POST /v1/project/access/authorize`.
 | `realtime` | required | `required_scopes`, `command_bytes`, `outbound_bytes`, `operation_timeout` |
 
 Grants, local bearers and inventories are read as plain rows, and the compiled grant policy is
-reused while the grants revision is unchanged. The retired `identity_json_bytes`,
-`grants_json_bytes` and `inventory_json_bytes` keys under `storage`, `project_access`,
-`presence` and `services`, and `revision` (embeddings and rerank) and `upstream.service_revision`,
-are still accepted and ignored.
+reused while the grants revision is unchanged.
 
 ### `services.embeddings`
 
