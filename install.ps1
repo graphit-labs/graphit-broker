@@ -1,6 +1,5 @@
 #Requires -Version 5.1
 param(
-    [Alias('Dir')]
     [string]$InstallDir,
     [string]$Version = $env:VERSION,
     [string]$Archive,
@@ -23,8 +22,6 @@ Options:
 Examples:
   ./install.ps1 -Version v0.1.0
   ./install.ps1 -Archive ./graphit-broker-windows-amd64.tar.gz -InstallDir ./bin
-
-The legacy -Dir parameter remains an alias for -InstallDir.
 '@
     return
 }

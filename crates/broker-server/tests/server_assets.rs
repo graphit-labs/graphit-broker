@@ -330,7 +330,7 @@ esac
         .unwrap();
         let output = Command::new("sh")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh"))
-            .arg("--dir")
+            .arg("--install-dir")
             .arg(&destination)
             .args(["--version", "v1.2.0"])
             .env("PATH", &path)

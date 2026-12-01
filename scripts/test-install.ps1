@@ -31,7 +31,7 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $destination 'graphit-runtime') -Force | Out-Null
     $marker = Join-Path $destination 'graphit-runtime/build.json'
     Set-Content -LiteralPath $marker -Value 'unrelated Code build receipt' -NoNewline
-    & (Join-Path $repo 'install.ps1') -Archive $Archive -Dir $destination
+    & (Join-Path $repo 'install.ps1') -Archive $Archive -InstallDir $destination
     if ((Get-Content -Raw -LiteralPath $marker) -cne 'unrelated Code build receipt') { throw 'Code receipt was changed.' }
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $destination 'graphit-runtime/broker/windows-libraries.json') | ConvertFrom-Json
     foreach ($item in @($manifest.executables) + @($manifest.libraries)) {
@@ -45,7 +45,7 @@ try {
         $version = & (Join-Path $relocated 'graphit-broker.exe') --version
         if ($LASTEXITCODE -ne 0 -or $version -notmatch '^graphit-broker [0-9]+\.[0-9]+\.[0-9]+$') { throw 'Relocated package did not start.' }
     } finally { $env:PATH = $originalPath }
-    & (Join-Path $repo 'install.ps1') -Archive $Archive -Dir $relocated
+    & (Join-Path $repo 'install.ps1') -Archive $Archive -InstallDir $relocated
     Assert-Package $relocated
     Write-Host 'PASS: fresh installation, Unicode/spaces, relocation and replacement of existing files.'
 
@@ -54,7 +54,7 @@ try {
     try {
         [IO.File]::SetAttributes($blocked, ($attributes -bor [IO.FileAttributes]::ReadOnly))
         $failure = $null
-        try { & (Join-Path $repo 'install.ps1') -Archive $Archive -Dir $relocated } catch { $failure = $_ }
+        try { & (Join-Path $repo 'install.ps1') -Archive $Archive -InstallDir $relocated } catch { $failure = $_ }
         Assert-PublicationFailure $failure
         if (-not ([IO.File]::GetAttributes($blocked) -band [IO.FileAttributes]::ReadOnly)) { throw 'Installer cleared the readonly attribute.' }
         Assert-Package $relocated
@@ -65,7 +65,7 @@ try {
     try {
         $firstByte = $handle.ReadByte()
         $failure = $null
-        try { & (Join-Path $repo 'install.ps1') -Archive $Archive -Dir $relocated } catch { $failure = $_ }
+        try { & (Join-Path $repo 'install.ps1') -Archive $Archive -InstallDir $relocated } catch { $failure = $_ }
         Assert-PublicationFailure $failure
         $handle.Position = 0
         if ($handle.ReadByte() -ne $firstByte) { throw 'Exclusive handle no longer reads its original content.' }
@@ -81,7 +81,7 @@ try {
     } catch { Write-Host "SKIP: directory junction unavailable on this Windows host: $($_.Exception.Message)" }
     if ($linkCreated) {
         try {
-            & (Join-Path $repo 'install.ps1') -Archive $Archive -Dir $linked
+            & (Join-Path $repo 'install.ps1') -Archive $Archive -InstallDir $linked
             if (-not ((Get-Item -LiteralPath $linked -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Installer replaced the configured directory junction.' }
             Assert-Package $relocated
             Write-Host 'PASS: configured directory junction remains linked and updates its target.'
@@ -92,7 +92,7 @@ try {
     Copy-Item -LiteralPath $Archive -Destination $damaged
     Set-Content -LiteralPath ($damaged.Substring(0, $damaged.Length - 7) + '.sha256') -Value (('0' * 64) + '  graphit-broker-windows-amd64.tar.gz')
     $rejected = $false
-    try { & (Join-Path $repo 'install.ps1') -Archive $damaged -Dir $relocated }
+    try { & (Join-Path $repo 'install.ps1') -Archive $damaged -InstallDir $relocated }
     catch { if ($_ -notmatch 'SHA-256 mismatch') { throw }; $rejected = $true }
     if (-not $rejected -or (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $relocated 'graphit-broker.exe')).Hash -cne $before) { throw 'Invalid package changed the installation.' }
     Assert-Package $relocated

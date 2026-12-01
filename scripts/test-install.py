@@ -45,7 +45,7 @@ class Installer(unittest.TestCase):
             self.assertEqual(result.stderr, "")
 
     def test_usage_errors_do_not_install_or_echo_values(self):
-        for args in [["--secret=do-not-print"], ["--install-dir"], ["--dir=a", "--install-dir=b"]]:
+        for args in [["--secret=do-not-print"], ["--install-dir"], ["--dir=a"], ["--install-dir=a", "--install-dir=b"]]:
             result = subprocess.run(["sh", str(REPO / "install.sh"), *args], capture_output=True, text=True)
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertEqual(result.stdout, "")
@@ -69,7 +69,7 @@ class Installer(unittest.TestCase):
                                  .replace("/docker-entrypoint.d", str(root / "hooks")))
             environment = dict(os.environ, GRAPHIT_GLOBAL_DIR=str(root / "absent"),
                                GRAPHIT_BROKER_CONFIG=str(root / "absent.yaml"))
-            for args in [["--help"], ["--version"], ["serve", "--help"], ["check-config", "--help"], ["bootstrap-admin", "--password-stdin", "--help"], ["help", "serve"], ["--json", "healthcheck", "--url", "http://localhost"]]:
+            for args in [["--help"], ["--version"], ["serve", "--help"], ["check-config", "--help"], ["bootstrap-admin", "--help"], ["help", "serve"], ["--json", "healthcheck", "--url", "http://localhost"]]:
                 result = subprocess.run(["sh", str(entrypoint), *args], env=environment,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -147,7 +147,7 @@ esac
                 before = {path.relative_to(destination): path.read_bytes()
                           for path in destination.rglob("*") if path.is_file()}
                 selection = ["--archive", str(archive)] if local else ["--version", "v1.2.0"]
-                result = subprocess.run(["sh", str(REPO / "install.sh"), "--install-dir" if local else "--dir", str(destination)] + selection,
+                result = subprocess.run(["sh", str(REPO / "install.sh"), "--install-dir", str(destination)] + selection,
                                         env=environment, capture_output=True, text=True)
                 if invalid:
                     self.assertNotEqual(result.returncode, 0)
@@ -249,7 +249,7 @@ printf 'controlled package' > "$output/graphit-broker-windows-amd64.tar.gz"
 set -eu
 [ "$1 $2 $3 $4 $5" = '-NoProfile -ExecutionPolicy Bypass -File install.ps1' ]
 [ "$6" = '-Archive' ] && [ -f "$7" ]
-[ "$8" = '-Dir' ] && [ "$9" = "$EXPECTED_DESTINATION" ]
+[ "$8" = '-InstallDir' ] && [ "$9" = "$EXPECTED_DESTINATION" ]
 printf '%s' "$7" > "$WINDOWS_INSTALL_RECORD"
 """)
             for tool in tools.iterdir(): tool.chmod(0o755)
@@ -296,7 +296,7 @@ printf '%s' "$7" > "$WINDOWS_INSTALL_RECORD"
 $ErrorActionPreference = 'Stop'
 function Invoke-WebRequest { throw 'Offline fixture attempted a download.' }
 function Invoke-RestMethod { throw 'Offline fixture attempted discovery.' }
-& $env:FIXTURE_INSTALLER -Archive $env:FIXTURE_ARCHIVE -Dir $env:FIXTURE_DESTINATION
+& $env:FIXTURE_INSTALLER -Archive $env:FIXTURE_ARCHIVE -InstallDir $env:FIXTURE_DESTINATION
 """
             for attempt in ["fresh", "reinstall-after-relocation"]:
                 with self.subTest(attempt=attempt):

@@ -147,15 +147,8 @@ fn cookie(response: &reqwest::Response) -> Zeroizing<String> {
     Zeroizing::new(value.split(';').next().unwrap().to_owned())
 }
 async fn bootstrap(path: &Path, bytes: &[u8]) -> std::process::Output {
-    bootstrap_with_flag(path, bytes, true).await
-}
-async fn bootstrap_with_flag(path: &Path, bytes: &[u8], flag: bool) -> std::process::Output {
     let mut c = command();
     c.args(["--config", path.to_str().unwrap(), "bootstrap-admin"]);
-    // `--password-stdin` is optional: the password is always read from stdin.
-    if flag {
-        c.arg("--password-stdin");
-    }
     let mut child = c
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -310,8 +303,7 @@ async fn sqlite_cli_empty_database_to_changed_password_and_admin_cookie() {
         let path = write(root.path(), &value);
         // The bootstrap must not bind a listener or create storage volumes.
         let occupied = std::net::TcpListener::bind(addr).unwrap();
-        let output =
-            bootstrap_with_flag(&path, format!("{PASSWORD}\r\n").as_bytes(), required).await;
+        let output = bootstrap(&path, format!("{PASSWORD}\r\n").as_bytes()).await;
         output_has_no_secrets(&output);
         assert!(
             output.status.success(),
@@ -527,13 +519,7 @@ async fn sqlite_cli_invalid_input_and_configuration_have_no_side_effects() {
     let path = write(root.path(), &value);
     for mode in ["check-config", "healthcheck"] {
         let output = command()
-            .args([
-                "--config",
-                path.to_str().unwrap(),
-                "bootstrap-admin",
-                "--password-stdin",
-                mode,
-            ])
+            .args(["--config", path.to_str().unwrap(), "bootstrap-admin", mode])
             .output()
             .await
             .unwrap();
@@ -542,12 +528,7 @@ async fn sqlite_cli_invalid_input_and_configuration_have_no_side_effects() {
     }
     // Rejection at the concrete byte bound cannot wait for an unclosed input stream.
     let mut child = command()
-        .args([
-            "--config",
-            path.to_str().unwrap(),
-            "bootstrap-admin",
-            "--password-stdin",
-        ])
+        .args(["--config", path.to_str().unwrap(), "bootstrap-admin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

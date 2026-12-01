@@ -11,9 +11,8 @@ fail() { printf 'Error: %s\nNext: Check the package and destination; run install
 usage_error() { printf 'Error: %s\nNext: Run install.sh --help.\n' "$*" >&2; exit 2; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --install-dir|--dir|--version|--archive|--install-dir=*|--dir=*|--version=*|--archive=*)
+    --install-dir|--version|--archive|--install-dir=*|--version=*|--archive=*)
       option=${1%%=*}
-      [ "$option" != --dir ] || option=--install-dir
       case "$seen_options" in *" $option "*) usage_error "$option supplied more than once" ;; esac
       seen_options="$seen_options$option "
       case "$1" in
@@ -41,8 +40,6 @@ Options:
 Examples:
   sh install.sh --version v0.1.0
   sh install.sh --archive graphit-broker-linux-amd64.tar.gz --install-dir ./bin
-
-The legacy --dir option remains an alias for --install-dir.
 HELP
       exit 0 ;;
     *) usage_error "unknown option" ;;
