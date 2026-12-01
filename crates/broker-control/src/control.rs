@@ -43,6 +43,8 @@ pub struct NativeClaims {
     /// Every `aud` value, in token order.
     pub audience: Vec<String>,
     pub username: Option<String>,
+    /// The person's display name, when the token carries one.
+    pub name: Option<String>,
     pub organization: Option<String>,
     pub teams: Vec<String>,
     pub scopes: Vec<String>,
@@ -86,6 +88,19 @@ impl Principal {
             Self::Local(u) => &u.subject,
             Self::Upstream(u) => &u.subject,
         }
+    }
+    /// The person's display name, falling back to the username.
+    pub fn display_name(&self) -> Option<&str> {
+        let (name, username) = match self {
+            Self::Native(c) => (c.name.as_deref(), c.username.as_deref()),
+            Self::Local(u) => (Some(u.name.as_str()), Some(u.username.as_str())),
+            Self::Upstream(u) => (Some(u.name.as_str()), Some(u.username.as_str())),
+        };
+        [name, username]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
     }
     /// `issuer|subject`, the caller's identity across issuers.
     pub fn canonical_subject(&self) -> String {

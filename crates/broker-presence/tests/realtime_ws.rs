@@ -244,7 +244,8 @@ fn ids(frame: &Value) -> Vec<(String, String)> {
         .unwrap()
         .iter()
         .map(|v| {
-            assert_eq!(v.as_object().unwrap().len(), 3);
+            let fields = v.as_object().unwrap();
+            assert_eq!(fields.len(), 3 + usize::from(fields.contains_key("person")));
             assert_eq!(v["now"]["project_id"], frame["project_id"]);
             (
                 v["instance_id"].as_str().unwrap().into(),
@@ -325,6 +326,14 @@ async fn publishers_and_subscribers_share_masked_views(backend: Backend) {
     for item in frame["instances"].as_array().unwrap() {
         assert_mask(&item["now"], 7);
     }
+    // Each instance names its publishing person; alice's token carries no name.
+    let people: Vec<_> = frame["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.get("person").cloned())
+        .collect();
+    assert_eq!(people, vec![Some(json!("carol")), None, None, None]);
     for (filter, count) in [
         (json!({"instance_id":"native"}), 2),
         (json!({"version":"branch/ação"}), 1),

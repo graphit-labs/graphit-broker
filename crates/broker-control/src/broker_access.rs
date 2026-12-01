@@ -235,6 +235,7 @@ impl BrokerAccessVerifier {
                 Audience::Many(values) => values,
             },
             username: claims.preferred_username.filter(|s| !s.is_empty()),
+            name: claims.name.filter(|s| !s.trim().is_empty()),
             organization: claims.organization,
             teams: claims.groups,
             scopes,
@@ -395,6 +396,8 @@ struct Claims {
     nbf: Option<u64>,
     #[serde(default)]
     preferred_username: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     organization: Option<String>,
     #[serde(default)]

@@ -37,6 +37,7 @@ macro_rules! realtime_test {
 }
 realtime_test!(
     replay_masks_orders_and_fences_publications,
+    replay_names_the_publishing_person,
     a_slot_lapses_one_ttl_after_its_last_frame,
     token_expiry_ends_the_slot,
     close_ends_slots_and_subscriptions,
@@ -150,6 +151,40 @@ async fn view(
             .unwrap(),
     )
     .unwrap()
+}
+
+/// Each instance names the person who publishes it: the display name, else the username,
+/// else nothing. Every reader of the project sees it.
+async fn replay_names_the_publishing_person(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    policy(&f, 7).await;
+    let carla = json!({"name":" Carla ","preferred_username":"carla"});
+    let dan = json!({"name":" ","preferred_username":"dan"});
+    let mut publishers = Vec::new();
+    for (sub, claims) in [("carla", carla), ("dan", dan), ("erin", json!({}))] {
+        let principal = signed_in(&f, sub, claims).await;
+        let id = format!("{sub}-laptop");
+        register(&f, &principal, &id, &[A]).await;
+        publishers.push((principal, channel(&id, A, "main")));
+    }
+    let hub = RealtimeHub::new(Duration::from_secs(60), n(4)).unwrap();
+    let mut handles = Vec::new();
+    for (principal, ch) in &publishers {
+        let proof = publish(&f, principal, ch).await;
+        handles.push(hub.open_publisher(proof, data(A)).unwrap());
+    }
+    let bruno = signed_in(&f, "bruno", json!({"name":"Bruno"})).await;
+    let channels: Vec<_> = publishers.iter().map(|(_, ch)| ch).collect();
+    let wire = view(&f, &hub, &bruno, A, &channels).await;
+    let people: Vec<_> = wire["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|instance| instance.get("person").cloned())
+        .collect();
+    assert_eq!(people, vec![Some(json!("Carla")), Some(json!("dan")), None]);
+    drop(handles);
+    hub.close().await;
 }
 
 async fn replay_masks_orders_and_fences_publications(backend: Backend) {

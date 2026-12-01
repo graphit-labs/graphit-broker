@@ -89,6 +89,7 @@ pub struct NowChannelAccess {
     pub access: NowProjectAccess,
     channel: PresenceChannel,
     owner: InstanceOwner,
+    person: Option<String>,
 }
 broker_security::redacted!(NowChannelAccess);
 impl NowChannelAccess {
@@ -97,6 +98,10 @@ impl NowChannelAccess {
     }
     pub fn registered_owner(&self) -> &InstanceOwner {
         &self.owner
+    }
+    /// The display name of the person this access was granted to.
+    pub fn person(&self) -> Option<&str> {
+        self.person.as_deref()
     }
     pub fn project_id(&self) -> &str {
         self.access.project_id()
@@ -182,6 +187,7 @@ impl Control {
             access,
             channel: channel.clone(),
             owner: snapshot.owner,
+            person: principal.display_name().map(str::to_owned),
         })
     }
 }

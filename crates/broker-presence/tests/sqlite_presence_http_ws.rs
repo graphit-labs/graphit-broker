@@ -557,8 +557,10 @@ async fn ws_uses_registered_channels_genuine_proofs_and_fresh_domain_masks() {
     let mut writer = publisher(&server, &token).await;
     let view = nonempty(&mut reader).await;
     assert_mask(&view["instances"][0]["now"], 7);
-    assert_eq!(view["instances"][0].as_object().unwrap().len(), 3);
+    assert_eq!(view["instances"][0].as_object().unwrap().len(), 4);
     assert_eq!(view["instances"][0]["instance_id"], "station");
+    // The publisher's token names no one, so the instance carries its username.
+    assert_eq!(view["instances"][0]["person"], "alice");
     // Both publisher filtering and current subscriber filtering restrict DATA.
     clear(&db);
     grant(

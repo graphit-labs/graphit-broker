@@ -68,6 +68,8 @@ struct Slot {
     /// Tells this publication apart from a later one on the same channel.
     id: u64,
     owner: InstanceOwner,
+    /// The publishing person's display name.
+    person: Option<Arc<str>>,
     snapshot: Arc<NowSnapshotData>,
     auth_expiry: Instant,
     /// `min(auth_expiry, last_seen + ttl)`.
@@ -223,6 +225,7 @@ impl RealtimeHub {
         let mut slot = Slot {
             id,
             owner: proof.registered_owner().clone(),
+            person: proof.person().map(Arc::from),
             snapshot,
             auth_expiry: proof.authentication_expiry(),
             expires_at: now,
@@ -297,6 +300,7 @@ impl RealtimeHub {
                 }
                 instances.push(RealtimeHubInstance {
                     channel: proof.channel().clone(),
+                    person: slot.person.clone(),
                     snapshot: slot.snapshot.clone(),
                     proof_index: index,
                 });
@@ -451,6 +455,7 @@ impl Drop for RealtimeProjectSubscription {
 /// Instance metadata; the snapshot is only reachable through the masked serialization.
 pub struct RealtimeHubInstance {
     channel: PresenceChannel,
+    person: Option<Arc<str>>,
     snapshot: Arc<NowSnapshotData>,
     proof_index: usize,
 }
@@ -460,6 +465,10 @@ impl RealtimeHubInstance {
     }
     pub fn version(&self) -> &str {
         self.channel.version()
+    }
+    /// The display name of the person whose installation publishes this instance.
+    pub fn person(&self) -> Option<&str> {
+        self.person.as_deref()
     }
 }
 /// A project view, serialized with the intersection of the project and channel read masks.
@@ -506,9 +515,13 @@ struct InstanceView<'a> {
 }
 impl Serialize for InstanceView<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut view = serializer.serialize_struct("RealtimeHubInstance", 3)?;
+        let mut view = serializer.serialize_struct("RealtimeHubInstance", 4)?;
         view.serialize_field("instance_id", self.instance.instance_id())?;
         view.serialize_field("version", self.instance.version())?;
+        match self.instance.person() {
+            Some(person) => view.serialize_field("person", person)?,
+            None => view.skip_field("person")?,
+        }
         view.serialize_field(
             "now",
             &self.instance.snapshot.masked_view(
