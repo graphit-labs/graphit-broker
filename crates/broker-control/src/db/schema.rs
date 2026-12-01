@@ -6,9 +6,8 @@
 //! commits implicitly, so each MySQL migration is small and idempotent (`IF NOT EXISTS`) and is
 //! recorded right after its statements; a crash in between re-runs it harmlessly.
 //!
-//! A database created before numbered migrations (tables plus a current `schema_meta` row) is
-//! adopted by recording migration 1 as applied. A database migrated by a newer broker is an
-//! error; nothing is ever dropped or recreated.
+//! A database with broker tables but no ledger is refused, and so is one migrated by a newer
+//! broker; nothing is ever dropped or recreated.
 use super::{Db, Dialect, Sql, Tx, Value};
 use crate::{error::Error, flow::now_micros};
 use broker_store::{
@@ -83,7 +82,6 @@ static PG_LOCK: Sql = Sql::new("SELECT pg_catalog.pg_advisory_xact_lock($1)");
 static MYSQL_LOCK: Sql = Sql::new("SELECT CAST(GET_LOCK($1,$2) AS SIGNED)");
 static VERSIONS: Sql = Sql::new("SELECT version FROM schema_migrations");
 static RECORD: Sql = Sql::new("INSERT INTO schema_migrations(version,applied_at) VALUES($1,$2)");
-static META: Sql = Sql::new("SELECT format,epoch FROM schema_meta WHERE id=1");
 static SEED_ROLE: Sql = Sql::with_mysql(
     "INSERT INTO roles(name,created_at) VALUES($1,$2) ON CONFLICT(name) DO NOTHING",
     "INSERT INTO roles(name,created_at) VALUES($1,$2) ON DUPLICATE KEY UPDATE name=VALUES(name)",
@@ -143,7 +141,7 @@ pub(crate) async fn migrate(db: &Db, deadline: Instant) -> Result<(), Error> {
         Dialect::Sqlite => {}
     }
     let now = clock()?;
-    let applied = applied(&mut tx, now).await?;
+    let applied = applied(&mut tx).await?;
     for migration in MIGRATIONS.iter().filter(|m| !applied.contains(&m.version)) {
         for statement in (migration.statements)(dialect) {
             tx.raw(&statement).await?;
@@ -177,8 +175,8 @@ async fn tables(tx: &mut Tx) -> Result<BTreeSet<String>, Error> {
         .collect()
 }
 
-/// The applied versions, creating the ledger and adopting a pre-ledger database first.
-async fn applied(tx: &mut Tx, now: i64) -> Result<BTreeSet<i64>, Error> {
+/// The applied versions, creating the ledger in an empty database first.
+async fn applied(tx: &mut Tx) -> Result<BTreeSet<i64>, Error> {
     let tables = tables(tx).await?;
     let versions = if tables.contains("schema_migrations") {
         tx.all(&VERSIONS, &[])
@@ -186,19 +184,6 @@ async fn applied(tx: &mut Tx, now: i64) -> Result<BTreeSet<i64>, Error> {
             .iter()
             .map(|row| row.int(0))
             .collect::<Result<BTreeSet<_>, _>>()?
-    } else if tables.contains("schema_meta") {
-        let row = tx.one(&META, &[]).await?.ok_or_else(unsupported)?;
-        let (format, epoch) = (row.text(0)?, row.int(1)?);
-        if format == SchemaVersion::FORMAT && epoch > SchemaVersion::EPOCH {
-            return Err(too_new());
-        }
-        let complete = TABLES.iter().all(|table| tables.contains(table.name()));
-        if SchemaVersion::validate(format, epoch).is_err() || !complete {
-            return Err(unsupported());
-        }
-        tx.raw(&ledger(tx.dialect())).await?;
-        tx.exec(&RECORD, &[1.into(), now.into()]).await?;
-        BTreeSet::from([1])
     } else if TABLES.iter().any(|table| tables.contains(table.name())) {
         return Err(unsupported());
     } else {

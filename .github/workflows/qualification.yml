@@ -361,7 +361,7 @@ jobs:
           cargo test --release --target host-tuple --locked --offline -p broker-server --test server_assets unix_installer_checks_real_archive_and_preserves_previous_binary -- --ignored --exact
       - name: Install and exercise the relocated Darwin package
         run: |
-          sh install.sh --archive installer-package/graphit-broker-darwin-arm64.tar.gz --dir .build/installed
+          sh install.sh --archive installer-package/graphit-broker-darwin-arm64.tar.gz --install-dir .build/installed
           mv .build/installed '.build/relocated α'
           env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH PATH=/usr/bin:/bin:/usr/sbin:/sbin '.build/relocated α/graphit-broker' --version
           codesign --verify --strict '.build/relocated α/graphit-broker'
@@ -436,7 +436,7 @@ jobs:
           & ./scripts/test-install.ps1 -Archive $archive
           & powershell.exe -NoProfile -NonInteractive -File ./scripts/test-install.ps1 -Archive $archive
           if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell 5.1 installer qualification failed.' }
-          & ./install.ps1 -Archive $archive -Dir .build/installed
+          & ./install.ps1 -Archive $archive -InstallDir .build/installed
           $version = & ./.build/installed/graphit-broker.exe --version
           if ($LASTEXITCODE -ne 0 -or ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne ('v' + $version.Substring('graphit-broker '.Length)))) { throw 'Native version/tag mismatch.' }
           @('platform=windows-amd64', ('version=' + $version.Substring('graphit-broker '.Length))) | Add-Content -Encoding utf8 source.txt

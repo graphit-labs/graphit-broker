@@ -88,13 +88,10 @@ async fn fresh_bootstrap_seeds_and_concurrent_open(f: &Fixture) {
     c.close().await.unwrap();
 }
 async fn structural_rejection_is_atomic(f: &Fixture) {
-    // Only the migration ledger, or before it the table set and SchemaVersion row, are checked.
+    // Only the migration ledger is checked; broker tables without it are refused.
     for mutation in [
         "INSERT INTO public.schema_migrations VALUES(99,0)",
-        "DROP TABLE public.schema_migrations; UPDATE schema_meta SET epoch=3",
-        "DROP TABLE public.schema_migrations; UPDATE schema_meta SET epoch=1",
-        "DROP TABLE public.schema_migrations; DELETE FROM schema_meta",
-        "DROP TABLE public.schema_migrations; DROP TABLE public.oidc_flows",
+        "DROP TABLE public.schema_migrations",
     ] {
         f.reset().await;
         let store = f.open(1).await;

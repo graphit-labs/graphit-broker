@@ -316,7 +316,7 @@ async fn sqlite_binary_op_storage_and_native_presence() {
             .await
             .unwrap();
     });
-    value["services"] = json!({"embeddings":{"enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,"upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"api_key":"synthetic-sqlite-provider-key","send_dimensions":true,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}}});
+    value["services"] = json!({"embeddings":{"enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,"upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"api_key":"synthetic-sqlite-provider-key","send_dimensions":true,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}}});
     let path = write(root.path(), &value);
     assert!(
         checked(&path, &qualification_binary())
@@ -1196,8 +1196,7 @@ async fn sqlite_binary_local_mfa_admin_current_authority_and_redacted_config() {
     // Select the explicit LOCAL composition on the same durable database.
     let presence: Value = serde_saphyr::from_str(include_str!("fixtures/presence.yaml")).unwrap();
     value["presence"] = presence["presence"].clone();
-    value["presence"]["authentication"] =
-        json!({"type":"local_opaque","audience":"storage-api","identity_json_bytes":8192});
+    value["presence"]["authentication"] = json!({"type":"local_opaque","audience":"storage-api"});
     value["presence"]["publish"]["required_scopes"] = json!(["presence-sdk"]);
     value["presence"]["realtime"]["required_scopes"] = json!(["presence-sdk"]);
     let path = write(root.path(), &value);

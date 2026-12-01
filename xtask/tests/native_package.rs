@@ -91,7 +91,7 @@ fn install_pair(fixture: &Path, package: &Path, destination: &Path) -> std::proc
     };
     Command::new("sh")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../install.sh"))
-        .arg("--dir")
+        .arg("--install-dir")
         .arg(destination)
         .args(["--version", &format!("v{}", env!("CARGO_PKG_VERSION"))])
         .env(

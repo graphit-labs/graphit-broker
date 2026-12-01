@@ -36,11 +36,7 @@ enum Command {
     #[command(
         after_help = "Redirect a protected file or pipe into stdin. Never put the password in an argument\nor environment variable. Input must end at EOF; one trailing LF or CRLF is removed.\nThe LOCAL user catalog must be empty. See docs/getting-started.md."
     )]
-    BootstrapAdmin {
-        /// Accepted for compatibility; the password is always read from stdin.
-        #[arg(long, hide = true)]
-        password_stdin: bool,
-    },
+    BootstrapAdmin,
     /// Check an HTTP endpoint without loading configuration (5-second timeout).
     Healthcheck {
         /// HTTP(S) health endpoint; redirects and credentials are rejected.
@@ -96,7 +92,7 @@ impl Cli {
         match &self.command {
             Some(Command::Serve) | None => Operation::Serve,
             Some(Command::CheckConfig) => Operation::CheckConfig,
-            Some(Command::BootstrapAdmin { .. }) => Operation::BootstrapAdmin,
+            Some(Command::BootstrapAdmin) => Operation::BootstrapAdmin,
             Some(Command::Healthcheck { url }) => Operation::Healthcheck { url: url.clone() },
         }
     }
@@ -140,6 +136,6 @@ mod tests {
             assert!(!help.contains('\u{1b}'));
         }
         assert!(Cli::try_parse_from(["b", "bootstrap-admin"]).is_ok());
-        assert!(Cli::try_parse_from(["b", "bootstrap-admin", "--password-stdin"]).is_ok());
+        assert!(Cli::try_parse_from(["b", "bootstrap-admin", "--password-stdin"]).is_err());
     }
 }

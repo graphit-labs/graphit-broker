@@ -26,11 +26,11 @@ install: package
 	archive=$$1; \
 	mkdir -p "$(PREFIX)"; \
 	if [ "$(OS)" = Windows_NT ]; then \
-	  powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Archive "$$archive" -Dir "$(PREFIX)"; \
+	  powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Archive "$$archive" -InstallDir "$(PREFIX)"; \
 	elif [ -w "$(PREFIX)" ]; then \
-	  sh install.sh --archive "$$archive" --dir "$(PREFIX)"; \
+	  sh install.sh --archive "$$archive" --install-dir "$(PREFIX)"; \
 	else \
-	  sudo sh install.sh --archive "$$archive" --dir "$(PREFIX)"; \
+	  sudo sh install.sh --archive "$$archive" --install-dir "$(PREFIX)"; \
 	fi
 
 fmt:

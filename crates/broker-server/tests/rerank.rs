@@ -94,8 +94,7 @@ fn config(
     value["storage"]["routes"] = json!({"primary":{"bucket":"native-storage","base_prefix":"graphit","role_arn":"arn:aws:iam::123456789012:role/native-storage"}});
     value["storage"]["default_route"] = json!("primary");
     value["services"] = json!({"rerank":{
-      "enabled":true,"max_documents":8,"max_document_bytes":64,"max_batch":8,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,
-      "upstream":{"protocol":"graphit-rerank-v1","max_documents":8,"model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1","url":endpoint,"api_key":KEY,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}
+      "enabled":true,"max_documents":8,"max_document_bytes":64,"max_batch":8,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"upstream":{"protocol":"graphit-rerank-v1","max_documents":8,"model":"fixture-reranker","model_revision":"fixture-r1","recipe":"native-rerank-v1","url":endpoint,"api_key":KEY,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}
     }});
     let path = root.join("broker.json");
     private(&path, &serde_json::to_vec(&value).unwrap());
@@ -294,7 +293,7 @@ async fn consumer_scores(
     scores
 }
 fn both_services(value: &mut Value, endpoint: &str) {
-    value["services"]["embeddings"] = json!({"enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"identity_json_bytes":8192,"grants_json_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
+    value["services"]["embeddings"] = json!({"enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
  "upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}});
 }
 /// Whether the route is configured: a disabled model route answers 404.

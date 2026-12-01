@@ -30,8 +30,9 @@ fn forbidden() -> Error {
     Error::forbidden("instructions_forbidden", "access denied")
 }
 
-/// The stored drafts. Unknown members, such as the `revision` older Brokers wrote, are ignored.
+/// The stored drafts.
 #[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Document {
     templates: BTreeMap<String, Draft>,
 }
@@ -254,11 +255,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sync_returns_the_enabled_templates_and_old_files_still_load() {
+    fn sync_returns_the_enabled_templates() {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(
             file.path(),
-            r#"{"revision":3,"templates":{"a.md":{"markdown":"A","enabled":true},"b.md":{"markdown":"B","enabled":false}}}"#,
+            r#"{"templates":{"a.md":{"markdown":"A","enabled":true},"b.md":{"markdown":"B","enabled":false}}}"#,
         )
         .unwrap();
         let document = load(file.path()).unwrap();

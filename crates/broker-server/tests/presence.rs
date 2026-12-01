@@ -356,8 +356,8 @@ async fn broker_presence_server_http_ws_contract() {
         opaque.replace("    audience: opaque-presence\n", ""),
         // The listing route and its configuration are gone.
         opaque.replace(
-            "    identity_json_bytes: 8192",
-            "    identity_json_bytes: 8192\n    list: {}",
+            "    audience: opaque-presence",
+            "    audience: opaque-presence\n    list: {}",
         ),
     ]
     .into_iter()
