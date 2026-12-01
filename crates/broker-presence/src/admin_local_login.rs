@@ -9,7 +9,7 @@ use axum::{
     extract::{DefaultBodyLimit, FromRequest, Request, State},
     http::{HeaderValue, Method, StatusCode, header},
     response::Response,
-    routing::{get, post},
+    routing::{any, get, post},
 };
 use broker_control::{
     Control, Error, ErrorKind, LocalAuthStage, LocalAuthStep, LocalCaptchaChallenge, LocalLogin,
@@ -89,7 +89,7 @@ pub fn admin_local_login_router(
         )
         .route("/admin/", get(page))
         // The console routes in the browser; a reload or a shared link on any page gets it too.
-        .route("/admin/{*page}", get(page))
+        .route("/admin/{*page}", any(page))
         .route("/admin/api/v1/login-options", get(options))
         .route("/admin/auth/local", post(password))
         .route("/admin/auth/local/continue", post(continuation))
@@ -340,9 +340,11 @@ async fn page(State(state): State<Arc<LoginState>>, request: Request) -> Respons
         Ok(id) => id,
         Err(e) => return failure(&e, ""),
     };
-    // API and sign-in paths that matched no route stay JSON 404s.
+    // API and sign-in paths that matched no route, and any other method than a page read, stay
+    // JSON 404s: an unmounted `POST /admin/auth/logout` is not found, not a page.
     let path = request.uri().path();
-    if path.starts_with("/admin/api/") || path.starts_with("/admin/auth/") {
+    let read = matches!(*request.method(), Method::GET | Method::HEAD);
+    if !read || path.starts_with("/admin/api/") || path.starts_with("/admin/auth/") {
         return error_body(StatusCode::NOT_FOUND, "not_found", "no such route", &id);
     }
     let provider = state.challenge().map(|challenge| challenge.provider());
