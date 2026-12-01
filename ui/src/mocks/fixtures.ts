@@ -1,4 +1,4 @@
-import type { Assignments, GrantRule, Instructions, LocalUser, Status } from '@/api/schemas'
+import type { Assignments, Branch, GrantRule, IndexingJob, Instructions, LocalUser, Repository, Status, Worker } from '@/api/schemas'
 import { PRESETS } from '@/lib/access'
 
 /*
@@ -147,7 +147,7 @@ export const CONFIG_YAML = `server:\n  address: 0.0.0.0:8080\ndatabase:\n  url: 
 export const PROVIDER_COMMAND =
   "graphit --non-interactive provider add 'organization-broker' --type broker --broker-endpoint 'https://broker.acme.dev'\n\ngraphit login --provider 'organization-broker' --profile 'organization-broker'"
 
-export const ALL_PERMISSIONS = ['configuration.read', 'grants.read', 'grants.write', 'projects.read', 'roles.read', 'roles.write', 'session.read', 'users.read', 'users.write']
+export const ALL_PERMISSIONS = ['configuration.read', 'grants.read', 'grants.write', 'projects.read', 'repositories.read', 'repositories.write', 'roles.read', 'roles.write', 'session.read', 'users.read', 'users.write']
 export const USER_PERMISSIONS = ['projects.read', 'session.read']
 
 export const RECOVERY_CODES = ['7KQ2-M9XD', 'P4TR-6WZA', 'H8NC-2VEY', 'B3FL-Q7UJ', 'X5GM-1KSR', 'D9WE-4TNP', 'R2YH-8CLB', 'J6VA-3MQF']
@@ -168,3 +168,87 @@ export const QR_DATA_URL =
       },
     ).join('')}</svg>`,
   )
+
+// ── Repository indexing ─────────────────────────────────────────────────────
+
+const job = (over: Partial<IndexingJob> & Pick<IndexingJob, 'id' | 'kind' | 'state'>): IndexingJob => ({
+  repository_id: '01JREPO0000000000000000001',
+  branch: null,
+  commit: null,
+  force: false,
+  attempts: 1,
+  max_attempts: 5,
+  trigger: 'webhook',
+  run_after: '2026-11-30T10:00:00Z',
+  worker: null,
+  progress: null,
+  error_code: null,
+  error_message: null,
+  result: null,
+  created_at: '2026-11-30T10:00:00Z',
+  started_at: null,
+  finished_at: null,
+  ...over,
+})
+
+export const repositories: Repository[] = [
+  {
+    id: '01JREPO0000000000000000001',
+    name: 'Field app',
+    url: 'git@github.com:graphit-labs/field-app.git',
+    host: 'github.com',
+    provider: 'github',
+    status: 'active',
+    project: { id: PROJECT.field, name: 'field-app' },
+    default_branch: 'main',
+    webhook_url: 'https://broker.example.com/v1/indexing/webhooks/01JREPO0000000000000000001',
+    probe: null,
+    created_at: '2026-11-01T09:00:00Z',
+    updated_at: '2026-11-30T10:00:00Z',
+  },
+]
+export const repositoryBranches: Record<string, Branch[]> = {
+  '01JREPO0000000000000000001': [
+    {
+      name: 'main',
+      hash: 'b1',
+      artifact_id: 'branch/main',
+      head_sha: '4f2a9c1e7b3d5a6f8e9c0b1a2d3e4f5a6b7c8d9e',
+      indexed_sha: '4f2a9c1e7b3d5a6f8e9c0b1a2d3e4f5a6b7c8d9e',
+      status: 'indexed',
+      ast_version: '4f2a9c1e7b3d',
+      knowledge_version: '4f2a9c1e7b3d',
+      updated_at: '2026-11-30T10:02:00Z',
+    },
+    {
+      name: 'feature/offline-sync',
+      hash: 'b2',
+      artifact_id: 'branch/feature/offline-sync',
+      head_sha: '9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c',
+      indexed_sha: null,
+      status: 'pending',
+      ast_version: null,
+      knowledge_version: null,
+      updated_at: '2026-11-30T10:01:00Z',
+    },
+  ],
+}
+export const repositoryJobs: Record<string, IndexingJob[]> = {
+  '01JREPO0000000000000000001': [
+    job({ id: 'J3', kind: 'index', state: 'leased', branch: 'feature/offline-sync', commit: '9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c', worker: 'worker-1' }),
+    job({ id: 'J2', kind: 'index', state: 'succeeded', branch: 'main', commit: '4f2a9c1e7b3d5a6f8e9c0b1a2d3e4f5a6b7c8d9e' }),
+    job({ id: 'J1', kind: 'scan', state: 'succeeded' }),
+  ],
+}
+export const workers: Worker[] = [
+  {
+    worker_id: 'worker-1',
+    hostname: 'graphit-worker',
+    code_version: '0.1.0',
+    online: true,
+    heartbeat_at: '2026-11-30T10:02:00Z',
+    ssh_public_keys: [{ type: 'ED25519', fingerprint: 'SHA256:q8Yf6m0yXj1JdQyQ5WZ9bY3h0r7kT2oW4uV6nP8sL1c', comment: 'graphit-worker' }],
+    last_error_code: null,
+  },
+]
+export const PROBED_MARKER = { id: '01JNEWPROJ0000000000000001', name: 'payments', ephemeral: false }

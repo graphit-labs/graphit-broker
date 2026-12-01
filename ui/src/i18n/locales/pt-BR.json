@@ -55,8 +55,10 @@
       "people": "Pessoas",
       "admins": "Admins",
       "platform": "Status",
-      "instructions": "Instruções"
-    }
+      "instructions": "Instruções",
+      "repositories": "Repos"
+    },
+    "repositories": "Repositórios"
   },
   "prefs": {
     "theme": "Tema",
@@ -255,7 +257,9 @@
     "empty": {
       "title": "Ninguém tem acesso ainda",
       "body": "Dê acesso a projetos para uma pessoa ou equipe. Elas passam a ver esses projetos no Graphit."
-    }
+    },
+    "managed": "Gerenciada",
+    "managedHint": "O Broker mantém esta permissão para a indexação de repositórios; altere o repositório"
   },
   "editor": {
     "newTitle": "Dar acesso",
@@ -388,7 +392,10 @@
     "last_admin": "Este é o último administrador. Adicione outro administrador antes.",
     "builtin": "Papéis embutidos não podem mudar.",
     "disabled": "Esta conta está desativada.",
-    "out_of_range": "Escolha uma validade que este Broker permite."
+    "out_of_range": "Escolha uma validade que este Broker permite.",
+    "unsupported_scheme": "Use uma URL SSH, como git@github.com:org/repo.git.",
+    "host_not_allowed": "Este host não está em indexing.allowed_hosts do Broker.",
+    "invalid_url": "Esta não é uma URL SSH de repositório válida."
   },
   "upgrade": {
     "action": "Atualizar",
@@ -631,7 +638,9 @@
     "roles.read": "Ver admins e papéis",
     "roles.write": "Alterar admins e papéis",
     "users.read": "Ver pessoas e serviços",
-    "users.write": "Alterar pessoas e serviços"
+    "users.write": "Alterar pessoas e serviços",
+    "repositories.read": "Ver repositórios e indexação",
+    "repositories.write": "Registrar e alterar repositórios"
   },
   "platform": {
     "title": "Status da plataforma",
@@ -752,6 +761,104 @@
     "empty": {
       "title": "Nenhuma substituição",
       "body": "Os agentes do Graphit usam as instruções embutidas. Adicione uma substituição para mudar um modelo para todos."
+    }
+  },
+  "repositories": {
+    "title": "Repositórios",
+    "description": "Repositórios Git que o Broker mantém indexados. Os workers os buscam com a própria chave SSH, indexam cada branch marcada e publicam no Hub.",
+    "register": "Registrar repositório",
+    "registerBody": "Os workers vão buscá-lo por SSH, então a URL precisa ser um remoto SSH em um host permitido.",
+    "registered": "Repositório registrado",
+    "registeredBody": "Adicione este webhook no host Git agora: o segredo é mostrado só uma vez.",
+    "open": "Abrir repositório",
+    "name": "Nome",
+    "url": "URL SSH",
+    "urlHint": "Por exemplo git@github.com:org/repo.git. O provedor é detectado pelo host.",
+    "list": "Repositórios",
+    "error": "Os repositórios não carregaram",
+    "project": "Projeto",
+    "defaultBranch": "branch padrão {{branch}}",
+    "scan": "Varrer agora",
+    "rotate": "Trocar segredo do webhook",
+    "rotated": "Novo segredo do webhook",
+    "delete": "Excluir",
+    "deleteTitle": "Excluir {{name}}?",
+    "deleteImpact": "A indexação para e a permissão de acesso do repositório é removida. Os snapshots já no Hub continuam.",
+    "empty": {
+      "title": "Nenhum repositório registrado",
+      "body": "Registre um repositório; um worker o sonda e você confirma o projeto."
+    },
+    "status": {
+      "awaiting_probe": "Aguardando um worker",
+      "awaiting_confirmation": "Confirme o projeto",
+      "active": "Indexando",
+      "disabled": "Desligado"
+    },
+    "workers": {
+      "title": "Workers",
+      "body": "Autorize estas chaves no host Git: como deploy key, ou em um usuário de máquina somente leitura para vários repositórios.",
+      "none": "Nenhum worker conectado. Implante um worker do Graphit Code com uma credencial de worker; até lá os jobs esperam na fila.",
+      "online": "Online",
+      "offline": "Offline",
+      "copyKey": "Copiar fingerprint"
+    },
+    "webhook": {
+      "url": "URL do webhook",
+      "secret": "Segredo do webhook",
+      "secretHint": "O remetente assina cada entrega com HMAC-SHA256 em {{header}}.",
+      "copyUrl": "Copiar URL do webhook",
+      "copySecret": "Copiar segredo"
+    },
+    "confirm": {
+      "title": "Projeto",
+      "waiting": "Aguardando um worker ler a branch padrão…",
+      "failed": "A sondagem falhou ({{code}}).",
+      "found": "O marcador em {{branch}} indica este projeto:",
+      "name": "Nome",
+      "id": "ID",
+      "action": "Confirmar projeto",
+      "noMarker": "A branch padrão não tem .graphit/project.json, ou ele é efêmero. Adicione um marcador e sonde de novo.",
+      "probeAgain": "Sondar de novo"
+    },
+    "branches": {
+      "title": "Branches",
+      "empty": "Nenhuma varredura ainda.",
+      "branch": "Branch",
+      "head": "Head",
+      "snapshot": "Snapshot",
+      "status": "Status",
+      "default": "padrão",
+      "reindex": "Reindexar",
+      "copyRef": "Copiar referência do Hub",
+      "updating": "atualizando"
+    },
+    "branchStatus": {
+      "indexed": "Indexada",
+      "pending": "Na fila",
+      "no_marker": "Sem marcador",
+      "ephemeral": "Efêmera",
+      "project_mismatch": "Outro projeto",
+      "failed": "Falhou",
+      "excluded": "Excluída do filtro",
+      "deleted": "Removida"
+    },
+    "jobs": {
+      "title": "Jobs",
+      "empty": "Nenhum job ainda.",
+      "retry": "Tentar de novo"
+    },
+    "jobKind": {
+      "probe": "Sondagem",
+      "scan": "Varredura",
+      "index": "Indexação"
+    },
+    "jobState": {
+      "queued": "Na fila",
+      "leased": "Rodando",
+      "succeeded": "Concluído",
+      "failed": "Falhou",
+      "cancelled": "Cancelado",
+      "superseded": "Substituído"
     }
   }
 }

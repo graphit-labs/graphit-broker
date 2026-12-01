@@ -18,10 +18,16 @@ pub struct ResourceGrantRule {
     projects: Vec<String>,
     s3_operations: Vec<String>,
     s3_prefixes: Vec<String>,
+    /// The owner of a grant the Broker maintains itself (`repository:{id}`); such a grant is
+    /// read-only to administrators.
+    managed_by: Option<String>,
     created_at: TimestampMicros,
     updated_at: TimestampMicros,
 }
 impl ResourceGrantRule {
+    pub fn managed_by(&self) -> Option<&str> {
+        self.managed_by.as_deref()
+    }
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -85,7 +91,8 @@ broker_security::redacted!(ResourceGrantRule, ResourceGrantSnapshot);
 
 static STATE_SQL: Sql = Sql::new("SELECT revision,updated_at FROM resource_acl_state WHERE id=1");
 static RULES_SQL: Sql = Sql::new(
-    "SELECT id,name,access_kind,principal,s3_route,created_at,updated_at FROM resource_grants",
+    "SELECT g.id,g.name,g.access_kind,g.principal,g.s3_route,g.created_at,g.updated_at,\
+     m.managed_by FROM resource_grants g LEFT JOIN resource_grant_management m ON m.grant_id=g.id",
 );
 static CHILDREN_SQL: [Sql; 4] = [
     Sql::new("SELECT grant_id,value FROM grant_capabilities"),
@@ -137,6 +144,7 @@ fn assemble(
             s3_route: row.take_text(4)?,
             created_at: timestamp(row.int(5)?)?,
             updated_at: timestamp(row.int(6)?)?,
+            managed_by: row.opt_text(7)?.map(str::to_owned),
             id: id.clone(),
             capabilities: Vec::new(),
             projects: Vec::new(),
@@ -203,6 +211,7 @@ pub(crate) fn snapshot_from_json(
             text(&rule["s3_route"]),
             Value::Int(0),
             Value::Int(0),
+            Value::Null,
         ]));
         for (rows, key) in
             children
@@ -238,6 +247,7 @@ mod tests {
                 Value::Text("".into()),
                 Value::Int(1),
                 Value::Int(2),
+                Value::Null,
             ])
         };
         let child = |id: &str, v: &str| Row(vec![Value::Text(id.into()), Value::Text(v.into())]);

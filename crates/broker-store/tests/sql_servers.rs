@@ -190,10 +190,10 @@ fn qualify(dialect: Dialect) {
         }
         Dialect::Sqlite => unreachable!(),
     };
-    assert_eq!(server.good(count), "25");
+    assert_eq!(server.good(count), "31");
     if dialect == Dialect::Mysql {
         assert_eq!(server.good("SELECT @@innodb_page_size;"), "16384");
-        assert_eq!(server.good("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND engine='InnoDB' AND row_format='Dynamic' AND table_collation='utf8mb4_bin';"), "25");
+        assert_eq!(server.good("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND engine='InnoDB' AND row_format='Dynamic' AND table_collation='utf8mb4_bin';"), "31");
         assert_eq!(server.good("SELECT data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='embedding_cache' AND column_name='embedding_json';"), "longtext");
     }
     qualify_instance_inventory(&server);
@@ -219,7 +219,7 @@ fn qualify(dialect: Dialect) {
         ));
     }
     server.good("INSERT INTO resource_acl_state VALUES (1,1,123);");
-    assert_eq!(server.good("SELECT COUNT(*) FROM role_permissions;"), "11");
+    assert_eq!(server.good("SELECT COUNT(*) FROM role_permissions;"), "13");
     assert!(
         !server
             .sql("INSERT INTO role_permissions VALUES ('absent','session.read');")

@@ -78,6 +78,7 @@ impl Control {
                         local: Some(local_audience.to_owned()),
                         upstream: true,
                         scopes: scopes.to_vec(),
+                        indexing_job: true,
                     },
                 )
                 .await?,

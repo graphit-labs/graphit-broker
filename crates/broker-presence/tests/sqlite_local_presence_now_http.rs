@@ -219,6 +219,7 @@ async fn register(f: &Fixture, id: &str, projects: &[&str]) {
         local: Some("presence-api".into()),
         upstream: false,
         scopes: scopes(),
+        indexing_job: false,
     };
     let principal = control.authenticate(&f.access, &accept).await.unwrap();
     control

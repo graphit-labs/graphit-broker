@@ -37,8 +37,11 @@ use zeroize::Zeroizing;
 mod admin_config_view;
 #[path = "embeddings_config.rs"]
 mod embeddings_config;
+#[path = "indexing_config.rs"]
+mod indexing_config;
 #[path = "rerank_config.rs"]
 mod rerank_config;
+pub(crate) use indexing_config::PreparedIndexing;
 
 const CONFIG_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,6 +148,7 @@ struct Config {
     project_access: Option<ProjectAccess>,
     presence: Option<Presence>,
     services: Option<embeddings_config::Services>,
+    indexing: Option<indexing_config::Indexing>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1210,6 +1214,7 @@ pub struct PreparedConfig {
     pub(crate) rerank: Option<rerank_config::PreparedRerank>,
     pub(crate) configuration_yaml: Option<String>,
     pub(crate) instruction_overrides_file: PathBuf,
+    pub(crate) indexing: Option<PreparedIndexing>,
 }
 impl PreparedConfig {
     /// Stop native admission and retain the SDK bootstrap until both workers have joined.
@@ -1245,6 +1250,9 @@ pub(crate) async fn shutdown_models(
     embedding.and(rerank).map_err(|_| ServerError::Shutdown)
 }
 impl Server {
+    pub(crate) fn public_url(&self) -> &str {
+        &self.public_url
+    }
     pub(crate) fn read_timeout(&self) -> Duration {
         self.read_timeout.0
     }
@@ -1423,6 +1431,7 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
         project_access,
         presence,
         services,
+        indexing,
     } = config;
     if auth.issuer.is_empty() {
         auth.issuer = server.public_url.clone();
@@ -1693,6 +1702,14 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
     } else {
         None
     };
+    let indexing = indexing
+        .map(|indexing| indexing.prepare(auth.pepper.0.as_bytes()))
+        .transpose()?
+        .flatten();
+    if indexing.is_some() && administration.is_none() {
+        eprintln!("indexing needs administration: repositories are registered in the console");
+        return Err(ServerError::Configuration);
+    }
     let (embeddings, rerank) = match services {
         Some(services) => services.prepare_all(base, &auth.audience)?,
         None => (None, None),
@@ -1733,6 +1750,7 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
         rerank,
         configuration_yaml: None,
         instruction_overrides_file,
+        indexing,
     };
     if let Some(view) = configuration_view {
         let yaml = prepared

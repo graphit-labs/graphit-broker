@@ -12,6 +12,8 @@ pub enum SystemAction {
     UsersRead,
     UsersWrite,
     ProjectsRead,
+    RepositoriesRead,
+    RepositoriesWrite,
 }
 
 impl SystemAction {
@@ -26,6 +28,8 @@ impl SystemAction {
             Self::UsersRead => "users.read",
             Self::UsersWrite => "users.write",
             Self::ProjectsRead => "projects.read",
+            Self::RepositoriesRead => "repositories.read",
+            Self::RepositoriesWrite => "repositories.write",
         }
     }
 }
@@ -40,6 +44,8 @@ pub const ADMIN_ACTIONS: &[SystemAction] = &[
     SystemAction::UsersRead,
     SystemAction::UsersWrite,
     SystemAction::ProjectsRead,
+    SystemAction::RepositoriesRead,
+    SystemAction::RepositoriesWrite,
 ];
 pub const USER_ACTIONS: &[SystemAction] = &[SystemAction::SessionRead, SystemAction::ProjectsRead];
 

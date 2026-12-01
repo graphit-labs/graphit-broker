@@ -59,6 +59,8 @@ pub enum TokenKind {
     OidcAuthorizationCode = 10,
     OidcStoredAccess = 11,
     LocalAuthChallenge = 12,
+    /// Domains 13–15 are the binding, recovery and OIDC-subject frames.
+    IndexingJob = 16,
 }
 
 /// Closed browser-binding purposes with stable one-byte representations.

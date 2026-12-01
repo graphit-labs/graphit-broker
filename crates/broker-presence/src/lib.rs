@@ -57,3 +57,6 @@ pub use project_authorization::{
 
 mod hub_catalog;
 pub use hub_catalog::{HubCatalogHttpConfig, hub_catalog_router};
+
+mod indexing;
+pub use indexing::{IndexingHttpConfig, indexing_router};

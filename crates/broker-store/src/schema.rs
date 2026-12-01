@@ -37,7 +37,7 @@ use CheckCondition::{EqualOne, Positive};
 use ColumnType::{BigInt, LargeText, SmallInt, Text, Varchar};
 pub use model::{
     CheckCondition, ColumnDefault, ColumnDefinition, ColumnType, ForeignKeyDefinition,
-    PrimaryKeyDefinition, TableDefinition,
+    IndexDefinition, PrimaryKeyDefinition, TableDefinition,
 };
 
 const fn column(name: &'static str, kind: ColumnType, not_null: bool) -> ColumnDefinition {
@@ -53,9 +53,12 @@ const fn foreign(
 ) -> ForeignKeyDefinition {
     ForeignKeyDefinition::new(column, target, target_column)
 }
+const fn index(name: &'static str, columns: &'static [&'static str]) -> IndexDefinition {
+    IndexDefinition::new(name, columns)
+}
 
 macro_rules! tables {
-    ($( $variant:ident => ($name:literal, [$($column:expr),+ $(,)?], $primary:expr, [$($foreign:expr),* $(,)?]) ),+ $(,)?) => {
+    ($( $variant:ident => ($name:literal, [$($column:expr),+ $(,)?], $primary:expr, [$($foreign:expr),* $(,)?] $(, [$($index:expr),* $(,)?])?) ),+ $(,)?) => {
         /// Fixed inventory. External identifiers cannot select or construct SQL.
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub enum Table { $( $variant ),+ }
@@ -63,12 +66,18 @@ macro_rules! tables {
         impl Table {
             pub const fn definition(self) -> &'static TableDefinition {
                 match self { $( Self::$variant => {
-                    const DEFINITION: TableDefinition = TableDefinition::new($name, &[$($column),+], $primary, &[$($foreign),*]);
+                    const DEFINITION: TableDefinition = TableDefinition::new($name, &[$($column),+], $primary, &[$($foreign),*], &[$($($index),*)?]);
                     &DEFINITION
                 } ),+ }
             }
             pub const fn name(self) -> &'static str { self.definition().name() }
             pub fn create_statement(self, dialect: Dialect) -> String { self.definition().render(dialect) }
+            /// The table, then its secondary indexes where the dialect creates them separately.
+            pub fn statements(self, dialect: Dialect) -> Vec<String> {
+                let mut statements = vec![self.create_statement(dialect)];
+                statements.extend(self.definition().index_statements(dialect));
+                statements
+            }
         }
     };
 }
@@ -117,11 +126,66 @@ tables! {
     BrokerInstances => ("broker_instances", [column("instance_id", Varchar(128), true), column("owner_issuer", Varchar(1024), true), column("owner_subject", Varchar(512), true), column("created_at", BigInt, true), column("updated_at", BigInt, true)], primary(&["instance_id"], true), []),
     BrokerInstanceProjectVersions => ("broker_instance_project_versions", [column("instance_id", Varchar(128), true), column("project_id", Varchar(26), true), column("position", BigInt, true).with_check(Positive), column("version", LargeText, true)], primary(&["instance_id", "project_id", "position"], false), [foreign("instance_id", Table::BrokerInstances, "instance_id")]),
     EmbeddingCache => ("embedding_cache", [column("compatibility_hash", Varchar(64), true), column("input_hash", Varchar(64), true), column("provider", Text, true), column("revision", Text, true), column("model", Text, true), column("input_type", Varchar(16), true), column("embedding_json", LargeText, true)], primary(&["compatibility_hash", "input_hash"], false), []),
+    ResourceGrantManagement => ("resource_grant_management", [column("grant_id", Varchar(128), false), column("managed_by", Varchar(128), true)], primary(&["grant_id"], true), [foreign("grant_id", Table::ResourceGrants, "id")]),
+    IndexingRepositories => ("indexing_repositories", [
+        column("id", Varchar(26), false), column("name", Varchar(256), true), column("url", Varchar(512), true).with_unique(), column("host", Varchar(255), true), column("provider", Varchar(32), true), column("project_id", Varchar(26), false).with_unique(), column("project_name", Varchar(128), false), column("default_branch", Varchar(255), false), column("branch_include_json", Text, true), column("branch_exclude_json", Text, true), column("max_branches", BigInt, true), column("webhook_secret_ciphertext", Text, true), column("webhook_secret_previous_ciphertext", Text, false), column("webhook_previous_expires_at", BigInt, false), column("scip_enabled", SmallInt, true), column("enabled", SmallInt, true), column("revision", BigInt, true), column("last_scan_at", BigInt, false), column("created_by", Varchar(512), true), column("created_at", BigInt, true), column("updated_at", BigInt, true)
+    ], primary(&["id"], true), []),
+    IndexingJobs => ("indexing_jobs", [
+        column("id", Varchar(26), false), column("repository_id", Varchar(26), true), column("kind", Varchar(16), true), column("branch", Varchar(255), false), column("branch_hash", Varchar(64), false), column("commit_sha", Varchar(64), false), column("force_rebuild", SmallInt, true), column("state", Varchar(16), true), column("priority", BigInt, true), column("run_after", BigInt, true), column("attempts", BigInt, true), column("max_attempts", BigInt, true), column("lease_owner", Varchar(128), false), column("lease_expires_at", BigInt, false), column("heartbeat_at", BigInt, false), column("deadline_at", BigInt, false), column("pending_key", Varchar(128), false).with_unique(), column("running_key", Varchar(128), false).with_unique(), column("trigger_source", Varchar(16), true), column("requested_by", Varchar(512), true), column("progress", Varchar(256), false), column("error_code", Varchar(64), false), column("error_message", Text, false), column("log_tail", LargeText, false), column("result_json", LargeText, false), column("created_at", BigInt, true), column("started_at", BigInt, false), column("finished_at", BigInt, false)
+    ], primary(&["id"], true), [foreign("repository_id", Table::IndexingRepositories, "id")], [index("indexing_jobs_queue", &["state", "run_after"]), index("indexing_jobs_repository", &["repository_id", "created_at"])]),
+    IndexingBranches => ("indexing_branches", [
+        column("repository_id", Varchar(26), true), column("branch_hash", Varchar(64), true), column("branch", Varchar(255), true), column("head_sha", Varchar(64), false), column("indexed_sha", Varchar(64), false), column("status", Varchar(32), true), column("ast_version", Varchar(64), false), column("knowledge_version", Varchar(64), false), column("indexer_version", Varchar(64), false), column("last_job_id", Varchar(26), false), column("updated_at", BigInt, true), column("deleted_at", BigInt, false)
+    ], primary(&["repository_id", "branch_hash"], false), [foreign("repository_id", Table::IndexingRepositories, "id")]),
+    IndexingWebhookDeliveries => ("indexing_webhook_deliveries", [
+        column("repository_id", Varchar(26), true), column("delivery_hash", Varchar(64), true), column("event", Varchar(64), true), column("received_at", BigInt, true), column("outcome", Varchar(32), true)
+    ], primary(&["repository_id", "delivery_hash"], false), [foreign("repository_id", Table::IndexingRepositories, "id")], [index("indexing_webhook_deliveries_received", &["received_at"])]),
+    IndexingWorkers => ("indexing_workers", [
+        column("worker_id", Varchar(128), false), column("owner_subject", Varchar(512), true), column("hostname", Varchar(255), true), column("code_version", Varchar(64), true), column("capacity", BigInt, true), column("active_jobs", BigInt, true), column("ssh_public_keys_json", Text, true), column("last_error_code", Varchar(64), false), column("started_at", BigInt, true), column("heartbeat_at", BigInt, true), column("last_lease_at", BigInt, false)
+    ], primary(&["worker_id"], true), []),
 }
 
-/// Generate the fixed schema in foreign-key creation order from its single declaration.
-pub fn schema_statements(dialect: Dialect) -> impl ExactSizeIterator<Item = String> {
+/// The tables migration 1 created. Frozen: later tables belong to later migrations.
+pub const MIGRATION_1_TABLES: &[Table] = &[
+    Table::SchemaMeta,
+    Table::Roles,
+    Table::RolePermissions,
+    Table::RoleAssignments,
+    Table::AdminSessions,
+    Table::AdminSessionPrincipals,
+    Table::AdminSessionClaimRoles,
+    Table::OidcFlows,
+    Table::LocalUsers,
+    Table::LocalMfa,
+    Table::LocalMfaRecoveryCodes,
+    Table::LocalAuthChallenges,
+    Table::LocalTokens,
+    Table::OidcAuthRequests,
+    Table::OauthDeviceCodes,
+    Table::OauthDynamicClients,
+    Table::ResourceAclState,
+    Table::ResourceGrants,
+    Table::GrantCapabilities,
+    Table::GrantProjects,
+    Table::GrantS3Operations,
+    Table::GrantS3Prefixes,
+    Table::BrokerInstances,
+    Table::BrokerInstanceProjectVersions,
+    Table::EmbeddingCache,
+];
+/// The tables migration 2 adds: grant management and repository indexing.
+pub const MIGRATION_2_TABLES: &[Table] = &[
+    Table::ResourceGrantManagement,
+    Table::IndexingRepositories,
+    Table::IndexingJobs,
+    Table::IndexingBranches,
+    Table::IndexingWebhookDeliveries,
+    Table::IndexingWorkers,
+];
+
+/// Generate the fixed schema in foreign-key creation order from its single declaration:
+/// every table, each followed by its separately created indexes.
+pub fn schema_statements(dialect: Dialect) -> impl Iterator<Item = String> {
     TABLES
         .iter()
-        .map(move |table| table.create_statement(dialect))
+        .flat_map(move |table| table.statements(dialect))
 }

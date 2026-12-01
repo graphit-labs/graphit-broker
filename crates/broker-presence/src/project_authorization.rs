@@ -52,6 +52,7 @@ pub fn broker_project_authorization_router(
             local: None,
             upstream: false,
             scopes: config.required_scopes.clone(),
+            indexing_job: false,
         },
         config,
     };

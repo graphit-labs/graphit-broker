@@ -49,6 +49,7 @@ pub fn hub_catalog_router(
             local: Some(config.audience.clone()),
             upstream: false,
             scopes: Vec::new(),
+            indexing_job: false,
         },
         reader,
         config,

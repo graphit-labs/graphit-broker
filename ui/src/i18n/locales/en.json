@@ -55,8 +55,10 @@
       "people": "People",
       "admins": "Admins",
       "platform": "Status",
-      "instructions": "Instructions"
-    }
+      "instructions": "Instructions",
+      "repositories": "Repos"
+    },
+    "repositories": "Repositories"
   },
   "prefs": {
     "theme": "Theme",
@@ -255,7 +257,9 @@
     "empty": {
       "title": "Nobody has access yet",
       "body": "Give a person or a team access to projects. They then see those projects in Graphit."
-    }
+    },
+    "managed": "Managed",
+    "managedHint": "The Broker maintains this grant for repository indexing; change its repository instead"
   },
   "editor": {
     "newTitle": "Give access",
@@ -388,7 +392,10 @@
     "last_admin": "This is the last administrator. Add another administrator first.",
     "builtin": "Built-in roles can't change.",
     "disabled": "This account is turned off.",
-    "out_of_range": "Choose an expiry this Broker allows."
+    "out_of_range": "Choose an expiry this Broker allows.",
+    "unsupported_scheme": "Use an SSH URL, such as git@github.com:org/repo.git.",
+    "host_not_allowed": "This host isn't in the Broker's indexing.allowed_hosts.",
+    "invalid_url": "This isn't a valid SSH repository URL."
   },
   "upgrade": {
     "action": "Upgrade",
@@ -631,7 +638,9 @@
     "roles.read": "See admins and roles",
     "roles.write": "Change admins and roles",
     "users.read": "See people and services",
-    "users.write": "Change people and services"
+    "users.write": "Change people and services",
+    "repositories.read": "See repositories and indexing",
+    "repositories.write": "Register and change repositories"
   },
   "platform": {
     "title": "Platform status",
@@ -752,6 +761,104 @@
     "empty": {
       "title": "No overrides",
       "body": "Graphit agents use the built-in instructions. Add an override to change one template for everyone."
+    }
+  },
+  "repositories": {
+    "title": "Repositories",
+    "description": "Git repositories the Broker keeps indexed. Workers fetch them with their own SSH key, index every marked branch and publish it to the Hub.",
+    "register": "Register repository",
+    "registerBody": "Workers will fetch it over SSH, so the URL must be an SSH remote on an allowed host.",
+    "registered": "Repository registered",
+    "registeredBody": "Add this webhook to the Git host now: the secret is shown only once.",
+    "open": "Open repository",
+    "name": "Name",
+    "url": "SSH URL",
+    "urlHint": "For example git@github.com:org/repo.git. The provider is detected from the host.",
+    "list": "Repositories",
+    "error": "The repositories didn't load",
+    "project": "Project",
+    "defaultBranch": "default branch {{branch}}",
+    "scan": "Scan now",
+    "rotate": "Rotate webhook secret",
+    "rotated": "New webhook secret",
+    "delete": "Delete",
+    "deleteTitle": "Delete {{name}}?",
+    "deleteImpact": "Indexing stops and the repository's access grant is removed. Snapshots already in the Hub stay.",
+    "empty": {
+      "title": "No repository is registered",
+      "body": "Register a repository; a worker then probes it and you confirm its project."
+    },
+    "status": {
+      "awaiting_probe": "Waiting for a worker",
+      "awaiting_confirmation": "Confirm the project",
+      "active": "Indexing",
+      "disabled": "Off"
+    },
+    "workers": {
+      "title": "Workers",
+      "body": "Authorize these keys on the Git host: as a deploy key, or on a read-only machine user for many repositories.",
+      "none": "No worker is connected. Deploy a Graphit Code worker with a worker credential; until then jobs wait in the queue.",
+      "online": "Online",
+      "offline": "Offline",
+      "copyKey": "Copy fingerprint"
+    },
+    "webhook": {
+      "url": "Webhook URL",
+      "secret": "Webhook secret",
+      "secretHint": "The sender signs each delivery with HMAC-SHA256 in {{header}}.",
+      "copyUrl": "Copy webhook URL",
+      "copySecret": "Copy secret"
+    },
+    "confirm": {
+      "title": "Project",
+      "waiting": "Waiting for a worker to read the default branch…",
+      "failed": "The probe failed ({{code}}).",
+      "found": "The marker on {{branch}} names this project:",
+      "name": "Name",
+      "id": "ID",
+      "action": "Confirm project",
+      "noMarker": "The default branch has no .graphit/project.json, or it is ephemeral. Add a marker and probe again.",
+      "probeAgain": "Probe again"
+    },
+    "branches": {
+      "title": "Branches",
+      "empty": "No scan has run yet.",
+      "branch": "Branch",
+      "head": "Head",
+      "snapshot": "Snapshot",
+      "status": "Status",
+      "default": "default",
+      "reindex": "Reindex",
+      "copyRef": "Copy Hub reference",
+      "updating": "updating"
+    },
+    "branchStatus": {
+      "indexed": "Indexed",
+      "pending": "Queued",
+      "no_marker": "No marker",
+      "ephemeral": "Ephemeral",
+      "project_mismatch": "Other project",
+      "failed": "Failed",
+      "excluded": "Excluded",
+      "deleted": "Deleted"
+    },
+    "jobs": {
+      "title": "Jobs",
+      "empty": "No job yet.",
+      "retry": "Retry"
+    },
+    "jobKind": {
+      "probe": "Probe",
+      "scan": "Scan",
+      "index": "Index"
+    },
+    "jobState": {
+      "queued": "Queued",
+      "leased": "Running",
+      "succeeded": "Done",
+      "failed": "Failed",
+      "cancelled": "Cancelled",
+      "superseded": "Superseded"
     }
   }
 }

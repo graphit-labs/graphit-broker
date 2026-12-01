@@ -28,6 +28,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod indexing;
 mod platform;
 pub use platform::{AdminCatalog, AdminPlatform};
 
@@ -52,6 +53,8 @@ pub struct AdminHttpConfig {
     pub service_credential_max_ttl: Duration,
     /// What the platform status page reports and where project names come from.
     pub platform: AdminPlatform,
+    /// Repository indexing; without it the repository routes are not served.
+    pub indexing: Option<Arc<broker_control::Indexing>>,
 }
 broker_security::redacted!(AdminHttpConfig);
 impl AdminHttpConfig {
@@ -140,6 +143,9 @@ pub fn admin_router(
         );
     if config.cookie.is_some() {
         router = router.route("/admin/auth/logout", post(logout));
+    }
+    if config.indexing.is_some() {
+        router = indexing::routes(router);
     }
     let limit = axum::extract::DefaultBodyLimit::max(config.body_bytes.get());
     Ok(router.layer(limit).with_state(Arc::new(AdminState {

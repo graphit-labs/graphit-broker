@@ -14,7 +14,9 @@ pub fn validate_initial_administrator_password(password: &str) -> Result<(), Err
     }
 }
 
-static ANY_USER: Sql = Sql::new("SELECT username FROM local_users LIMIT 1");
+/// Service identities (the indexing bot) do not count: they never sign in.
+static ANY_USER: Sql =
+    Sql::new("SELECT username FROM local_users WHERE identity_kind='human' LIMIT 1");
 static INSERT_ADMIN: Sql = Sql::new(
     "INSERT INTO local_users(username,subject,identity_kind,password_hash,name,email,organization,\
      teams_json,enabled,password_change_required,revision,created_at,updated_at) \

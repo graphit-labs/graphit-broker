@@ -202,3 +202,49 @@ export function useLogout() {
     },
   })
 }
+
+// ── Repository indexing ─────────────────────────────────────────────────────
+
+/** Jobs move on their own, so indexing views poll while they are open. */
+const POLL = 5_000
+
+export function useRepositories() {
+  return useQuery({ queryKey: ['repositories'], queryFn: ({ signal }) => get(`${s.API}/repositories`, s.repositories, signal), refetchInterval: POLL })
+}
+export function useRepository(id: string | undefined) {
+  return useQuery({
+    queryKey: ['repositories', id],
+    queryFn: ({ signal }) => get(`${s.API}/repositories/${enc(id!)}`, s.repositoryDetail, signal),
+    enabled: !!id,
+    refetchInterval: POLL,
+  })
+}
+export function useWorkers() {
+  return useQuery({ queryKey: ['indexing-workers'], queryFn: ({ signal }) => get(`${s.API}/indexing/workers`, s.workers, signal), refetchInterval: POLL })
+}
+function useRepositoryWrite<T, R>(fn: (input: T) => Promise<R>) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['repositories'] })
+      void client.invalidateQueries({ queryKey: ['grants'] })
+    },
+  })
+}
+export const useRegisterRepository = () =>
+  useRepositoryWrite((input: { name: string; url: string }) => send('POST', `${s.API}/repositories`, input, s.registeredRepository))
+export const useDeleteRepository = () => useRepositoryWrite((id: string) => send('DELETE', `${s.API}/repositories/${enc(id)}`, undefined, s.empty))
+export const useProbeRepository = () => useRepositoryWrite((id: string) => send('POST', `${s.API}/repositories/${enc(id)}/probe`, undefined, s.jobEnvelope))
+export const useConfirmProject = () =>
+  useRepositoryWrite(({ id, project }: { id: string; project: { id: string; name: string } }) =>
+    send('PUT', `${s.API}/repositories/${enc(id)}/project`, project, s.repositoryEnvelope),
+  )
+export const useScanRepository = () => useRepositoryWrite((id: string) => send('POST', `${s.API}/repositories/${enc(id)}/scan`, undefined, s.jobEnvelope))
+export const useReindexBranch = () =>
+  useRepositoryWrite(({ id, hash, force }: { id: string; hash: string; force: boolean }) =>
+    send('POST', `${s.API}/repositories/${enc(id)}/branches/${enc(hash)}/reindex`, { force }, s.jobEnvelope),
+  )
+export const useRotateWebhookSecret = () =>
+  useRepositoryWrite((id: string) => send('POST', `${s.API}/repositories/${enc(id)}/webhook-secret`, undefined, s.webhookSecret))
+export const useRetryJob = () => useRepositoryWrite((id: string) => send('POST', `${s.API}/indexing/jobs/${enc(id)}/retry`, undefined, s.jobEnvelope))

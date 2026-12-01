@@ -50,3 +50,6 @@ pub use local_mfa::{
     LocalMfaEnrollment, LocalMfaError, LocalMfaProtector, LocalRecoveryCodes, PreparedLocalMfa,
     new_local_auth_challenge, normalize_local_recovery_code, validate_local_auth_challenge,
 };
+
+mod webhook_secret;
+pub use webhook_secret::{WebhookSecret, WebhookSecretError, WebhookSecretProtector};

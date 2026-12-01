@@ -141,6 +141,25 @@ impl ForeignKeyDefinition {
     }
 }
 
+/// A non-unique secondary index. MySQL declares it inside `CREATE TABLE`, so creating the
+/// table stays one idempotent statement; the other dialects use `CREATE INDEX IF NOT EXISTS`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndexDefinition {
+    name: &'static str,
+    columns: &'static [&'static str],
+}
+impl IndexDefinition {
+    pub(super) const fn new(name: &'static str, columns: &'static [&'static str]) -> Self {
+        Self { name, columns }
+    }
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+    pub const fn columns(&self) -> &'static [&'static str] {
+        self.columns
+    }
+}
+
 /// Immutable canonical declaration, shared by all renderers and physical projections.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TableDefinition {
@@ -148,6 +167,7 @@ pub struct TableDefinition {
     columns: &'static [ColumnDefinition],
     primary_key: PrimaryKeyDefinition,
     foreign_keys: &'static [ForeignKeyDefinition],
+    indexes: &'static [IndexDefinition],
 }
 impl TableDefinition {
     pub(super) const fn new(
@@ -155,13 +175,35 @@ impl TableDefinition {
         columns: &'static [ColumnDefinition],
         primary_key: PrimaryKeyDefinition,
         foreign_keys: &'static [ForeignKeyDefinition],
+        indexes: &'static [IndexDefinition],
     ) -> Self {
         Self {
             name,
             columns,
             primary_key,
             foreign_keys,
+            indexes,
         }
+    }
+    pub const fn indexes(&self) -> &'static [IndexDefinition] {
+        self.indexes
+    }
+    /// `CREATE INDEX IF NOT EXISTS` for each secondary index; MySQL has none (they are inline).
+    pub(super) fn index_statements(&self, dialect: Dialect) -> Vec<String> {
+        if dialect == Dialect::Mysql {
+            return Vec::new();
+        }
+        self.indexes
+            .iter()
+            .map(|index| {
+                format!(
+                    "CREATE INDEX IF NOT EXISTS {} ON {}({})",
+                    index.name,
+                    self.name,
+                    index.columns.join(", ")
+                )
+            })
+            .collect()
     }
     pub const fn name(&self) -> &'static str {
         self.name
@@ -212,6 +254,15 @@ impl TableDefinition {
                 key.target.name(),
                 key.target_column
             ));
+        }
+        if dialect == Dialect::Mysql {
+            for index in self.indexes {
+                items.push(format!(
+                    "INDEX {}({})",
+                    index.name,
+                    index.columns.join(", ")
+                ));
+            }
         }
         let mut sql = format!(
             "CREATE TABLE IF NOT EXISTS {} ({})",

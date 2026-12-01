@@ -36,7 +36,7 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
-    assert_eq!(actual.len(), 25);
+    assert_eq!(actual.len(), 31);
     // Independent physical inventory for the current Rust schema.
     let fields: &[(&str, &[&str])] = &[
         ("schema_meta", &["id", "format", "epoch"]),
@@ -232,6 +232,109 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "embedding_json",
             ],
         ),
+        ("resource_grant_management", &["grant_id", "managed_by"]),
+        (
+            "indexing_repositories",
+            &[
+                "id",
+                "name",
+                "url",
+                "host",
+                "provider",
+                "project_id",
+                "project_name",
+                "default_branch",
+                "branch_include_json",
+                "branch_exclude_json",
+                "max_branches",
+                "webhook_secret_ciphertext",
+                "webhook_secret_previous_ciphertext",
+                "webhook_previous_expires_at",
+                "scip_enabled",
+                "enabled",
+                "revision",
+                "last_scan_at",
+                "created_by",
+                "created_at",
+                "updated_at",
+            ],
+        ),
+        (
+            "indexing_jobs",
+            &[
+                "id",
+                "repository_id",
+                "kind",
+                "branch",
+                "branch_hash",
+                "commit_sha",
+                "force_rebuild",
+                "state",
+                "priority",
+                "run_after",
+                "attempts",
+                "max_attempts",
+                "lease_owner",
+                "lease_expires_at",
+                "heartbeat_at",
+                "deadline_at",
+                "pending_key",
+                "running_key",
+                "trigger_source",
+                "requested_by",
+                "progress",
+                "error_code",
+                "error_message",
+                "log_tail",
+                "result_json",
+                "created_at",
+                "started_at",
+                "finished_at",
+            ],
+        ),
+        (
+            "indexing_branches",
+            &[
+                "repository_id",
+                "branch_hash",
+                "branch",
+                "head_sha",
+                "indexed_sha",
+                "status",
+                "ast_version",
+                "knowledge_version",
+                "indexer_version",
+                "last_job_id",
+                "updated_at",
+                "deleted_at",
+            ],
+        ),
+        (
+            "indexing_webhook_deliveries",
+            &[
+                "repository_id",
+                "delivery_hash",
+                "event",
+                "received_at",
+                "outcome",
+            ],
+        ),
+        (
+            "indexing_workers",
+            &[
+                "worker_id",
+                "owner_subject",
+                "hostname",
+                "code_version",
+                "capacity",
+                "active_jobs",
+                "ssh_public_keys_json",
+                "last_error_code",
+                "started_at",
+                "heartbeat_at",
+                "last_lease_at",
+            ],
+        ),
     ];
     for (table, wanted) in fields {
         let found = db
@@ -387,7 +490,7 @@ fn foreign_keys_reject_orphans_and_cascade_all_defined_relations() {
             .count();
         foreign_key_count += count;
     }
-    assert_eq!(foreign_key_count, 12);
+    assert_eq!(foreign_key_count, 16);
 }
 
 #[test]
@@ -484,20 +587,38 @@ fn dialects_select_static_sql_without_placeholder_or_identifier_rewriting() {
             " ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
         ));
         assert!(!mysql.contains("VARCHAR(40)"));
+        let inline: String = table
+            .definition()
+            .indexes()
+            .iter()
+            .map(|index| format!(", INDEX {}({})", index.name(), index.columns().join(", ")))
+            .collect();
+        let body = mysql
+            .strip_suffix(
+                " ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin",
+            )
+            .unwrap()
+            .replacen(&format!("{inline})"), ")", 1);
         if matches!(
             table,
             Table::EmbeddingCache | Table::BrokerInstanceProjectVersions
         ) {
             assert!(sqlite.contains(" TEXT NOT NULL"));
             assert!(mysql.contains(" LONGTEXT NOT NULL"));
+        } else if *table == Table::IndexingJobs {
+            assert_eq!(body.replace("LONGTEXT", "TEXT"), sqlite);
         } else {
-            assert_eq!(
-                mysql
-                    .strip_suffix(" ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin")
-                    .unwrap(),
-                sqlite
-            );
+            assert_eq!(body, sqlite);
         }
+        for index in table.definition().indexes() {
+            assert!(table.statements(Dialect::Sqlite).contains(&format!(
+                "CREATE INDEX IF NOT EXISTS {} ON {}({})",
+                index.name(),
+                table.name(),
+                index.columns().join(", ")
+            )));
+        }
+        assert_eq!(table.statements(Dialect::Mysql), [mysql]);
     }
 }
 
@@ -558,7 +679,7 @@ fn seeds_match_builtin_contract_and_supply_one_captured_timestamp() {
         .unwrap();
         assert_ne!(action.as_str(), "*");
     }
-    assert_eq!(BuiltinRole::Admin.actions().len(), 9);
+    assert_eq!(BuiltinRole::Admin.actions().len(), 11);
     let expected_admin: BTreeSet<&str> = [
         "session.read",
         "configuration.read",
@@ -569,6 +690,8 @@ fn seeds_match_builtin_contract_and_supply_one_captured_timestamp() {
         "users.read",
         "users.write",
         "projects.read",
+        "repositories.read",
+        "repositories.write",
     ]
     .into_iter()
     .collect();
@@ -588,7 +711,7 @@ fn seeds_match_builtin_contract_and_supply_one_captured_timestamp() {
             .collect::<Vec<_>>(),
         ["session.read", "projects.read"]
     );
-    assert_eq!(seeds.permissions().count(), 11);
+    assert_eq!(seeds.permissions().count(), 13);
     assert_eq!(seeds.acl_revision(), 1);
     db.execute(
         "INSERT INTO resource_acl_state VALUES (1,?1,?2)",
@@ -615,7 +738,7 @@ fn timestamp_conversion_rejects_invalid_range_and_orders_numerically() {
     assert!(TimestampMicros::new(2).unwrap() > TimestampMicros::new(1).unwrap());
 }
 
-const TYPED_SCHEMA_ORACLE: usize = 138;
+const TYPED_SCHEMA_ORACLE: usize = 217;
 
 #[test]
 fn typed_schema_projects_every_declared_column_and_constraint() {
@@ -636,14 +759,14 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .filter(|table| table.primary_key().inline())
             .count(),
-        16
+        20
     );
     assert_eq!(
         definitions
             .iter()
             .filter(|table| !table.primary_key().inline())
             .count(),
-        9
+        11
     );
     assert_eq!(
         definitions
@@ -651,14 +774,21 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .flat_map(|table| table.columns())
             .filter(|column| column.unique())
             .count(),
-        4
+        8
     );
     assert_eq!(
         definitions
             .iter()
             .map(|table| table.foreign_keys().len())
             .sum::<usize>(),
-        12
+        16
+    );
+    assert_eq!(
+        definitions
+            .iter()
+            .map(|table| table.indexes().len())
+            .sum::<usize>(),
+        3
     );
     assert_eq!(
         definitions

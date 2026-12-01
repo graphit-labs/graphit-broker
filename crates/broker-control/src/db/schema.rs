@@ -11,7 +11,7 @@
 use super::{Db, Dialect, Sql, Tx, Value};
 use crate::{error::Error, flow::now_micros};
 use broker_store::{
-    schema::{SchemaVersion, TABLES},
+    schema::{MIGRATION_1_TABLES, MIGRATION_2_TABLES, SchemaVersion, TABLES, Table},
     seeds::InitialSeeds,
     time::TimestampMicros,
 };
@@ -25,18 +25,30 @@ struct Migration {
     statements: fn(Dialect) -> Vec<String>,
 }
 /// Append only. Never edit a released migration; add the next number instead.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    statements: initial,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        statements: initial,
+    },
+    Migration {
+        version: 2,
+        statements: indexing,
+    },
+];
 pub const LATEST: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
-/// Migration 1: the schema as `broker-store` declares it, plus its `schema_meta` row.
-fn initial(dialect: Dialect) -> Vec<String> {
-    let mut statements: Vec<String> = TABLES
+/// Each table's `CREATE TABLE IF NOT EXISTS` and index statements, so every statement is
+/// idempotent (MySQL commits each one on its own).
+fn create(dialect: Dialect, tables: &[Table]) -> Vec<String> {
+    tables
         .iter()
-        .map(|table| qualify(dialect, table.create_statement(dialect)))
-        .collect();
+        .flat_map(|table| table.statements(dialect))
+        .map(|statement| qualify(dialect, statement))
+        .collect()
+}
+/// Migration 1: the frozen first table list, plus its `schema_meta` row.
+fn initial(dialect: Dialect) -> Vec<String> {
+    let mut statements = create(dialect, MIGRATION_1_TABLES);
     let meta = format!(
         "INSERT INTO schema_meta(id,format,epoch) VALUES(1,'{}',{})",
         SchemaVersion::FORMAT,
@@ -48,16 +60,22 @@ fn initial(dialect: Dialect) -> Vec<String> {
     });
     statements
 }
-/// PostgreSQL sessions search `pg_catalog` first, so new tables name their schema.
+/// Migration 2: grant management and repository indexing.
+fn indexing(dialect: Dialect) -> Vec<String> {
+    create(dialect, MIGRATION_2_TABLES)
+}
+/// PostgreSQL sessions search `pg_catalog` first, so new tables and indexes name their schema.
 fn qualify(dialect: Dialect, ddl: String) -> String {
-    if dialect == Dialect::Postgres {
+    if dialect != Dialect::Postgres {
+        ddl
+    } else if ddl.starts_with("CREATE INDEX ") {
+        ddl.replacen(" ON ", " ON public.", 1)
+    } else {
         ddl.replacen(
             "CREATE TABLE IF NOT EXISTS ",
             "CREATE TABLE IF NOT EXISTS public.",
             1,
         )
-    } else {
-        ddl
     }
 }
 fn ledger(dialect: Dialect) -> String {
@@ -220,14 +238,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migration_one_renders_the_declared_tables_for_every_dialect() {
+    fn migrations_render_every_declared_table_once_for_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::Mysql, Dialect::Sqlite] {
             let statements = initial(dialect);
-            assert_eq!(statements.len(), TABLES.len() + 1);
+            assert_eq!(statements.len(), MIGRATION_1_TABLES.len() + 1);
             assert!(statements.iter().all(|s| !s.contains("$")));
         }
+        let mut all: Vec<_> = MIGRATION_1_TABLES
+            .iter()
+            .chain(MIGRATION_2_TABLES)
+            .collect();
+        all.sort_by_key(|table| table.name());
+        let mut declared: Vec<_> = TABLES.iter().collect();
+        declared.sort_by_key(|table| table.name());
+        assert_eq!(all, declared);
         assert!(initial(Dialect::Postgres)[0].starts_with("CREATE TABLE IF NOT EXISTS public."));
+        let pg = indexing(Dialect::Postgres);
+        assert!(pg.iter().any(|s| s
+            == "CREATE INDEX IF NOT EXISTS indexing_jobs_queue ON public.indexing_jobs(state, run_after)"));
+        let mysql = indexing(Dialect::Mysql);
+        assert_eq!(mysql.len(), MIGRATION_2_TABLES.len());
+        assert!(
+            mysql
+                .iter()
+                .any(|s| s.contains("INDEX indexing_jobs_queue(state, run_after)"))
+        );
         assert!(ledger(Dialect::Mysql).ends_with("COLLATE=utf8mb4_bin"));
-        assert_eq!(LATEST, 1);
+        assert_eq!(LATEST, 2);
     }
 }
