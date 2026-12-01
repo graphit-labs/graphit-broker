@@ -1,5 +1,5 @@
 import { delay, http, HttpResponse } from 'msw'
-import { API, type GrantRule, type LocalUser, type UserInput } from '@/api/schemas'
+import { API, type GrantRule, type IndexingJob, type LocalUser, type Repository, type RepositoryInput, type RepositoryUpdate, type UserInput } from '@/api/schemas'
 import { allProjects, GRANT_ID } from '@/lib/access'
 import { mockScenario, mockUser, setMockUser } from './control'
 import { callerFor, callerOf, evaluate } from './evaluate'
@@ -21,6 +21,7 @@ const fresh = () => ({
   repositories: structuredClone(f.repositories),
   branches: structuredClone(f.repositoryBranches),
   jobs: structuredClone(f.repositoryJobs),
+  apiTokens: structuredClone(f.apiTokens.tokens),
 })
 let db = fresh()
 const challenges = new Map<string, { username: string; next: 'password-change' | 'mfa' | 'mfa-enrollment' }>()
@@ -179,6 +180,30 @@ function userFrom(input: UserInput, current?: LocalUser): LocalUser | Response {
     created_at: current?.created_at ?? new Date().toISOString(),
     updated_at: new Date().toISOString(),
   }
+}
+
+// ── Repository indexing ─────────────────────────────────────────────────────
+
+const signatureHeader = (provider: string) =>
+  ({ github: 'X-Hub-Signature-256', gitlab: 'X-Gitlab-Token', bitbucket_cloud: 'X-Hub-Signature', bitbucket_dc: 'X-Hub-Signature', gitea: 'X-Gitea-Signature' })[provider] ??
+  'X-Graphit-Signature-256'
+
+/** The secret shown once; GitLab signed webhooks also get a signing token. */
+const secretOf = (repository: Repository, secret: string) => ({
+  url: repository.webhook_url,
+  secret,
+  signature_header: repository.webhook.signature_header,
+  ...(repository.provider === 'gitlab' ? { signing_token: 'whsec_c2lnbmluZy10b2tlbg==' } : {}),
+})
+
+function queueJob(repositoryId: string, kind: string, over: Partial<IndexingJob> = {}): IndexingJob {
+  const now = new Date().toISOString()
+  const job: IndexingJob = {
+    id: `${repositoryId}-${kind}-${Date.now()}`, repository_id: repositoryId, kind, branch: null, commit: null, force: false,
+    state: 'queued', attempts: 0, max_attempts: 5, trigger: 'admin', run_after: now, created_at: now, ...over,
+  }
+  db.jobs[repositoryId] = [job, ...(db.jobs[repositoryId] ?? [])]
+  return job
 }
 
 export const handlers = [
@@ -522,21 +547,35 @@ export const handlers = [
   http.post(
     `${API}/repositories`,
     admin('repositories.write', async (request) => {
-      const { name = '', url = '' } = await body<{ name?: string; url?: string }>(request)
+      const { name = '', url = '', provider, api_url, api_token } = await body<Partial<RepositoryInput>>(request)
       if (!/^(ssh:\/\/)?[\w.-]+@[\w.-]+[:/]/.test(url)) return fieldFail('invalid_repository', 'This is not a valid SSH repository URL', 'url', 'unsupported_scheme')
       if (db.repositories.some((r) => r.url === url)) return fieldFail('invalid_repository', 'This repository is already registered', 'url', 'taken')
       const id = `01JREPO${String(db.repositories.length + 1).padStart(19, '0')}`
       const host = url.replace(/^ssh:\/\//, '').split('@')[1].split(/[:/]/)[0]
-      const repository = {
+      const detected = provider ?? (host === 'github.com' ? 'github' : host === 'gitlab.com' ? 'gitlab' : host === 'bitbucket.org' ? 'bitbucket_cloud' : 'generic')
+      const token = api_token ? 'repository' : db.apiTokens.some((t) => t.host === host) ? 'host' : 'none'
+      const managed = detected !== 'generic' && token !== 'none'
+      const repository: Repository = {
         id,
         name,
         url,
         host,
-        provider: host === 'github.com' ? 'github' : 'generic',
-        status: 'awaiting_confirmation' as const,
+        provider: detected,
+        status: 'awaiting_confirmation',
         project: null,
         default_branch: 'main',
+        branches: { include: [], exclude: [], max: 100 },
         webhook_url: `https://broker.example.com/v1/indexing/webhooks/${id}`,
+        webhook: {
+          state: managed ? 'active' : 'manual',
+          hook_id: managed ? '90210' : null,
+          error: null,
+          token,
+          api_url: detected === 'generic' ? null : (api_url ?? `https://api.${host}`),
+          api_url_override: api_url ?? null,
+          signature_header: signatureHeader(detected),
+          previous_secret_expires_at: null,
+        },
         probe: {
           id: `${id}-probe`, repository_id: id, kind: 'probe', state: 'succeeded', force: false, attempts: 1, max_attempts: 5,
           trigger: 'registration', run_after: new Date().toISOString(), created_at: new Date().toISOString(),
@@ -547,9 +586,8 @@ export const handlers = [
       }
       db.repositories.push(repository)
       db.branches[id] = []
-      db.jobs[id] = [repository.probe]
-      const webhook = { url: repository.webhook_url, secret: 'whsec-shown-once', signature_header: repository.provider === 'github' ? 'X-Hub-Signature-256' : 'X-Graphit-Signature-256' }
-      return HttpResponse.json({ repository, webhook }, { status: 201 })
+      db.jobs[id] = [repository.probe!]
+      return HttpResponse.json({ repository, webhook: secretOf(repository, 'whsec-shown-once') }, { status: 201 })
     }),
   ),
   http.get(
@@ -560,10 +598,73 @@ export const handlers = [
       return HttpResponse.json({ repository, branches: db.branches[id] ?? [], jobs: db.jobs[id] ?? [] })
     }),
   ),
+  http.put(
+    `${API}/repositories/:id`,
+    admin('repositories.write', async (request, { id }) => {
+      const repository = db.repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'repository_not_found', 'no such repository')
+      const input = await body<RepositoryUpdate>(request)
+      if (input.name !== undefined) {
+        if (!input.name.trim()) return fieldFail('invalid_repository', 'The name is required', 'name', 'required')
+        repository.name = input.name
+      }
+      if (input.branches) {
+        if (JSON.stringify(input.branches) !== JSON.stringify(repository.branches)) queueJob(id, 'scan')
+        repository.branches = input.branches
+      }
+      if (input.enabled !== undefined) repository.status = input.enabled ? (repository.project ? 'active' : 'awaiting_confirmation') : 'disabled'
+      if (input.api_url !== undefined) {
+        repository.webhook.api_url_override = input.api_url || null
+        repository.webhook.api_url = input.api_url || (repository.provider === 'generic' ? null : `https://api.${repository.host}`)
+      }
+      repository.updated_at = new Date().toISOString()
+      return HttpResponse.json({ repository })
+    }),
+  ),
   http.delete(
     `${API}/repositories/:id`,
     admin('repositories.write', (_request, { id }) => {
+      const repository = db.repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'repository_not_found', 'no such repository')
       db.repositories = db.repositories.filter((r) => r.id !== id)
+      const webhook =
+        repository.webhook.state !== 'active'
+          ? { state: 'manual', error: null }
+          : repository.provider === 'gitlab'
+            ? { state: 'delete_failed', error: 'GitLab answered 403: the token cannot delete hooks' }
+            : { state: 'deleted', error: null }
+      return HttpResponse.json({ webhook })
+    }),
+  ),
+  http.post(
+    `${API}/repositories/:id/webhook`,
+    admin('repositories.write', (_request, { id }) => {
+      const repository = db.repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'repository_not_found', 'no such repository')
+      repository.webhook =
+        repository.webhook.token === 'none'
+          ? { ...repository.webhook, state: 'failed', error: `No provider API token for ${repository.host}` }
+          : { ...repository.webhook, state: 'active', hook_id: '77', error: null }
+      return HttpResponse.json({ webhook: repository.webhook })
+    }),
+  ),
+  http.put(
+    `${API}/repositories/:id/api-token`,
+    admin('repositories.write', async (request, { id }) => {
+      const repository = db.repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'repository_not_found', 'no such repository')
+      const { token = '' } = await body<{ token?: string }>(request)
+      if (!token.trim()) return fieldFail('invalid_api_token', 'The token is required', 'token', 'required')
+      repository.webhook.token = 'repository'
+      return noContent()
+    }),
+  ),
+  http.delete(
+    `${API}/repositories/:id/api-token`,
+    admin('repositories.write', (_request, { id }) => {
+      const repository = db.repositories.find((r) => r.id === id)
+      if (!repository) return fail(404, 'repository_not_found', 'no such repository')
+      repository.webhook.token = db.apiTokens.some((t) => t.host === repository.host) ? 'host' : 'none'
       return noContent()
     }),
   ),
@@ -589,28 +690,26 @@ export const handlers = [
     admin('repositories.write', (_request, { id }) => {
       const repository = db.repositories.find((r) => r.id === id)
       if (!repository) return fail(404, 'repository_not_found', 'no such repository')
-      return HttpResponse.json({ url: repository.webhook_url, secret: 'whsec-rotated', signature_header: 'X-Hub-Signature-256' })
+      repository.webhook.previous_secret_expires_at = new Date(Date.now() + 86_400_000).toISOString()
+      return HttpResponse.json(secretOf(repository, 'whsec-rotated'))
     }),
   ),
   ...['probe', 'scan'].map((kind) =>
     http.post(
       `${API}/repositories/:id/${kind}`,
-      admin('repositories.write', (_request, { id }) => {
-        const queued = { ...f.repositoryJobs['01JREPO0000000000000000001'][2], id: `${id}-${kind}-${Date.now()}`, repository_id: id, kind, state: 'queued' }
-        db.jobs[id] = [queued, ...(db.jobs[id] ?? [])]
-        return HttpResponse.json({ job: queued }, { status: 202 })
-      }),
+      admin('repositories.write', (_request, { id }) => HttpResponse.json({ job: queueJob(id, kind) }, { status: 202 })),
     ),
   ),
-  http.post(
-    `${API}/repositories/:id/branches/:hash/reindex`,
-    admin('repositories.write', (_request, { id, hash }) => {
-      const branch = (db.branches[id] ?? []).find((b) => b.hash === hash)
-      if (!branch) return fail(404, 'branch_not_found', 'no such branch')
-      const queued = { ...f.repositoryJobs['01JREPO0000000000000000001'][0], id: `reindex-${Date.now()}`, branch: branch.name, commit: branch.head_sha, state: 'queued', worker: null }
-      db.jobs[id] = [queued, ...(db.jobs[id] ?? [])]
-      return HttpResponse.json({ job: queued }, { status: 202 })
-    }),
+  ...['reindex', 'prune'].map((action) =>
+    http.post(
+      `${API}/repositories/:id/branches/:hash/${action}`,
+      admin('repositories.write', (_request, { id, hash }) => {
+        const branch = (db.branches[id] ?? []).find((b) => b.hash === hash)
+        if (!branch) return fail(404, 'branch_not_found', 'no such branch')
+        const job = queueJob(id, action === 'prune' ? 'prune' : 'index', { branch: branch.name, commit: action === 'prune' ? null : branch.head_sha })
+        return HttpResponse.json({ job }, { status: 202 })
+      }),
+    ),
   ),
   http.post(
     `${API}/indexing/jobs/:id/retry`,
@@ -622,5 +721,34 @@ export const handlers = [
       return HttpResponse.json({ job: queued }, { status: 202 })
     }),
   ),
-  http.get(`${API}/indexing/workers`, admin('repositories.read', () => HttpResponse.json({ workers: isEmpty() ? [] : f.workers }))),
+  http.get(
+    `${API}/indexing/workers`,
+    admin('repositories.read', () => HttpResponse.json(isEmpty() ? { workers: [], queue: { ...f.workers.queue, queued: 0, leased: 0, failed_24h: 0 } } : f.workers)),
+  ),
+  http.get(
+    `${API}/indexing/api-tokens`,
+    admin('repositories.read', () => HttpResponse.json({ tokens: isEmpty() ? [] : db.apiTokens, allowed_hosts: f.apiTokens.allowed_hosts })),
+  ),
+  http.put(
+    `${API}/indexing/api-tokens/:host`,
+    admin('repositories.write', async (request, { host }) => {
+      const { token = '', api_url } = await body<{ token?: string; api_url?: string }>(request)
+      if (!f.apiTokens.allowed_hosts.includes(host)) return fieldFail('invalid_api_token', 'This host is not in indexing.allowed_hosts', 'host', 'host_not_allowed')
+      if (!token.trim()) return fieldFail('invalid_api_token', 'The token is required', 'token', 'required')
+      const now = new Date().toISOString()
+      const current = db.apiTokens.find((t) => t.host === host)
+      if (current) Object.assign(current, { api_url: api_url ?? null, updated_at: now })
+      else db.apiTokens.push({ host, api_url: api_url ?? null, created_by: `local|${signedIn()?.subject ?? ''}`, created_at: now, updated_at: now })
+      for (const r of db.repositories) if (r.host === host && r.webhook.token === 'none') r.webhook.token = 'host'
+      return noContent()
+    }),
+  ),
+  http.delete(
+    `${API}/indexing/api-tokens/:host`,
+    admin('repositories.write', (_request, { host }) => {
+      db.apiTokens = db.apiTokens.filter((t) => t.host !== host)
+      for (const r of db.repositories) if (r.host === host && r.webhook.token === 'host') r.webhook.token = 'none'
+      return noContent()
+    }),
+  ),
 ]

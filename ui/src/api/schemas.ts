@@ -257,6 +257,26 @@ export const indexingJob = z.object({
 })
 export type IndexingJob = z.infer<typeof indexingJob>
 
+/** Git hosting providers the Broker knows; `gitea` covers Gitea and Forgejo. */
+export const PROVIDERS = ['github', 'gitlab', 'bitbucket_cloud', 'bitbucket_dc', 'gitea', 'generic'] as const
+
+export const branchFilters = z.object({ include: z.array(z.string()), exclude: z.array(z.string()), max: z.number() })
+export type BranchFilters = z.infer<typeof branchFilters>
+
+/** The repository's webhook: created through the provider API (`active`), failed, or set up by hand. */
+export const webhook = z.object({
+  state: z.enum(['active', 'failed', 'manual']),
+  hook_id: z.string().nullish(),
+  error: z.string().nullish(),
+  /** Where the provider API token comes from. */
+  token: z.enum(['repository', 'host', 'none']),
+  api_url: z.string().nullish(),
+  api_url_override: z.string().nullish(),
+  signature_header: z.string(),
+  previous_secret_expires_at: z.string().nullish(),
+})
+export type Webhook = z.infer<typeof webhook>
+
 export const repository = z.object({
   id: z.string(),
   name: z.string(),
@@ -266,7 +286,9 @@ export const repository = z.object({
   status: z.enum(['awaiting_probe', 'awaiting_confirmation', 'active', 'disabled']),
   project: z.object({ id: z.string(), name: z.string() }).nullish(),
   default_branch: z.string().nullish(),
+  branches: branchFilters,
   webhook_url: z.string(),
+  webhook,
   probe: indexingJob.nullish(),
   created_at: z.string(),
   updated_at: z.string(),
@@ -289,20 +311,59 @@ export type Branch = z.infer<typeof branch>
 export const repositories = z.object({ repositories: z.array(repository) })
 export const repositoryDetail = z.object({ repository, branches: z.array(branch), jobs: z.array(indexingJob) })
 export type RepositoryDetail = z.infer<typeof repositoryDetail>
-export const webhookSecret = z.object({ url: z.string(), secret: z.string(), signature_header: z.string() })
+/** A webhook secret, shown once; `signing_token` only for GitLab signed webhooks. */
+export const webhookSecret = z.object({ url: z.string(), secret: z.string(), signature_header: z.string(), signing_token: z.string().optional() })
 export type WebhookSecret = z.infer<typeof webhookSecret>
 export const registeredRepository = z.object({ repository, webhook: webhookSecret })
 export const repositoryEnvelope = z.object({ repository })
 export const jobEnvelope = z.object({ job: indexingJob })
+export const webhookEnvelope = z.object({ webhook })
+/** What became of the hook on the Git host when a repository is deleted. */
+export const deletedRepository = z.object({ webhook: z.object({ state: z.enum(['deleted', 'manual', 'delete_failed']), error: z.string().nullish() }) })
+
+/** Body of POST repositories. */
+export type RepositoryInput = { name: string; url: string; provider?: string; api_url?: string; api_token?: string }
+/** Body of PUT repositories/{id}: absent members stay; an empty `api_url` clears it. */
+export type RepositoryUpdate = { name?: string; branches?: BranchFilters; enabled?: boolean; api_url?: string }
 
 export const worker = z.object({
   worker_id: z.string(),
+  owner: z.string(),
   hostname: z.string(),
   code_version: z.string(),
-  online: z.boolean(),
-  heartbeat_at: z.string(),
+  capacity: z.number(),
+  active_jobs: z.number(),
   ssh_public_keys: z.array(z.object({ type: z.string(), fingerprint: z.string(), comment: z.string().default('') })),
   last_error_code: z.string().nullish(),
+  /** The Git hosts the worker reaches; empty means every allowed host. */
+  hosts: z.array(z.string()),
+  jobs: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.string(),
+      repository_id: z.string(),
+      repository: z.string(),
+      branch: z.string().nullish(),
+      progress: z.string().nullish(),
+      started_at: z.string().nullish(),
+      lease_expires_at: z.string().nullish(),
+    }),
+  ),
+  online: z.boolean(),
+  started_at: z.string(),
+  heartbeat_at: z.string(),
+  last_lease_at: z.string().nullish(),
 })
 export type Worker = z.infer<typeof worker>
-export const workers = z.object({ workers: z.array(worker) })
+export const workers = z.object({
+  workers: z.array(worker),
+  queue: z.object({ queued: z.number(), leased: z.number(), failed_24h: z.number(), max_queued_jobs: z.number() }),
+})
+export type Workers = z.infer<typeof workers>
+
+/** Host-wide provider API tokens; the tokens themselves are write-only. */
+export const apiTokens = z.object({
+  tokens: z.array(z.object({ host: z.string(), api_url: z.string().nullish(), created_by: z.string(), created_at: z.string(), updated_at: z.string() })),
+  allowed_hosts: z.array(z.string()),
+})
+export type ApiTokens = z.infer<typeof apiTokens>

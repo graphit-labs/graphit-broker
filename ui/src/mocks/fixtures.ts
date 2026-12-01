@@ -1,4 +1,4 @@
-import type { Assignments, Branch, GrantRule, IndexingJob, Instructions, LocalUser, Repository, Status, Worker } from '@/api/schemas'
+import type { ApiTokens, Assignments, Branch, GrantRule, IndexingJob, Instructions, LocalUser, Repository, Status, Workers } from '@/api/schemas'
 import { PRESETS } from '@/lib/access'
 
 /*
@@ -201,10 +201,46 @@ export const repositories: Repository[] = [
     status: 'active',
     project: { id: PROJECT.field, name: 'field-app' },
     default_branch: 'main',
+    branches: { include: [], exclude: ['dependabot/**'], max: 100 },
     webhook_url: 'https://broker.example.com/v1/indexing/webhooks/01JREPO0000000000000000001',
+    webhook: {
+      state: 'active',
+      hook_id: '512344871',
+      error: null,
+      token: 'host',
+      api_url: 'https://api.github.com',
+      api_url_override: null,
+      signature_header: 'X-Hub-Signature-256',
+      previous_secret_expires_at: null,
+    },
     probe: null,
     created_at: '2026-11-01T09:00:00Z',
     updated_at: '2026-11-30T10:00:00Z',
+  },
+  {
+    id: '01JREPO0000000000000000002',
+    name: 'Docs site',
+    url: 'git@gitlab.acme.dev:docs/site.git',
+    host: 'gitlab.acme.dev',
+    provider: 'gitlab',
+    status: 'active',
+    project: { id: PROJECT.docs, name: 'docs-site' },
+    default_branch: 'main',
+    branches: { include: ['main', 'release/*'], exclude: [], max: 20 },
+    webhook_url: 'https://broker.example.com/v1/indexing/webhooks/01JREPO0000000000000000002',
+    webhook: {
+      state: 'failed',
+      hook_id: null,
+      error: 'GitLab answered 403: the token needs the Maintainer role on the project',
+      token: 'repository',
+      api_url: 'https://gitlab.acme.dev/api/v4',
+      api_url_override: 'https://gitlab.acme.dev/api/v4',
+      signature_header: 'X-Gitlab-Token',
+      previous_secret_expires_at: null,
+    },
+    probe: null,
+    created_at: '2026-11-20T09:00:00Z',
+    updated_at: '2026-11-30T09:00:00Z',
   },
 ]
 export const repositoryBranches: Record<string, Branch[]> = {
@@ -240,15 +276,56 @@ export const repositoryJobs: Record<string, IndexingJob[]> = {
     job({ id: 'J1', kind: 'scan', state: 'succeeded' }),
   ],
 }
-export const workers: Worker[] = [
-  {
-    worker_id: 'worker-1',
-    hostname: 'graphit-worker',
-    code_version: '0.1.0',
-    online: true,
-    heartbeat_at: '2026-11-30T10:02:00Z',
-    ssh_public_keys: [{ type: 'ED25519', fingerprint: 'SHA256:q8Yf6m0yXj1JdQyQ5WZ9bY3h0r7kT2oW4uV6nP8sL1c', comment: 'graphit-worker' }],
-    last_error_code: null,
-  },
-]
+export const workers: Workers = {
+  workers: [
+    {
+      worker_id: 'worker-1',
+      owner: 'local|graphit-indexer',
+      hostname: 'graphit-worker',
+      code_version: '0.1.0',
+      capacity: 2,
+      active_jobs: 1,
+      ssh_public_keys: [{ type: 'ED25519', fingerprint: 'SHA256:q8Yf6m0yXj1JdQyQ5WZ9bY3h0r7kT2oW4uV6nP8sL1c', comment: 'graphit-worker' }],
+      last_error_code: null,
+      hosts: [],
+      jobs: [
+        {
+          id: 'J3',
+          kind: 'index',
+          repository_id: '01JREPO0000000000000000001',
+          repository: 'Field app',
+          branch: 'feature/offline-sync',
+          progress: 'Indexing 412 of 1,280 files',
+          started_at: '2026-11-30T10:01:00Z',
+          lease_expires_at: '2026-11-30T10:11:00Z',
+        },
+      ],
+      online: true,
+      started_at: '2026-11-28T08:00:00Z',
+      heartbeat_at: '2026-11-30T10:02:00Z',
+      last_lease_at: '2026-11-30T10:01:00Z',
+    },
+    {
+      worker_id: 'worker-2',
+      owner: 'local|graphit-indexer',
+      hostname: 'gitlab-runner-7',
+      code_version: '0.1.0',
+      capacity: 1,
+      active_jobs: 0,
+      ssh_public_keys: [{ type: 'ED25519', fingerprint: 'SHA256:Zx4kP0b9Qe2nH7sV1mR5tY8wU3oL6aF0cD2gJ4iK7lM', comment: 'gitlab-runner-7' }],
+      last_error_code: 'host_unreachable',
+      hosts: ['gitlab.acme.dev'],
+      jobs: [],
+      online: false,
+      started_at: '2026-11-25T08:00:00Z',
+      heartbeat_at: '2026-11-29T17:40:00Z',
+      last_lease_at: '2026-11-29T17:30:00Z',
+    },
+  ],
+  queue: { queued: 3, leased: 1, failed_24h: 2, max_queued_jobs: 1000 },
+}
+export const apiTokens: ApiTokens = {
+  tokens: [{ host: 'github.com', api_url: null, created_by: 'local|identity-6f1c2a', created_at: '2026-11-01T09:00:00Z', updated_at: '2026-11-01T09:00:00Z' }],
+  allowed_hosts: ['github.com', 'gitlab.acme.dev', 'bitbucket.org'],
+}
 export const PROBED_MARKER = { id: '01JNEWPROJ0000000000000001', name: 'payments', ephemeral: false }
