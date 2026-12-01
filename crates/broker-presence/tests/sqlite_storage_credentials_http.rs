@@ -294,6 +294,7 @@ async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
                 local: Some(AUDIENCE.into()),
                 upstream: false,
                 scopes: vec!["storage".into()],
+                indexing_job: false,
             };
             let control = broker_control::Control::clone(&f.store).with_native(verifier.clone());
             let principal = control

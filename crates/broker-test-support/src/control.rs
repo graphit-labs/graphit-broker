@@ -293,6 +293,7 @@ impl Fixture {
             local: Some(LOCAL_AUDIENCE.into()),
             upstream: false,
             scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            indexing_job: false,
         };
         self.control.authenticate(raw, &accept).await
     }
@@ -302,6 +303,7 @@ impl Fixture {
             local: None,
             upstream: false,
             scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            indexing_job: false,
         };
         self.control.authenticate(raw, &accept).await
     }

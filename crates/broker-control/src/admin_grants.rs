@@ -107,6 +107,11 @@ static UPDATE: Sql = Sql::new(
      WHERE id=$1",
 );
 static DELETE: Sql = Sql::new("DELETE FROM resource_grants WHERE id=$1");
+static MANAGED: Sql =
+    Sql::new("SELECT managed_by FROM resource_grant_management WHERE grant_id=$1");
+static INSERT_MANAGED: Sql =
+    Sql::new("INSERT INTO resource_grant_management(grant_id,managed_by) VALUES($1,$2)");
+static DELETE_MANAGED: Sql = Sql::new("DELETE FROM resource_grant_management WHERE grant_id=$1");
 static BUMP: Sql = Sql::new("UPDATE resource_acl_state SET revision=$1,updated_at=$2 WHERE id=1");
 static CHILDREN: [(Sql, Sql); 4] = [
     (
@@ -144,6 +149,15 @@ impl Control {
             return Err(db::corrupt(()));
         }
         let now = now()?;
+        let target = match &request {
+            AdminGrantRequest::Create(input) => input.id.trim(),
+            AdminGrantRequest::Update { id, .. } | AdminGrantRequest::Delete { id } => id.trim(),
+        };
+        if tx.one(&MANAGED, &[target.into()]).await?.is_some() {
+            return Err(write_failed()
+                .on_field("id", "managed")
+                .saying("The Broker maintains this grant; change its repository instead"));
+        }
         match request {
             AdminGrantRequest::Create(input) => {
                 write_rule(&mut tx, &INSERT, &normalized(input, &input.id)?, now, taken).await?
@@ -170,6 +184,36 @@ impl Control {
         tx.commit().await?;
         Ok(snapshot)
     }
+}
+
+/// Replaces (or with `grant: None` removes) the grant `id` that `managed_by` maintains, in the
+/// caller's transaction, and checks the resulting rule set.
+pub(crate) async fn write_managed(
+    tx: &mut Tx,
+    id: &str,
+    grant: Option<&AdminGrantInput>,
+    managed_by: &str,
+    routes: &AdminGrantRoutes,
+) -> Result<(), Error> {
+    let revision = tx
+        .one(&LOCK_STATE, &[])
+        .await?
+        .ok_or_else(|| db::corrupt(()))?
+        .int(0)?;
+    let now = now()?;
+    for (delete, _) in &CHILDREN {
+        tx.exec(delete, &[id.into()]).await?;
+    }
+    tx.exec(&DELETE_MANAGED, &[id.into()]).await?;
+    tx.exec(&DELETE, &[id.into()]).await?;
+    if let Some(grant) = grant {
+        write_rule(tx, &INSERT, &normalized(grant, id)?, now, taken).await?;
+        tx.exec(&INSERT_MANAGED, &[id.into(), managed_by.into()])
+            .await?;
+    }
+    tx.exec(&BUMP, &[(revision + 1).into(), now.into()]).await?;
+    let snapshot = resource_grants::read(tx).await?;
+    validate_snapshot(&snapshot, routes)
 }
 
 async fn write_rule(

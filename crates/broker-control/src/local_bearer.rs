@@ -16,24 +16,28 @@ pub(crate) const LOCAL_ISSUER: &str = "local";
 pub enum LocalBearerKind {
     Access,
     ServiceCredential,
+    /// A per-job token of the indexing bot.
+    IndexingJob,
 }
 impl LocalBearerKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Access => "access",
             Self::ServiceCredential => "service",
+            Self::IndexingJob => "indexing_job",
         }
     }
     pub const fn token_kind(self) -> TokenKind {
         match self {
             Self::Access => TokenKind::LocalAccess,
             Self::ServiceCredential => TokenKind::ServiceCredential,
+            Self::IndexingJob => TokenKind::IndexingJob,
         }
     }
     const fn identity_kind(self) -> LocalIdentityKind {
         match self {
             Self::Access => LocalIdentityKind::Human,
-            Self::ServiceCredential => LocalIdentityKind::Service,
+            Self::ServiceCredential | Self::IndexingJob => LocalIdentityKind::Service,
         }
     }
 }
@@ -43,6 +47,8 @@ pub(crate) fn kind(raw: &str) -> Option<LocalBearerKind> {
         Some(LocalBearerKind::Access)
     } else if raw.starts_with("gb_sc_") {
         Some(LocalBearerKind::ServiceCredential)
+    } else if raw.starts_with("gb_ij_") {
+        Some(LocalBearerKind::IndexingJob)
     } else {
         None
     }
@@ -358,6 +364,7 @@ mod tests {
     fn only_exact_prefixes_select_a_local_bearer() {
         assert_eq!(kind("gb_at_x"), Some(LocalBearerKind::Access));
         assert_eq!(kind("gb_sc_x"), Some(LocalBearerKind::ServiceCredential));
+        assert_eq!(kind("gb_ij_x"), Some(LocalBearerKind::IndexingJob));
         for raw in [
             "",
             "gb_rt_x",

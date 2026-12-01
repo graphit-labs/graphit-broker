@@ -69,6 +69,7 @@ pub fn storage_credentials_router(
             local: Some(config.audience.clone()),
             upstream: false,
             scopes: config.required_scopes.clone(),
+            indexing_job: true,
         },
         issuer: issuer.ok_or_else(broker_control::Error::configuration)?,
         config,

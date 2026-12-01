@@ -679,6 +679,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "backon"
+version = "1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cffb0e931875b666fc4fcb20fee52e9bbd1ef836fd9e9e04ec21555f9f85f7ef"
+dependencies = [
+ "fastrand",
+]
+
+[[package]]
 name = "base16ct"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -808,15 +817,19 @@ name = "broker-control"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "backon",
  "base64 0.22.1",
  "broker-now-wire",
  "broker-security",
  "broker-store",
  "broker-test-support",
  "chrono",
+ "data-encoding",
  "futures-util",
  "getrandom 0.4.3",
  "globset",
+ "hex",
+ "hmac 0.13.0",
  "http-body-util",
  "hyper",
  "hyper-util",

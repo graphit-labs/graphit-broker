@@ -86,6 +86,7 @@ fn admission(store: &Control, native: Option<&Arc<BrokerAccessVerifier>>) -> Fac
             local: native.is_none().then(|| "explicit-audience".to_owned()),
             upstream: false,
             scopes: vec![],
+            indexing_job: false,
         },
     }
 }

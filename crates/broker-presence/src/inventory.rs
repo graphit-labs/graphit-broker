@@ -53,6 +53,7 @@ pub fn inventory_router(
             local: local_audience,
             upstream: false,
             scopes: config.required_scopes.clone(),
+            indexing_job: false,
         },
         config,
     });

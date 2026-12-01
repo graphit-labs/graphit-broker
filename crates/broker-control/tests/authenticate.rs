@@ -155,6 +155,7 @@ async fn routes_accept_only_their_credential_kinds(backend: Backend) {
         local: Some(LOCAL_AUDIENCE.into()),
         upstream: false,
         scopes: vec![],
+        indexing_job: false,
     };
     assert!(matches!(
         f.control.authenticate("gb_at_alice", &both).await.unwrap(),

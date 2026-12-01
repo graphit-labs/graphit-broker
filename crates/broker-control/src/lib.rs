@@ -153,6 +153,9 @@ pub use oidc_authorization::{
 mod now_channel;
 pub use now_channel::{NowChannelAccess, NowProjectAccess, NowReadMask, PresenceChannel};
 
+pub mod indexing;
+pub use indexing::{Indexing, IndexingConfig};
+
 mod device;
 pub use device::{
     DEVICE_GRANT_TYPE, DeviceAccessToken, DeviceAuthorizationCodes, DeviceAuthorizationPolicy,

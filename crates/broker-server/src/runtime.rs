@@ -190,7 +190,20 @@ async fn serve_inner(
         rerank,
         configuration_yaml,
         instruction_overrides_file,
+        indexing,
     } = config;
+    let public_url = server.public_url().to_owned();
+    // Job tokens carry every scope the routes they reach require.
+    let token_scopes: Vec<String> = storage
+        .required_scopes()
+        .into_iter()
+        .chain(
+            embeddings
+                .iter()
+                .flat_map(|e| e.http.required_scopes.clone()),
+        )
+        .chain(rerank.iter().flat_map(|r| r.http.required_scopes.clone()))
+        .collect();
     let embeddings_backend = embeddings.as_ref().map(|e| e.backend.clone());
     let embeddings_http = embeddings.as_ref().map(|e| e.http.clone());
     let rerank_backend = rerank.as_ref().map(|r| r.backend.clone());
@@ -235,9 +248,15 @@ async fn serve_inner(
         None => None,
     };
     let control = match Control::open(database, digester).await {
-        Ok(control) => control
-            .with_native(verifier.clone())
-            .with_upstream(upstream.clone()),
+        Ok(control) => {
+            let control = control
+                .with_native(verifier.clone())
+                .with_upstream(upstream.clone());
+            match &indexing {
+                Some(indexing) => control.with_protected_identity(&indexing.bot_username),
+                None => control,
+            }
+        }
         Err(error) => {
             close_local(local_login.as_ref(), local_password.as_ref()).await;
             if let Some(backend) = embeddings_backend.as_ref() {
@@ -296,6 +315,66 @@ async fn serve_inner(
             return Err(ServerError::Configuration);
         }
     };
+    let indexing = match indexing {
+        Some(prepared) => {
+            let started = async {
+                let secrets = broker_security::WebhookSecretProtector::new(prepared.pepper)
+                    .map_err(|_| ServerError::Configuration)?;
+                let config = broker_control::IndexingConfig {
+                    bot_username: prepared.bot_username,
+                    allowed_hosts: prepared.allowed_hosts,
+                    public_url: public_url.clone(),
+                    job_timeout: prepared.job_timeout,
+                    lease_ttl: prepared.lease_ttl,
+                    max_attempts: prepared.max_attempts,
+                    base_delay: prepared.base_delay,
+                    max_delay: prepared.max_delay,
+                    retain_snapshots: prepared.retain_snapshots,
+                    webhook_debounce: prepared.debounce,
+                    min_scan_interval: prepared.min_scan_interval,
+                    delivery_retention: Duration::from_secs(7 * 86400),
+                    token_audience: audience.clone(),
+                    token_scopes,
+                    routes: grant_routes.clone(),
+                };
+                broker_control::Indexing::start(control.clone(), config, secrets)
+                    .await
+                    .map_err(|error| ServerError::Database(error.code))
+            };
+            match started.await {
+                Ok(indexing) => Some((
+                    Arc::new(indexing),
+                    broker_presence::IndexingHttpConfig {
+                        audience: audience.clone(),
+                        request_timeout: prepared.request_timeout,
+                        body_bytes: server.body_bytes(),
+                        webhook_body_bytes: prepared.webhook_body_bytes,
+                    },
+                )),
+                Err(error) => {
+                    if let Some(backend) = embeddings_backend.as_ref() {
+                        backend.stop();
+                    }
+                    if let Some(backend) = rerank_backend.as_ref() {
+                        backend.stop();
+                    }
+                    close_partial_presence(
+                        &control,
+                        realtime_hub,
+                        server.shutdown_timeout(),
+                        local_login.as_ref(),
+                        local_password.as_ref(),
+                    )
+                    .await;
+                    return Err(error);
+                }
+            }
+        }
+        None => None,
+    };
+    let coordinator = indexing
+        .as_ref()
+        .map(|(indexing, _)| tokio::spawn(coordinate(indexing.clone())));
     let prepared = (|| {
         let upstream_login = UpstreamLoginHttpConfig {
             input_bytes: server.body_bytes(),
@@ -371,6 +450,7 @@ async fn serve_inner(
                         started_at: Some(std::time::SystemTime::now()),
                         ..Default::default()
                     },
+                    indexing: indexing.as_ref().map(|(indexing, _)| indexing.clone()),
                 },
             }),
             None => None,
@@ -417,12 +497,16 @@ async fn serve_inner(
             project_access,
             presence,
             local_login: local_login.clone(),
+            indexing,
         };
         broker_presence::app(control.clone(), http).map_err(|_| ServerError::Configuration)
     })();
     let routes = match prepared {
         Ok(routes) => routes,
         Err(error) => {
+            if let Some(coordinator) = &coordinator {
+                coordinator.abort();
+            }
             if let Some(backend) = embeddings_backend.as_ref() {
                 backend.stop();
             }
@@ -491,6 +575,9 @@ async fn serve_inner(
                 } else {
                     ServerError::Startup
                 };
+                if let Some(coordinator) = &coordinator {
+                    coordinator.abort();
+                }
                 if let Some(backend) = embeddings_backend.as_ref() {
                     backend.stop();
                 }
@@ -538,6 +625,10 @@ async fn serve_inner(
         }
     };
     ready.store(false, Ordering::Release);
+    if let Some(coordinator) = coordinator {
+        coordinator.abort();
+        let _ = coordinator.await;
+    }
     drop(listener);
     drop(router);
     let end = Instant::now()
@@ -572,4 +663,25 @@ async fn serve_inner(
         return Err(ServerError::Shutdown);
     }
     outcome
+}
+
+/// The coordinator loop every replica runs: the reaper requeues jobs whose lease expired
+/// and revokes their tokens; old webhook deliveries are pruned. Every step is a
+/// compare-and-set, so replicas may run it concurrently.
+async fn coordinate(indexing: Arc<broker_control::Indexing>) {
+    let mut ticks: u64 = 0;
+    let mut interval = tokio::time::interval(Duration::from_secs(15));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        if let Err(error) = indexing.reap().await {
+            eprintln!("indexing reaper: {}", error.code);
+        }
+        if ticks % 240 == 0
+            && let Err(error) = indexing.prune_deliveries().await
+        {
+            eprintln!("indexing delivery pruning: {}", error.code);
+        }
+        ticks = ticks.wrapping_add(1);
+    }
 }

@@ -64,6 +64,8 @@ pub struct HttpConfig {
     pub presence: Option<PresenceHttp>,
     /// Local sign-in for the browser, device and admin login routes.
     pub local_login: Option<Arc<LocalLogin>>,
+    /// The worker job API and repository webhooks.
+    pub indexing: Option<(Arc<broker_control::Indexing>, crate::IndexingHttpConfig)>,
 }
 
 /// All Broker routes over `control`. Any invalid group configuration is `configuration`.
@@ -78,6 +80,7 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
         project_access,
         presence,
         local_login,
+        indexing,
     } = config;
     let reader = storage
         .service
@@ -185,6 +188,9 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
                 login,
             )?)
             .merge(instructions);
+    }
+    if let Some((indexing, config)) = indexing {
+        app = app.merge(crate::indexing_router(indexing, config)?.reset_fallback());
     }
     if let Some(config) = project_access {
         app = app.merge(

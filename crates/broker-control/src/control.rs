@@ -32,6 +32,8 @@ pub struct Accept {
     /// JWTs from the configured upstream OIDC providers.
     pub upstream: bool,
     pub scopes: Vec<String>,
+    /// Indexing job tokens (`gb_ij_`), for the routes a worker's job uses.
+    pub indexing_job: bool,
 }
 
 /// The attributes of a verified Broker access JWT.
@@ -222,6 +224,8 @@ pub enum Capability {
     /// Hub discovery, for a project or for any.
     Hub,
     Inference(ModelKind),
+    /// Leasing and running repository indexing jobs (`indexing:work`, on every project).
+    IndexingWork,
 }
 
 /// The database, the trusted JWT keys and the compiled policy of one server. A clone is a
@@ -237,6 +241,8 @@ pub struct Control {
     timeout: Duration,
     shutdown: Duration,
     policy: Arc<Mutex<Option<Arc<Policy>>>>,
+    /// A system identity (the indexing bot) administrators may not change or delete.
+    protected: Option<Arc<str>>,
 }
 broker_security::redacted!(Control);
 
@@ -273,7 +279,16 @@ impl Control {
             timeout,
             shutdown: timeout,
             policy: Arc::default(),
+            protected: None,
         }
+    }
+    /// Protects the local identity `username` from administrative changes.
+    pub fn with_protected_identity(mut self, username: &str) -> Self {
+        self.protected = Some(Arc::from(username));
+        self
+    }
+    pub(crate) fn protected_identity(&self) -> Option<&str> {
+        self.protected.as_deref()
     }
     /// Trusts Broker-issued access JWTs signed by `native`.
     pub fn with_native(mut self, native: Arc<BrokerAccessVerifier>) -> Self {
@@ -340,6 +355,9 @@ impl Control {
     /// Verifies `bearer` as a local opaque bearer (by its prefix) or a Broker JWT.
     pub async fn authenticate(&self, bearer: &str, accept: &Accept) -> Result<Principal, Error> {
         if let Some(kind) = local_bearer::kind(bearer) {
+            if kind == local_bearer::LocalBearerKind::IndexingJob && !accept.indexing_job {
+                return Err(Error::unauthorized());
+            }
             let audience = accept.local.as_deref().ok_or_else(Error::unauthorized)?;
             let user = local_bearer::verify(
                 &self.db,
@@ -506,5 +524,9 @@ pub(crate) fn allows_who(
                     .any(|p| p == "*" || project.is_none_or(|project| p == project))
         }),
         Capability::Inference(kind) => policy.allows_inference(who, kind.capability())?,
+        Capability::IndexingWork => match who {
+            Some(who) => policy.allows(who, "indexing:work", None)?,
+            None => false,
+        },
     })
 }

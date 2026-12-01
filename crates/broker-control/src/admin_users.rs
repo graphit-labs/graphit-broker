@@ -257,6 +257,15 @@ fn kind(input: &AdminUserInput, current: Option<&str>) -> String {
 }
 
 impl Control {
+    /// The protected system identity (the indexing bot) cannot be changed by administrators.
+    fn refuse_protected(&self, username: &str, error: fn() -> Error) -> Result<(), Error> {
+        if self.protected_identity() == Some(username.trim()) {
+            return Err(error()
+                .on_field("username", "system")
+                .saying("This system identity is managed by the Broker"));
+        }
+        Ok(())
+    }
     /// Validates a user write before its password is hashed: the input and, for an
     /// update, that the user exists with the same subject and kind.
     pub async fn check_local_user_write(
@@ -330,6 +339,7 @@ impl Control {
         password_hash: Option<&str>,
     ) -> Result<(), Error> {
         let error = user_update_failed;
+        self.refuse_protected(username, error)?;
         let mut tx = self.db().write(self.deadline()).await?;
         lock_admin(&mut tx).await?;
         let current = target(&mut tx, username, error).await?;
@@ -382,6 +392,7 @@ impl Control {
     /// Deletes a local user with their sessions, tokens, factors and assignments.
     pub async fn delete_local_user(&self, username: &str) -> Result<(), Error> {
         let error = user_delete_failed;
+        self.refuse_protected(username, error)?;
         let mut tx = self.db().write(self.deadline()).await?;
         lock_admin(&mut tx).await?;
         let current = target(&mut tx, username, error).await?;
@@ -501,6 +512,7 @@ impl Control {
         audience: &str,
         max_ttl: Duration,
     ) -> Result<IssuedCredential, Error> {
+        self.refuse_protected(username, credential_create_failed)?;
         let mut tx = self.db().write(self.deadline()).await?;
         let user = service_target(&mut tx, username).await?;
         if !user.enabled {

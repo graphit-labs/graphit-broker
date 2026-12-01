@@ -140,6 +140,8 @@ struct GrantWire<'a> {
     s3_prefixes: &'a [String],
     #[serde(skip_serializing_if = "str::is_empty")]
     s3_route: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    managed_by: Option<&'a str>,
 }
 
 /// Serializes `value` into at most `limit` bytes.
@@ -187,6 +189,7 @@ pub fn grants_document(
             s3_operations: r.s3_operations(),
             s3_prefixes: r.s3_prefixes(),
             s3_route: r.s3_route(),
+            managed_by: r.managed_by(),
         })
         .collect();
     let updated = rfc3339(snapshot.updated_at().as_i64()).ok_or_else(|| kind.failed())?;

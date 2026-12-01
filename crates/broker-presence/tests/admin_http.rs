@@ -44,6 +44,7 @@ async fn serve(f: &Fixture) -> (Server, String) {
             service_credential_audience: LOCAL_AUDIENCE.into(),
             service_credential_max_ttl: Duration::from_secs(86400),
             platform: Default::default(),
+            indexing: None,
         },
     )
     .unwrap();
