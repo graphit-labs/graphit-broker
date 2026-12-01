@@ -225,6 +225,14 @@ Subscribe to a project, optionally narrowed to one instance or version:
 A subscriber then receives the full view of the matching publishers, and a new full view
 whenever one of them changes. Any other command, or an unknown `op`, is an error.
 
+```json
+{"type":"snapshot","project_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","instances":[{"instance_id":"laptop-1",
+ "version":"main","person":"Carla","now":{"project_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV",...}}]}
+```
+
+`person` is the display name of the person who publishes the instance, or their username
+when they have no display name; it is left out when the token carries neither.
+
 Liveness is WebSocket ping/pong only. The server sends a Ping every third of
 `heartbeat_timeout`; a connection that sends no frame at all (a Pong counts) for
 `heartbeat_timeout` is closed, and its publication leaves the view; so does one whose token
