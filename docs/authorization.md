@@ -78,9 +78,16 @@ Grants add up; there is no deny rule. A request that no grant matches is refused
 | `embeddings` | `/v1/embeddings` |
 | `rerank` | `/v1/rerank` (separate from `embeddings`) |
 | `presence:read`, `presence:publish` | Instance inventory and realtime |
+| `indexing:work` | Repository indexing workers: register, lease, heartbeat and complete jobs. Grant it on all projects (`*`) |
 
 Embeddings and rerank requests carry no project, so a grant with specific projects still
 allows them for its audience.
+
+**Managed grants.** The Broker maintains some grants itself, such as the `indexing-<repository>`
+grant that lets the indexing bot publish one repository's project. The grants document marks
+them with `managed_by`; administrators cannot change or delete them, and they go away with
+their repository. Indexing job tokens (`gb_ij_`) authenticate as the bot only on storage
+credentials, embeddings and rerank. See [repository indexing](indexing.md).
 
 ### Choices in the console
 

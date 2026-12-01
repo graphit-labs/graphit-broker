@@ -92,6 +92,26 @@ assignment asks first; the Broker refuses to remove the last administrator. Role
 upstream role claim win over assignments made here. **Custom roles**, in a side panel, define
 roles from the list of admin actions; the built-in `admin` and `user` roles are read-only.
 
+### Repositories
+
+Git repositories the Broker keeps indexed (`repositories.read`; changes need
+`repositories.write`). See [repository indexing](indexing.md).
+
+- **Register** an SSH URL. Copy the webhook URL and secret into the Git host: the secret is
+  shown only once.
+- **Workers** lists the connected Graphit Code workers and their SSH key fingerprints:
+  authorize those keys on the Git host. With no worker, jobs wait in the queue.
+- Open a repository to **confirm the project** a worker found in the default branch's
+  `.graphit/project.json`, then follow its **branches** (head, published snapshot as
+  `main@<sha12>`, status) and **jobs** (with error codes such as `git_auth_failed` or
+  `host_key_unknown`).
+- **Scan now**, **Reindex** a branch, **Retry** a failed job, **Rotate** the webhook secret or
+  **Delete** the repository. Deleting stops indexing and removes the repository's managed grant;
+  published snapshots stay in the Hub.
+
+The grant each confirmed repository gets (`indexing-<repository>`) appears in **Access** but
+cannot be edited there.
+
 ### Platform status
 
 Health of the database (with its engine and response time), storage (each route and the
@@ -154,6 +174,16 @@ only. All paths are under `/admin/api/v1/`.
 | `POST local-users/{username}/credentials` | `users.write` | Issue one: `{"scopes":[...],"expires_in":SECONDS}` |
 | `DELETE local-users/{username}/credentials/{id}` | `users.write` | Revoke one |
 | `GET agent-instructions`, `PUT agent-instructions` | `configuration.read`, `admin` | Read or replace the override collection |
+| `GET repositories`, `POST repositories` | `repositories.read`, `repositories.write` | List or register repositories: `{"name","url","provider?","branches?":{"include","exclude","max"}}`. Registering answers the webhook `{"url","secret","signature_header"}` once and queues a probe |
+| `GET repositories/{id}`, `DELETE repositories/{id}` | `repositories.read`, `repositories.write` | Repository with its branches and newest jobs; delete it with its jobs and managed grant |
+| `POST repositories/{id}/probe` | `repositories.write` | Probe the default branch again |
+| `PUT repositories/{id}/project` | `repositories.write` | Confirm and pin the project `{"id","name"}`; creates the bot's managed grant and queues a scan |
+| `POST repositories/{id}/webhook-secret` | `repositories.write` | Rotate the secret; the new one is returned once and the old one stops working |
+| `GET repositories/{id}/branches` | `repositories.read` | Branch heads, snapshots and statuses |
+| `POST repositories/{id}/scan`, `POST repositories/{id}/branches/{hash}/reindex` | `repositories.write` | Re-run; reindex takes `{"force":true}` to rebuild a published commit |
+| `GET indexing/jobs?repository=ID&limit=N`, `GET indexing/jobs/{id}` | `repositories.read` | Job history; one job with its log tail |
+| `POST indexing/jobs/{id}/cancel`, `POST indexing/jobs/{id}/retry` | `repositories.write` | Cancel a queued or running job; queue a finished one again |
+| `GET indexing/workers` | `repositories.read` | Workers, their heartbeat, version and SSH key fingerprints |
 
 A user document:
 

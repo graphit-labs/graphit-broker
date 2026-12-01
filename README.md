@@ -78,6 +78,7 @@ llama.cpp, so no separate model server is needed.
 | [Authentication](docs/authentication.md) | Sign-in methods, OAuth/OIDC endpoints, MFA, device flow, upstream IdPs |
 | [Authorization](docs/authorization.md) | Roles, resource grants, storage credentials, AI and presence access |
 | [Administration](docs/administration.md) | The `/admin/` console and the administration API |
+| [Repository indexing](docs/indexing.md) | Registering Git repositories, webhooks, indexing workers and the job API |
 | [HTTP API](docs/api.md) | Every endpoint, with request and response shapes |
 | [Operations](docs/operations.md) | Databases, deployment hardening, backups, monitoring, troubleshooting |
 | [Architecture](docs/architecture.md) | Crates, request flow and storage backends |

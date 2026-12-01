@@ -48,6 +48,10 @@ include tokens, provider responses or secrets.
 | PUT | `/v1/instances/{id}/inventory` | `presence` | Register an instance's inventory |
 | GET | `/v1/realtime` | `presence` | WebSocket for live project state |
 | GET | `/v1/agent-instructions` | `administration.cookie` | Active agent-instruction overrides |
+| PUT | `/v1/indexing/workers/{worker_id}` | `indexing` | Register or refresh an indexing worker |
+| POST | `/v1/indexing/jobs/lease` | `indexing` | Lease the next job (long poll) |
+| POST | `/v1/indexing/jobs/{id}/heartbeat`, `/v1/indexing/jobs/{id}/complete` | `indexing` | Renew a lease; finish a job |
+| POST | `/v1/indexing/webhooks/{repository}` | `indexing` | A Git host's signed push notification |
 | | `/admin/`, `/admin/api/v1/*`, `/admin/auth/*` | `administration` | Console and admin API, see [administration](administration.md#administration-api) |
 
 ## Discovery
@@ -247,3 +251,59 @@ change. On lost authorization the server sends an error frame and closes with co
 ```json
 {"templates":{"skills/ast/entry.md":"..."}}
 ```
+
+## Repository indexing
+
+Graphit Code workers call these with their worker credential: a local `gb_sc_` bearer (or a
+Broker JWT) whose identity holds `indexing:work` on every project (`*`). Bodies are JSON and
+unknown request members are refused. A worker ID belongs to the credential that registered it
+first. See [repository indexing](indexing.md).
+
+**`PUT /v1/indexing/workers/{worker_id}`** registers or refreshes the worker; `204`.
+
+```json
+{"hostname":"worker-1","code_version":"0.1.0","capacity":1,"active_jobs":0,
+ "ssh_public_keys":[{"type":"ED25519","fingerprint":"SHA256:…","comment":"graphit-worker"}],
+ "last_error_code":null}
+```
+
+Only public key fingerprints are sent, never key material.
+
+**`POST /v1/indexing/jobs/lease`** `{"worker_id","kinds":["probe","scan","index"],"wait_ms":20000}`
+waits up to `wait_ms` (at most 25 000) for a job. `204` means none; `200` returns it:
+
+```json
+{"job":{"id":"01J…","kind":"index","attempt":1,"lease_expires_at":"…","deadline":"…","lease_ttl_ms":120000},
+ "repository":{"id":"01J…","url":"git@github.com:org/repo.git","provider":"github","default_branch":"main",
+   "branches":{"include":[],"exclude":[],"max":100}},
+ "branch":"main","commit":"<40 hex>",
+ "project":{"id":"01J…","name":"demo","is_default_branch":true},
+ "publication":{"provider_endpoint":"https://broker.example.com","artifact_id":"branch/main",
+   "version":"<sha12>","name":"demo","description":"Branch `main` at `<sha12>`",
+   "tags":["auto-indexed","branch:main","commit:<sha>"],"author":"graphit-indexer",
+   "retain":3,"publish":true,"scip":false},
+ "token":"gb_ij_…"}
+```
+
+`branch`, `commit`, `project`, `publication` and `token` are null for `probe` and `scan`.
+
+**`POST /v1/indexing/jobs/{id}/heartbeat`** `{"worker_id","attempt","progress":null}` renews
+the lease: `200 {"lease_expires_at"}`. `409 lease_lost` or `409 cancelled` means the worker must
+stop the job.
+
+**`POST /v1/indexing/jobs/{id}/complete`**
+`{"worker_id","attempt","outcome":"succeeded|failed|superseded","error_code","error_message","log_tail","result"}`
+ends the job and revokes its token: `200 {"state":"succeeded|failed|retrying|superseded"}`.
+`attempt` fences every call: a stale attempt gets `409 lease_lost`. `log_tail` keeps at most
+64 KiB. `result` by kind:
+
+| Kind | `result` |
+|---|---|
+| `probe` | `{"default_branch","marker":{"id","name","ephemeral"}\|null}` |
+| `scan` | `{"default_branch","branches":[{"name","sha","marker":{"id","ephemeral"}\|null}]}` |
+| `index` | `{"branch_status":"indexed\|no_marker\|ephemeral\|project_mismatch","embeddings":"vectors\|none","publications":[{"type","id","version","sha256","status":"published"}]}` |
+
+**`POST /v1/indexing/webhooks/{repository}`** carries no bearer: the body is verified with the
+repository's secret (`X-Hub-Signature-256` for GitHub, `X-Graphit-Signature-256` otherwise).
+`202 {"status":"queued"}`, `200 {"status":"duplicate"|"ignored"}`, `401 invalid_signature`,
+`404 repository_not_found`, `413 body_too_large`.
