@@ -152,8 +152,10 @@ operations `read`, `write` and `publish`. It is read-only in **Access**, and it 
 the repository.
 
 **Embeddings.** A job indexes like any Broker-connected Graphit Code daemon: Knowledge (and AST)
-embeddings go through this Broker's `/v1/embeddings` with the job token. Without a configured
-embeddings service the job indexes without vectors, and its result says `"embeddings":"none"`.
+embeddings go through this Broker's `/v1/embeddings` with the job token. Graphit Code finds the
+service in the Broker's discovery document, so `oidc` must be enabled alongside
+`services.embeddings`. Without an embeddings service the job indexes without vectors, and its
+result says `"embeddings":"none"`. Job daemons do not publish inventory or Now presence.
 
 ## Security
 
