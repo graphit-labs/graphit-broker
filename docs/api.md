@@ -264,12 +264,13 @@ first. See [repository indexing](indexing.md).
 ```json
 {"hostname":"worker-1","code_version":"0.1.0","capacity":1,"active_jobs":0,
  "ssh_public_keys":[{"type":"ED25519","fingerprint":"SHA256:…","comment":"graphit-worker"}],
- "last_error_code":null}
+ "last_error_code":null,"hosts":["github.com"]}
 ```
 
-Only public key fingerprints are sent, never key material.
+Only public key fingerprints are sent, never key material. `hosts` lists the Git hosts the
+worker can reach: it is leased only jobs of repositories on them (empty: every host).
 
-**`POST /v1/indexing/jobs/lease`** `{"worker_id","kinds":["probe","scan","index"],"wait_ms":20000}`
+**`POST /v1/indexing/jobs/lease`** `{"worker_id","kinds":["probe","scan","index","retire","prune"],"wait_ms":20000}`
 waits up to `wait_ms` (at most 25 000) for a job. `204` means none; `200` returns it:
 
 ```json
@@ -286,6 +287,8 @@ waits up to `wait_ms` (at most 25 000) for a job. `204` means none; `200` return
 ```
 
 `branch`, `commit`, `project`, `publication` and `token` are null for `probe` and `scan`.
+`retire` and `prune` carry `branch`, `project`, `publication` (with an empty `version`; `retain`
+is what `prune` keeps) and `token`, but no `commit`.
 
 **`POST /v1/indexing/jobs/{id}/heartbeat`** `{"worker_id","attempt","progress":null}` renews
 the lease: `200 {"lease_expires_at"}`. `409 lease_lost` or `409 cancelled` means the worker must
@@ -301,9 +304,11 @@ ends the job and revokes its token: `200 {"state":"succeeded|failed|retrying|sup
 |---|---|
 | `probe` | `{"default_branch","marker":{"id","name","ephemeral"}\|null}` |
 | `scan` | `{"default_branch","branches":[{"name","sha","marker":{"id","ephemeral"}\|null}]}` |
-| `index` | `{"branch_status":"indexed\|no_marker\|ephemeral\|project_mismatch","embeddings":"vectors\|none","publications":[{"type","id","version","sha256","status":"published"}]}` |
+| `index` | `{"branch_status":"indexed\|no_marker\|ephemeral\|project_mismatch","embeddings":"vectors\|none","publications":[{"type","id","version","sha256","status":"published\|latest"}],"unpublished":[{"type","version"}],"prune_error":null}`. `latest`: the snapshot existed and only `latest` moved. A `prune_error` queues a `prune` job |
+| `retire`, `prune` | `{"unpublished":[{"type","version"}]}` |
 
 **`POST /v1/indexing/webhooks/{repository}`** carries no bearer: the body is verified with the
-repository's secret (`X-Hub-Signature-256` for GitHub, `X-Graphit-Signature-256` otherwise).
-`202 {"status":"queued"}`, `200 {"status":"duplicate"|"ignored"}`, `401 invalid_signature`,
-`404 repository_not_found`, `413 body_too_large`.
+repository's secret, with the provider's own header (see
+[webhooks](indexing.md#webhooks)). `202 {"status":"queued"}`, `200 {"status":"duplicate"|"ignored"}`,
+`401 invalid_signature`, `404 repository_not_found`, `413 body_too_large`,
+`429 rate_limited` (too many bad signatures), `503 queue_full`.

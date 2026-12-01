@@ -8,9 +8,11 @@ The Broker only coordinates:
 
 - It holds the registered repositories, a job queue in its database and each branch's state.
 - It verifies webhooks from the Git host and queues work.
+- With a provider API token, it creates and deletes the repository's webhook on the Git host.
 - It issues a short-lived token to the bot for each job.
 
-**The Broker never runs Git.** It holds no SSH key and never connects to a Git host. Workers
+**The Broker never runs Git.** It holds no SSH key and never fetches. Its only calls to a Git
+host are to the provider's REST API, to manage the webhook, and only when you give it a token. Workers
 fetch with their own SSH key, index with the Graphit Code daemon's pipeline, and publish with
 the job token. See the Graphit Code guide *Repository indexing workers* for the worker side.
 
@@ -28,7 +30,8 @@ Broker /v1/s3/credentials, /v1/embeddings ◄── job token (the bot) ──�
 ```
 
 1. **Register** the repository: an SSH URL on an allowed host. The Broker generates a webhook
-   secret and queues a `probe` job.
+   secret, creates the webhook through the provider API when it has a token (otherwise you add
+   it by hand), and queues a `probe` job.
 2. A worker **probes** it: it reads the default branch's `.graphit/project.json` and reports
    the project ID and name it names.
 3. You **confirm** the project. The Broker pins it, creates the bot's managed grant for that
@@ -38,7 +41,12 @@ Broker /v1/s3/credentials, /v1/embeddings ◄── job token (the bot) ──�
    the Broker queues an `index` job.
 5. An **index** job indexes that commit and publishes Knowledge, then AST, to the Hub as
    artifact `branch/<branch>` at version `<sha12>`, which moves the artifact's `latest`.
-6. A push to the Git host sends a **webhook**, which queues a new scan.
+6. A push to the Git host sends a **webhook**, which queues a new scan. A **reconcile** scan
+   also runs every `reconcile_interval` (6 hours), which covers lost webhooks.
+7. A branch that is deleted, or whose marker is removed, changes ID or becomes ephemeral or
+   excluded, is **retired**: a `retire` job unpublishes every snapshot of its two artifacts.
+8. After each publication the worker applies **retention**; if that fails, a `prune` job runs it
+   again.
 
 ## The marker
 
@@ -61,6 +69,22 @@ false` and names the repository's pinned project ID. A branch with another ID sh
 - Knowledge is published before AST, and a job succeeds only when both do. While the two
   differ, the console shows the branch as *updating*.
 - A worker checks the branch head again just before publishing, so `latest` never moves back.
+- **Reset to an older commit.** When the branch's new head is a snapshot the catalogue still
+  holds, the worker only moves `latest` back to it (Graphit Code's `graphit hub set-latest`),
+  without indexing again.
+- **Retention.** Each artifact keeps the newest `retain_snapshots` (3) snapshots plus `latest`;
+  older ones are unpublished from the catalogue. Payloads stay in storage, because installed
+  contexts read them directly.
+- **Retirement.** A deleted branch, or one that lost its marker, has every snapshot unpublished
+  after `retire_grace` (0 by default). If the branch is indexed again before that, the retirement
+  is dropped.
+- **The project name.** Only jobs of the default branch write the Hub project's metadata (its
+  name, from that branch's marker). Other branches publish without touching it, so a feature
+  branch cannot rename the project.
+- **Indexer upgrades.** Each branch records the Graphit Code version that indexed it. When a
+  worker newer than every recently seen one registers, every repository is rescanned, and
+  branches indexed by an older version are indexed again. During a rolling upgrade, older
+  workers may index a branch that is rebuilt again later.
 - Install a branch in Graphit Code as `branch/main@latest`.
 
 ## Setting up
@@ -75,36 +99,76 @@ false` and names the repository's pinned project ID. A branch with another ID sh
    service). Once it connects, the console lists it with its SSH key fingerprint.
 4. Authorize that key on the Git host: a deploy key for one repository, or a read-only machine
    user for many. A GitHub deploy key covers exactly one repository.
-5. In **Repositories**, register the repository, copy the webhook URL and secret, and add the
-   webhook on the Git host (below). Then confirm the probed project.
+5. In **Repositories**, register the repository. With a provider API token (below) the Broker
+   creates the webhook; otherwise copy the webhook URL and secret and add the webhook on the Git
+   host (see the table). Then confirm the probed project.
 
-Every worker must be able to read every registered repository.
+**Host routing.** A worker that sets Graphit Code's `indexing.allowed_hosts` declares the Git
+hosts it can reach, and the Broker leases it only jobs of repositories on those hosts. A worker
+without the setting gets jobs for every host. A host no worker declares waits in the queue.
+
+## Automatic webhooks
+
+Give the Broker a provider API token and it manages each repository's webhook:
+
+- **On registration** it creates the webhook with the Broker's URL and the repository's secret,
+  and stores the hook ID the provider returns.
+- **On removal** it deletes only that hook. If the provider refuses, the repository is still
+  removed and the console says to delete the hook by hand.
+- **On secret rotation** it creates a new hook with the new secret, then deletes the old one.
+- **Without a token** (or for the `generic` provider) the setup stays manual: the console shows
+  the URL, the secret and the header to configure.
+
+Each repository shows its webhook state: **active** (created through the API), **failed** (with
+the provider's error, and a *Retry*), or **manual**.
+
+**Tokens.** Set one default token per Git host in **Repositories → API tokens**, with an optional
+API URL for self-hosted instances. A repository can override it with its own token (in its
+detail page, or `api_token` at registration). Tokens are encrypted at rest like webhook secrets
+and are never shown again.
+
+| Provider | API base (default) | Minimal permission |
+|---|---|---|
+| GitHub | `https://api.github.com`; Enterprise Server `https://<host>/api/v3` | Fine-grained token with repository permission **Webhooks: Read and write** (classic token: `admin:repo_hook`) |
+| GitLab | `https://<host>/api/v4` | Token with scope `api`, from a user with the **Maintainer** role on the project. Hooks are created as signed webhooks (GitLab 19.1 or newer) |
+| Bitbucket Cloud | `https://api.bitbucket.org/2.0` | Repository or workspace access token with the **Webhooks** permission (Bearer), or an Atlassian API token entered as `email:token` with `read:webhook:bitbucket`, `write:webhook:bitbucket` and `delete:webhook:bitbucket`. App passwords no longer work |
+| Bitbucket Data Center | `https://<host>/rest/api/latest` | HTTP access token with **Repository admin** permission. Set the API URL when the SSH host is not the web host |
+| Gitea / Forgejo | `https://<host>/api/v1` | Token with scope `write:repository`, from a repository admin |
+
+API URLs must be `https://` (`http://` only on a loopback address). The repository is found from
+its SSH URL's path: `owner/repo` (GitHub, Gitea, Bitbucket Cloud), the full `group/sub/repo`
+path (GitLab), `PROJECT/repo` (Bitbucket Data Center).
 
 ## Webhooks
 
 Each repository has its own endpoint, `POST /v1/indexing/webhooks/{repository}`, and its own
 secret. The secret is shown once, at registration and at each rotation.
 
-| Provider | Configure on the host | Signature header | Delivery ID header |
-|---|---|---|---|
-| GitHub | Payload URL = the webhook URL, content type `application/json`, the secret, events *Pushes*, *Branch or tag creation* and *Branch or tag deletion* | `X-Hub-Signature-256: sha256=<hex>` | `X-GitHub-Delivery` |
-| Generic | Any sender that signs the raw body | `X-Graphit-Signature-256: sha256=<hex>` | `Idempotency-Key` (optional) |
+| Provider | Configure on the host | Verified by | Events that queue a scan | Delivery ID header |
+|---|---|---|---|---|
+| GitHub | Payload URL = the webhook URL, content type `application/json`, the secret, events *Pushes*, *Branch or tag creation* and *Branch or tag deletion* | `X-Hub-Signature-256: sha256=<hex>` | `push` to `refs/heads/*`; `create`/`delete` of a branch | `X-GitHub-Delivery` |
+| GitLab | URL, *Push events*, and either a **signing token** (`whsec_…`, shown with the secret; GitLab 19.1+) or the secret as **Secret token** | `webhook-signature: v1,<base64>` over `{webhook-id}.{webhook-timestamp}.{body}`, timestamp within 5 minutes; else `X-Gitlab-Token` | `Push Hook` with `ref` under `refs/heads/` | `webhook-id` (or `Idempotency-Key`) |
+| Bitbucket Cloud | URL, the secret, trigger *Repository push* | `X-Hub-Signature: sha256=<hex>` | `repo:push` with a `branch` change | `X-Request-UUID` |
+| Bitbucket Data Center | URL, the secret, event *Repository: Push* | `X-Hub-Signature: sha256=<hex>` | `repo:refs_changed` with a `BRANCH` ref | `X-Request-Id` |
+| Gitea / Forgejo | Target URL, content type `application/json`, the secret, *Push* and *Create/Delete* events | `X-Forgejo-Signature` or `X-Gitea-Signature: <hex>` | `push` to `refs/heads/*`; `create`/`delete` of a branch | `X-Forgejo-Delivery` / `X-Gitea-Delivery` |
+| Generic | Any sender that signs the raw body | `X-Graphit-Signature-256: sha256=<hex>` | `X-Graphit-Event: push` under `refs/heads/`, or no event header | `Idempotency-Key` (optional) |
 
-- The signature is HMAC-SHA-256 of the raw body with the secret, checked in constant time
-  **before** the body is parsed. A bad or missing signature is `401 invalid_signature`.
-- GitHub: `push` to `refs/heads/*`, and `create`/`delete` of branches, queue a scan. Tags and
-  other events are answered `200 {"status":"ignored"}`; `ping` too.
-- Generic: an `X-Graphit-Event` of `push` with a `ref` under `refs/heads/`, or no event header
-  at all, queues a scan.
+- HMAC signatures are HMAC-SHA-256 of the raw body with the secret, checked in constant time
+  **before** the body is parsed. A bad or missing signature is `401 invalid_signature`. A
+  Bitbucket signature with another algorithm than `sha256` is refused.
+- Tags and other events are answered `200 {"status":"ignored"}`; so are GitHub `ping` and
+  Bitbucket Data Center `diagnostics:ping` (its *Test connection* button).
+- **Rotation.** Rotating the secret keeps the previous one valid for `webhook.rotation_grace`
+  (1 hour), so deliveries signed with it while you update the Git host still pass.
+- **Bad signatures are limited:** after `webhook.bad_signatures_per_minute` (20) in a minute
+  for a repository, or three times that from one address, deliveries are refused with
+  `429 rate_limited` until the minute ends.
 - The payload is only a hint: the scan asks the Git host what exists.
 - A repeated delivery ID answers `200 {"status":"duplicate"}`. Deliveries are kept 7 days.
 - A queued scan answers `202 {"status":"queued"}`. Scans coalesce: at most one waits per
   repository. It starts after `webhook.debounce`, and no sooner than `webhook.min_scan_interval`
   after the previous scan started.
 - Bodies are capped at `webhook.body_bytes` (10 MiB).
-
-GitLab, Bitbucket and Gitea webhooks are not verified yet; use the generic sender for other
-hosts.
 
 Sign a generic delivery from a shell:
 
@@ -121,7 +185,9 @@ curl -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
 |---|---|---|
 | `probe` | Repository | Reads the default branch and its marker |
 | `scan` | Repository | Fetches every branch; reports each head and marker |
-| `index` | Branch | Indexes one commit and publishes it |
+| `index` | Branch | Indexes one commit and publishes it, or moves `latest` to a snapshot already published; then applies retention |
+| `retire` | Branch | Unpublishes every snapshot of both artifacts |
+| `prune` | Branch | Applies retention again (after a failure, or *Apply retention* in the console) |
 
 - **Coalescing:** one queued scan per repository and one queued index job per branch; a newer
   commit replaces the queued one's.
@@ -137,6 +203,12 @@ curl -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
   picks up the new head.
 - **Re-run:** scan a repository, or reindex a branch from the console. Reindexing the commit
   already published is a forced rebuild (`<sha12>-2`, …).
+- **Queue cap:** at most `max_queued_jobs` (10 000) jobs wait at once. A new job past the cap is
+  refused with `503 queue_full` (a webhook is then retried by the Git host); a job that
+  coalesces into a queued one is always accepted. Branches a full queue skipped are picked up
+  by the next scan.
+- **Workers panel.** The console lists each worker's health, version, SSH key fingerprints,
+  reachable hosts and the jobs it holds, with the queue's counters.
 
 ## Identities
 
@@ -144,7 +216,7 @@ curl -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
 |---|---|---|
 | Worker | A service identity with a `gb_sc_` token and `indexing:work` on `*` | Register, lease, heartbeat and complete jobs. Nothing else |
 | Bot | The service identity `indexing.bot.username` (default `graphit-indexer`), created at startup. It never has a long-lived credential, and administrators cannot change or delete it | Publish, through job tokens and its managed grants |
-| Job token | A `gb_ij_` token of the bot, issued when an `index` job is leased; it expires at the job deadline and is revoked when the job ends or its lease is lost | Storage credentials (`/v1/s3/credentials`), embeddings and rerank. No other route accepts it |
+| Job token | A `gb_ij_` token of the bot, issued when an `index`, `retire` or `prune` job is leased; it expires at the job deadline and is revoked when the job ends or its lease is lost | Storage credentials (`/v1/s3/credentials`), embeddings and rerank. No other route accepts it |
 
 **Managed grant.** Confirming a project creates the grant `indexing-<repository>` for the bot:
 capabilities `hub`, `s3`, `embeddings` and `rerank`, the pinned project only, storage
@@ -159,17 +231,24 @@ result says `"embeddings":"none"`. Job daemons do not publish inventory or Now p
 
 ## Security
 
-- The Broker holds no Git credential. Its only indexing secrets are the webhook secrets,
-  encrypted with AES-256-GCM under a key derived from `auth.pepper` (domain
-  `graphit-broker indexing webhook v1`, bound to the repository ID).
-- **The pepper.** Losing or changing `auth.pepper` makes the stored webhook secrets unreadable:
-  webhooks then fail with `503 webhook_secret_unreadable`. Rotate each repository's secret in
-  the console and update it on the Git host.
+- The Broker holds no Git credential that can read code. Its indexing secrets are the webhook
+  secrets and the optional provider API tokens, encrypted with AES-256-GCM under a key derived
+  from `auth.pepper` (domain `graphit-broker indexing webhook v1`, bound to the repository ID
+  or to `api-token:host:<host>` / `api-token:repository:<id>`). Give API tokens only the
+  webhook permission listed above.
+- **The pepper.** Losing or changing `auth.pepper` makes the stored secrets unreadable:
+  webhooks then fail with `503 webhook_secret_unreadable`, and hook calls with
+  `api_token_unreadable`. Rotate each repository's secret in the console, update it on the Git
+  host, and enter the API tokens again.
+- The Broker's provider API calls go only to the API URL derived from an allowed host, or to
+  one an administrator set; they follow no redirects.
 - Repository URLs must be SSH (`ssh://user@host[:port]/path` or `user@host:path`) on a host in
   `indexing.allowed_hosts`. `file://`, `ext::`, HTTP(S), local paths, a leading `-`, control
   characters and embedded passwords are refused. Workers check the URL again.
 - A leaked job token gives Hub writes for one project until its job ends.
-- Workers never run repository code: no hooks, no LFS filters, no submodules, no SCIP.
+- Workers never run repository code: no hooks, no LFS filters, no submodules, no SCIP. A job
+  honours only a safe list of the repository's project settings; SCIP parsers and any Docker
+  image a repository names are ignored.
 
 ## API
 
