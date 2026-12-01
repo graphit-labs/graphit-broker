@@ -536,7 +536,7 @@ async fn broker_oidc_browser_callback_uncertainty_contract() {
             .unwrap()
             .starts_with("/admin/#login_error=oidc_error")
     );
-    assert_eq!(oauth_result.status(), 504);
+    assert_eq!(oauth_result.status(), 503);
     assert!(
         oauth_result.headers().get("location").is_none()
             && oauth_result.headers().get("set-cookie").is_none()

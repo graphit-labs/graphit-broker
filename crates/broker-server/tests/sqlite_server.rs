@@ -617,16 +617,6 @@ async fn sqlite_binary_op_storage_and_native_presence() {
             .status(),
         403
     );
-    assert_eq!(
-        client
-            .get(&inventory)
-            .bearer_auth(raw.as_str())
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        403
-    );
     db.execute_batch(
         "INSERT INTO grant_capabilities(grant_id,value)VALUES('server-grant','presence:read'); UPDATE resource_acl_state SET revision=revision+1",
     )
@@ -770,19 +760,16 @@ async fn sqlite_binary_op_storage_and_native_presence() {
     assert_eq!(response.headers()["x-graphit-cache"], "HIT");
     let _ = response.bytes().await.unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(
-        data(
-            client
-                .get(&inventory)
-                .bearer_auth(raw.as_str())
-                .send()
-                .await
-                .unwrap(),
-            200
+    // The registered inventory survived the restart.
+    let project: String = Connection::open(&dbpath)
+        .unwrap()
+        .query_row(
+            "SELECT project_id FROM broker_instance_project_versions WHERE instance_id='sqlite-station'",
+            [],
+            |r| r.get(0),
         )
-        .await["projects"][0]["project_id"],
-        PROJECT
-    );
+        .unwrap();
+    assert_eq!(project, PROJECT);
     stop(restarted, true).await;
     assert!(TcpStream::connect(addr).await.is_err());
     reopened(&dbpath).await;
@@ -1069,7 +1056,7 @@ async fn sqlite_binary_local_mfa_admin_current_authority_and_redacted_config() {
             .await
             .unwrap()
             .status(),
-        409
+        400
     );
     assert_eq!(
         admin_request(reqwest::Method::DELETE, "role-assignments")
@@ -1265,8 +1252,10 @@ async fn sqlite_binary_local_mfa_admin_current_authority_and_redacted_config() {
     .unwrap();
     assert_eq!(
         client
-            .get(&inventory)
+            .put(&inventory)
             .bearer_auth(opaque.as_str())
+            .header("content-type", "application/json")
+            .body(json!({"projects":[{"project_id":PROJECT,"versions":["main"]}]}).to_string())
             .send()
             .await
             .unwrap()

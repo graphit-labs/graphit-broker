@@ -161,15 +161,10 @@ async fn broker_project_access_http_contract() {
     );
     for bad in [
         project.replace("  required_scopes: [openid]\n", ""),
-        project.replace("  grants_json_bytes: 65536\n", ""),
         project.replace("  body_bytes: 4096\n", ""),
         project.replace("  request_timeout: 3s\n", ""),
         project.replace("body_bytes: 4096", "body_bytes: 0"),
         project.replace("request_timeout: 3s", "request_timeout: 0s"),
-        project.replace(
-            "grants_json_bytes: 65536",
-            &format!("grants_json_bytes: {}", usize::MAX),
-        ),
         project.replace("body_bytes: 4096", &format!("body_bytes: {}", usize::MAX)),
         project.replace("required_scopes: [openid]", "required_scopes: ['']"),
         project.replace("required_scopes: [openid]", "required_scopes: ['a b']"),

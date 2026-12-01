@@ -57,7 +57,7 @@ async fn broker_admin_projects_http_contract() {
     let local = h.get("projects", cookie.secret()).await;
     assert_eq!(
         local["projects"],
-        json!([{"id":"01KSH1CRFFG8Z74B5ZS78WW808","capabilities":["hub"]},{"id":"01M1YEAE1WYMWG9KJKV1XQC4T4","capabilities":["h*"]}])
+        json!([{"id":"01KSH1CRFFG8Z74B5ZS78WW808","capabilities":["hub"],"allowed":["hub"]},{"id":"01M1YEAE1WYMWG9KJKV1XQC4T4","capabilities":["h*"],"allowed":["hub"]}])
     );
     assert_eq!(local["all_projects"], false);
     assert!(local["authorization_revision"].as_i64().unwrap() > 0);

@@ -405,6 +405,16 @@ async fn the_console_reads_rights_removal_impact_status_and_field_errors(backend
     .await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert_eq!(code(&reply), "not_found");
+    // Only page reads get the console: other methods on unrouted paths are not found either.
+    for path in [
+        "/admin/people/bob",
+        "/admin/api/v1/nothing-here",
+        "/admin/auth/nothing-here",
+    ] {
+        let reply = call(&base, Method::POST, path, &admin, None).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(code(&reply), "not_found", "{path}");
+    }
 
     // A refused grant names the field and why.
     let reply = post(grant("team-read", "team", "", &["task:read"])).await;

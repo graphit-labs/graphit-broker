@@ -382,6 +382,7 @@ impl Connection {
         let Ok(text) = encode(&notice, self.route.config.outbound_bytes.get()) else {
             return;
         };
+        let hub = self.route.hub.clone();
         let _ = timeout_at(end, async {
             self.socket.send(Message::Text(text.into())).await?;
             self.socket
@@ -390,11 +391,18 @@ impl Connection {
                     reason: failure.code.into(),
                 })))
                 .await?;
-            // Drive the peer's closing handshake; anything else it sends is discarded.
-            while let Some(Ok(message)) = self.socket.next().await {
-                if matches!(message, Message::Close(_)) {
-                    break;
+            // Drive the peer's closing handshake; anything else it sends is discarded. A
+            // shutting down hub does not wait for it, so no peer holds the server's shutdown.
+            let handshake = async {
+                while let Some(Ok(message)) = self.socket.next().await {
+                    if matches!(message, Message::Close(_)) {
+                        break;
+                    }
                 }
+            };
+            tokio::select! {
+                () = handshake => {}
+                () = hub.shutdown().cancelled() => {}
             }
             Ok::<_, axum::Error>(())
         })
