@@ -89,7 +89,7 @@ async fn sqlite_private_bootstrap_and_reopen() {
             |r| r.get(0)
         )
         .unwrap(),
-        26
+        32
     );
     assert_eq!(
         db.query_row::<(String, i64), _, _>("SELECT format,epoch FROM schema_meta", [], |r| Ok((
@@ -111,7 +111,7 @@ async fn sqlite_private_bootstrap_and_reopen() {
             |r| r.get(0)
         )
         .unwrap(),
-        9
+        11
     );
     assert_eq!(
         db.query_row::<i64, _, _>(

@@ -21,9 +21,9 @@ async fn fresh_bootstrap_seeds_and_concurrent_open(f: &Fixture) {
     .fetch_one(&mut c)
     .await
     .unwrap();
-    assert_eq!(tables, 26, "PG_TABLE_ORACLE");
+    assert_eq!(tables, 32, "PG_TABLE_ORACLE");
     let (admin,user):(i64,i64)=sqlx_core::query_as::query_as("SELECT (SELECT count(*) FROM role_permissions WHERE role='admin'),(SELECT count(*) FROM role_permissions WHERE role='user')").fetch_one(&mut c).await.unwrap();
-    assert_eq!((admin, user), (9, 2));
+    assert_eq!((admin, user), (11, 2));
     let version: (String, i64) =
         sqlx_core::query_as::query_as("SELECT format,epoch FROM schema_meta WHERE id=1")
             .fetch_one(&mut c)
