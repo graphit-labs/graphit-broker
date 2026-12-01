@@ -481,18 +481,7 @@ impl Indexing {
                 .await?
                 .and_then(|row| row.opt_text(0).ok().flatten().map(str::to_owned));
             let version = snapshot_version(commit, job.force, previous.as_deref());
-            let token = tokens::issue(
-                &self.control,
-                &mut tx,
-                &self.config.bot_username,
-                &job.id,
-                attempt,
-                &self.config.token_audience,
-                &self.config.token_scopes,
-                now,
-                deadline,
-            )
-            .await?;
+            let token = tokens::issue(self, &mut tx, &job.id, attempt, now, deadline).await?;
             leased.project = Some(LeasedProject {
                 is_default_branch: default_branch.as_deref() == Some(branch),
                 id: project_id,

@@ -677,7 +677,7 @@ async fn coordinate(indexing: Arc<broker_control::Indexing>) {
         if let Err(error) = indexing.reap().await {
             eprintln!("indexing reaper: {}", error.code);
         }
-        if ticks % 240 == 0
+        if ticks.is_multiple_of(240)
             && let Err(error) = indexing.prune_deliveries().await
         {
             eprintln!("indexing delivery pruning: {}", error.code);

@@ -64,16 +64,17 @@ pub(super) fn resource(job: &str) -> String {
 
 /// Issues the job token in the leasing transaction; it expires at `expires_at`.
 pub(super) async fn issue(
-    control: &Control,
+    indexing: &super::Indexing,
     tx: &mut Tx,
-    bot: &str,
     job: &str,
     attempt: i64,
-    audience: &str,
-    scopes: &[String],
     now: i64,
     expires_at: i64,
 ) -> Result<Zeroizing<String>, Error> {
+    let control = &indexing.control;
+    let bot = indexing.config.bot_username.as_str();
+    let audience = indexing.config.token_audience.as_str();
+    let scopes = &indexing.config.token_scopes;
     let revision = tx
         .one(&BOT_REVISION, &[bot.into()])
         .await?
