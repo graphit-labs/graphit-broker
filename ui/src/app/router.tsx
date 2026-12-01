@@ -7,6 +7,7 @@ import { AdminsPage } from '@/features/admins/AdminsPage'
 import { InstructionsPage } from '@/features/instructions/InstructionsPage'
 import { PeoplePage } from '@/features/people/PeoplePage'
 import { PlatformPage } from '@/features/platform/PlatformPage'
+import { RepositoriesPage } from '@/features/repositories/RepositoriesPage'
 import { NAV, visibleNav, type NavArea } from './nav'
 import { useSession } from './session'
 
@@ -32,6 +33,7 @@ export const routes: RouteObject[] = [
       { path: 'access', element: <Gate area="access"><AccessPage /></Gate> },
       { path: 'people/:username?', element: <Gate area="people"><PeoplePage /></Gate> },
       { path: 'admins', element: <Gate area="admins"><AdminsPage /></Gate> },
+      { path: 'repositories/:id?', element: <Gate area="repositories"><RepositoriesPage /></Gate> },
       { path: 'platform', element: <Gate area="platform"><PlatformPage /></Gate> },
       { path: 'instructions', element: <Gate area="instructions"><InstructionsPage /></Gate> },
       { path: '*', element: <NotFound /> },

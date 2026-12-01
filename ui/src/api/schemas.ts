@@ -18,6 +18,8 @@ export const PERMISSIONS = [
   'users.read',
   'users.write',
   'projects.read',
+  'repositories.read',
+  'repositories.write',
 ] as const
 export type Permission = (typeof PERMISSIONS)[number]
 
@@ -226,3 +228,79 @@ export const instructions = z.object({ templates: z.record(z.string(), z.object(
 export type Instructions = z.infer<typeof instructions>
 
 export const empty = z.unknown()
+
+// ── Repository indexing (crates/broker-presence/src/admin/indexing.rs) ─────────
+
+export const indexingJob = z.object({
+  id: z.string(),
+  repository_id: z.string(),
+  kind: z.string(),
+  branch: z.string().nullish(),
+  commit: z.string().nullish(),
+  force: z.boolean(),
+  state: z.string(),
+  attempts: z.number(),
+  max_attempts: z.number(),
+  trigger: z.string(),
+  run_after: z.string(),
+  worker: z.string().nullish(),
+  progress: z.string().nullish(),
+  error_code: z.string().nullish(),
+  error_message: z.string().nullish(),
+  log_tail: z.string().nullish(),
+  result: z.unknown().nullish(),
+  created_at: z.string(),
+  started_at: z.string().nullish(),
+  finished_at: z.string().nullish(),
+})
+export type IndexingJob = z.infer<typeof indexingJob>
+
+export const repository = z.object({
+  id: z.string(),
+  name: z.string(),
+  url: z.string(),
+  host: z.string(),
+  provider: z.string(),
+  status: z.enum(['awaiting_probe', 'awaiting_confirmation', 'active', 'disabled']),
+  project: z.object({ id: z.string(), name: z.string() }).nullish(),
+  default_branch: z.string().nullish(),
+  webhook_url: z.string(),
+  probe: indexingJob.nullish(),
+  created_at: z.string(),
+  updated_at: z.string(),
+})
+export type Repository = z.infer<typeof repository>
+
+export const branch = z.object({
+  name: z.string(),
+  hash: z.string(),
+  artifact_id: z.string(),
+  head_sha: z.string().nullish(),
+  indexed_sha: z.string().nullish(),
+  status: z.string(),
+  ast_version: z.string().nullish(),
+  knowledge_version: z.string().nullish(),
+  updated_at: z.string(),
+})
+export type Branch = z.infer<typeof branch>
+
+export const repositories = z.object({ repositories: z.array(repository) })
+export const repositoryDetail = z.object({ repository, branches: z.array(branch), jobs: z.array(indexingJob) })
+export type RepositoryDetail = z.infer<typeof repositoryDetail>
+export const webhookSecret = z.object({ url: z.string(), secret: z.string(), signature_header: z.string() })
+export type WebhookSecret = z.infer<typeof webhookSecret>
+export const registeredRepository = z.object({ repository, webhook: webhookSecret })
+export const repositoryEnvelope = z.object({ repository })
+export const jobEnvelope = z.object({ job: indexingJob })
+
+export const worker = z.object({
+  worker_id: z.string(),
+  hostname: z.string(),
+  code_version: z.string(),
+  online: z.boolean(),
+  heartbeat_at: z.string(),
+  ssh_public_keys: z.array(z.object({ type: z.string(), fingerprint: z.string(), comment: z.string().default('') })),
+  last_error_code: z.string().nullish(),
+})
+export type Worker = z.infer<typeof worker>
+export const workers = z.object({ workers: z.array(worker) })
