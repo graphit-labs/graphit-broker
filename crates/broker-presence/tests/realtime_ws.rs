@@ -540,21 +540,17 @@ async fn shutdown_closes_sockets_and_refuses_upgrades(backend: Backend) {
     let mut writer = publisher(&server, &raw, "native", A, "main").await;
     let (mut reader, _) = subscriber(&server, &raw, json!({"op":"subscribe","project_id":A})).await;
     let mut idle = connection(&server, Some(&raw)).await.unwrap();
-    // Close returns once every connection has finished; read the notices afterwards.
-    let closing = tokio::spawn({
-        let hub = hub.clone();
-        async move { hub.close().await }
-    });
+    // Close does not wait for peers to answer the closing handshake: it returns well within
+    // the operation timeout although no client reads. The notices are read afterwards.
+    tokio::time::timeout(Duration::from_secs(2), hub.close())
+        .await
+        .unwrap();
     closed(&mut writer, "closed", 1000).await;
     closed(&mut reader, "closed", 1000).await;
     closed(&mut idle, "closed", 1000).await;
     for socket in [&mut writer, &mut reader, &mut idle] {
         disconnected(socket).await;
     }
-    tokio::time::timeout(Duration::from_secs(10), closing)
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(
         refused(&server, Some(&raw)).await,
         StatusCode::SERVICE_UNAVAILABLE
