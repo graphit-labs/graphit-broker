@@ -73,6 +73,8 @@ local model tests. `make qualify` (`xtask qualify`) runs them through
 with the `qualify` profile in `.config/nextest.toml` choosing which ones; it then builds the
 Hub storage fixture, runs `cargo audit`, builds the binary and runs the container test.
 `make docker-check` runs only the container test.
+The PostgreSQL cases of the SQL backend matrix (`backend_test!`) are not in `qualify`; run them
+with `cargo nextest run --workspace --profile docker --run-ignored only -E 'test(/::postgres$/)'`.
 
 Shared fixtures (PostgreSQL and MinIO processes, the in-process server, native binary
 helpers) live in the dev-only `crates/broker-test-support` crate. Test configuration fixtures
