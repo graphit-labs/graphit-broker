@@ -23,7 +23,7 @@ backend_test!(
     dropped_transactions_roll_back_and_keep_their_connection,
     concurrent_startup_migrates_once,
     fresh_install_records_every_migration,
-    existing_database_is_adopted,
+    pre_ledger_database_is_refused,
     newer_database_is_refused,
 );
 
@@ -235,19 +235,14 @@ async fn fresh_install_records_every_migration(backend: Backend) {
     db.close(deadline()).await.unwrap();
 }
 
-async fn existing_database_is_adopted(backend: Backend) {
+async fn pre_ledger_database_is_refused(backend: Backend) {
     let harness = backend.start().await;
-    // A database written by the broker before numbered migrations: tables, data and the
-    // current schema_meta row, but no ledger.
+    // Broker tables without the migration ledger are not adopted.
     let db = harness.open().await.unwrap();
-    write(&db, &INSERT_ROLE, &["kept".into(), 5.into()]).await;
     static DROP_LEDGER: Sql = Sql::new("DROP TABLE schema_migrations");
     write(&db, &DROP_LEDGER, &[]).await;
     db.close(deadline()).await.unwrap();
-    let db = harness.open().await.unwrap();
-    assert_eq!(versions(&db).await, (1..=LATEST).collect::<Vec<_>>());
-    assert_eq!(role_count(&db, "kept").await, 1);
-    db.close(deadline()).await.unwrap();
+    assert_eq!(harness.open().await.unwrap_err().code, "schema_unsupported");
 }
 
 async fn newer_database_is_refused(backend: Backend) {
@@ -255,15 +250,6 @@ async fn newer_database_is_refused(backend: Backend) {
     let db = harness.open().await.unwrap();
     static RECORD: Sql = Sql::new("INSERT INTO schema_migrations(version,applied_at) VALUES($1,0)");
     write(&db, &RECORD, &[(LATEST + 1).into()]).await;
-    db.close(deadline()).await.unwrap();
-    assert_eq!(harness.open().await.unwrap_err().code, "schema_too_new");
-    // A pre-ledger database with a newer epoch is refused the same way.
-    let harness = backend.start().await;
-    let db = harness.open().await.unwrap();
-    static DROP_LEDGER: Sql = Sql::new("DROP TABLE schema_migrations");
-    static BUMP: Sql = Sql::new("UPDATE schema_meta SET epoch=$1");
-    write(&db, &DROP_LEDGER, &[]).await;
-    write(&db, &BUMP, &[(SchemaVersion::EPOCH + 1).into()]).await;
     db.close(deadline()).await.unwrap();
     assert_eq!(harness.open().await.unwrap_err().code, "schema_too_new");
 }

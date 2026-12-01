@@ -153,11 +153,7 @@ async fn sqlite_private_bootstrap_and_reopen() {
 async fn sqlite_newer_or_unrecognised_schema_is_refused_without_reset() {
     for mutation in [
         "INSERT INTO schema_migrations(version,applied_at) VALUES(99,0)",
-        "DROP TABLE schema_migrations; UPDATE schema_meta SET epoch=3",
-        "DROP TABLE schema_migrations; UPDATE schema_meta SET format='foreign-format'",
-        "DROP TABLE schema_migrations; UPDATE schema_meta SET epoch=1",
-        "DROP TABLE schema_migrations; DELETE FROM schema_meta",
-        "DROP TABLE schema_migrations; DROP TABLE embedding_cache",
+        "DROP TABLE schema_migrations",
     ] {
         let (_temp, path) = location();
         let store = open(&path).await;
