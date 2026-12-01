@@ -36,7 +36,7 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
-    assert_eq!(actual.len(), 31);
+    assert_eq!(actual.len(), 32);
     // Independent physical inventory for the current Rust schema.
     let fields: &[(&str, &[&str])] = &[
         ("schema_meta", &["id", "format", "epoch"]),
@@ -254,6 +254,11 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "enabled",
                 "revision",
                 "last_scan_at",
+                "webhook_state",
+                "webhook_hook_id",
+                "webhook_error",
+                "api_url",
+                "api_token_ciphertext",
                 "created_by",
                 "created_at",
                 "updated_at",
@@ -330,9 +335,21 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "active_jobs",
                 "ssh_public_keys_json",
                 "last_error_code",
+                "hosts_json",
                 "started_at",
                 "heartbeat_at",
                 "last_lease_at",
+            ],
+        ),
+        (
+            "indexing_api_tokens",
+            &[
+                "host",
+                "api_url",
+                "token_ciphertext",
+                "created_by",
+                "created_at",
+                "updated_at",
             ],
         ),
     ];

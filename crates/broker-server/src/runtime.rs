@@ -330,6 +330,11 @@ async fn serve_inner(
                     base_delay: prepared.base_delay,
                     max_delay: prepared.max_delay,
                     retain_snapshots: prepared.retain_snapshots,
+                    retire_grace: prepared.retire_grace,
+                    reconcile_interval: prepared.reconcile_interval,
+                    rotation_grace: prepared.rotation_grace,
+                    max_queued_jobs: prepared.max_queued_jobs,
+                    bad_signatures_per_minute: prepared.bad_signatures_per_minute,
                     webhook_debounce: prepared.debounce,
                     min_scan_interval: prepared.min_scan_interval,
                     delivery_retention: Duration::from_secs(7 * 86400),
@@ -600,14 +605,14 @@ async fn serve_inner(
         tokio::select! {
             result=&mut shutdown => break result,
             accepted=listener.accept() => {
-                let (socket,_) = match accepted {Ok(value)=>value,Err(_)=>break Err(ServerError::Listener)};
+                let (socket,peer) = match accepted {Ok(value)=>value,Err(_)=>break Err(ServerError::Listener)};
                 let mut io=TimeoutStream::new(socket);
                 io.set_read_timeout(Some(server.idle_timeout()));
                 io.set_write_timeout(Some(server.write_timeout()));
                 let io=TokioIo::new(Box::pin(io));
                 let mut builder=http1::Builder::new();
                 builder.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(5));
-                let connection=builder.serve_connection(io,TowerToHyperService::new(router.clone())).with_upgrades();
+                let connection=builder.serve_connection(io,TowerToHyperService::new(router.clone().layer(axum::Extension(broker_presence::PeerAddr(peer.ip()))))).with_upgrades();
                 // Subscribe before spawning so shutdown reaches a just accepted connection.
                 let mut stopped=http_stopped.clone();
                 connections.spawn(async move {
@@ -666,8 +671,9 @@ async fn serve_inner(
 }
 
 /// The coordinator loop every replica runs: the reaper requeues jobs whose lease expired
-/// and revokes their tokens; old webhook deliveries are pruned. Every step is a
-/// compare-and-set, so replicas may run it concurrently.
+/// and revokes their tokens; the reconcile scans repositories not scanned within the
+/// interval; old webhook deliveries are pruned. Every step is a compare-and-set or a
+/// coalesced enqueue, so replicas may run it concurrently.
 async fn coordinate(indexing: Arc<broker_control::Indexing>) {
     let mut ticks: u64 = 0;
     let mut interval = tokio::time::interval(Duration::from_secs(15));
@@ -676,6 +682,11 @@ async fn coordinate(indexing: Arc<broker_control::Indexing>) {
         interval.tick().await;
         if let Err(error) = indexing.reap().await {
             eprintln!("indexing reaper: {}", error.code);
+        }
+        if ticks.is_multiple_of(4)
+            && let Err(error) = indexing.reconcile().await
+        {
+            eprintln!("indexing reconcile: {}", error.code);
         }
         if ticks.is_multiple_of(240)
             && let Err(error) = indexing.prune_deliveries().await
