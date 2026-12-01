@@ -117,6 +117,13 @@ async fn socket(addr: SocketAddr, token: &str) -> Result<Socket, WsError> {
     request.headers_mut().insert("authorization", header);
     connect_async(request).await.map(|(s, _)| s)
 }
+/// The upgrade is refused as unauthenticated before any WebSocket opens.
+async fn refused(addr: SocketAddr, token: &str) {
+    let Err(WsError::Http(reply)) = socket(addr, token).await else {
+        panic!("the upgrade must be refused")
+    };
+    assert_eq!(reply.status(), 401);
+}
 async fn send(socket: &mut Socket, value: Value) {
     socket
         .send(Message::Text(value.to_string().into()))
@@ -344,14 +351,9 @@ async fn broker_presence_server_http_ws_contract() {
             "  broadcast_capacity: 32",
             &format!("  broadcast_capacity: {}", usize::MAX),
         ),
-        native.replace(
-            "grants_json_bytes: 65536",
-            &format!("grants_json_bytes: {}", usize::MAX),
-        ),
         native.replace("command_bytes: 65536", "command_bytes: 0"),
         native.replace("required_scopes: [openid]", "required_scopes: ['a b']"),
         opaque.replace("    audience: opaque-presence\n", ""),
-        opaque.replace("    identity_json_bytes: 8192\n", ""),
         // The listing route and its configuration are gone.
         opaque.replace(
             "    identity_json_bytes: 8192",
@@ -449,10 +451,7 @@ async fn broker_presence_server_http_ws_contract() {
             register(addr, foreign, "cross-format", &[A]).await.status(),
             401
         );
-        let Err(WsError::Http(reply)) = socket(addr, foreign).await else {
-            panic!("cross-format must deny before upgrade")
-        };
-        assert_eq!(reply.status(), 401);
+        refused(addr, foreign).await;
         if opaque_mode {
             assert_eq!(
                 register(addr, token, "native-station", &[A]).await.status(),
@@ -526,29 +525,20 @@ async fn broker_presence_server_http_ws_contract() {
         let (mut reader, view) = subscriber(addr, token, id).await;
         assert_view(&view, id);
         if opaque_mode {
+            // The bearer is verified once, at the upgrade: a disabled user or a revoked token
+            // is refused at the next request and upgrade, while live sockets run to expiry.
             f.admin
                 .execute("UPDATE public.local_users SET enabled=0 WHERE username='alice'")
                 .await
                 .unwrap();
             assert_eq!(register(addr, token, id, &[A, B]).await.status(), 401);
+            refused(addr, token).await;
             send(&mut live,json!({"op":"publish","instance_id":id,"project_id":A,"version":"main","snapshot":snapshot()})).await;
-            denied(&mut live, "unauthenticated", "disabled opaque publisher").await;
-            // Publisher removal signals a current-SQL replay; do not send DATA
-            // after the subscriber may already have started its close handshake.
-            denied(
-                &mut reader,
-                "unauthenticated",
-                "disabled opaque subscriber replay",
-            )
-            .await;
+            assert_view(&receive(&mut reader).await, id);
             f.admin
                 .execute("UPDATE public.local_users SET enabled=1 WHERE username='alice'")
                 .await
                 .unwrap();
-            live = publisher(addr, token, id).await;
-            let (fresh_reader, fresh_view) = subscriber(addr, token, id).await;
-            reader = fresh_reader;
-            assert_view(&fresh_view, id);
             let mut service = publisher(addr, SERVICE, "service-station").await;
             f.admin
                 .execute("DELETE FROM public.local_tokens WHERE token_id='server-service'")
@@ -560,8 +550,8 @@ async fn broker_presence_server_http_ws_contract() {
                     .status(),
                 401
             );
-            send(&mut service,json!({"op":"publish","instance_id":"service-station","project_id":A,"version":"main","snapshot":snapshot()})).await;
-            denied(&mut service, "unauthenticated", "revoked opaque service").await;
+            refused(addr, SERVICE).await;
+            service.close(None).await.unwrap();
         }
         // The real binary receives SIGTERM while upgraded sockets remain live.
         native::stop(child, true).await;

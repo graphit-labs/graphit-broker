@@ -1014,7 +1014,8 @@ async fn broker_oidc_browser_authorization_sql_outcomes() {
         .execute("BEGIN; LOCK TABLE public.oauth_dynamic_clients IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    let query = authorize_form(&client_id, "query").replace("nonce=browser+nonce", "nonce=");
+    // A blank state is refused after the client read, for every client.
+    let query = authorize_form(&client_id, "query").replace(&form(&[("state", STATE)]), "state=");
     let request = client()
         .get(format!("http://{addr}/oauth/authorize?{query}"))
         .send();
