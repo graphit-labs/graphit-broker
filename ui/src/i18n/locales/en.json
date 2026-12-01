@@ -257,7 +257,9 @@
     "empty": {
       "title": "Nobody has access yet",
       "body": "Give a person or a team access to projects. They then see those projects in Graphit."
-    }
+    },
+    "managed": "Managed",
+    "managedHint": "The Broker maintains this grant for repository indexing; change its repository instead"
   },
   "editor": {
     "newTitle": "Give access",

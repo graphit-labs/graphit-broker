@@ -257,7 +257,9 @@
     "empty": {
       "title": "Ninguém tem acesso ainda",
       "body": "Dê acesso a projetos para uma pessoa ou equipe. Elas passam a ver esses projetos no Graphit."
-    }
+    },
+    "managed": "Gerenciada",
+    "managedHint": "O Broker mantém esta permissão para a indexação de repositórios; altere o repositório"
   },
   "editor": {
     "newTitle": "Dar acesso",

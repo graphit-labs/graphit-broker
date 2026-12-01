@@ -90,6 +90,7 @@ function compact(rule: GrantRule): GrantRule {
   if (rule.s3_operations?.length) out.s3_operations = rule.s3_operations
   if (rule.s3_prefixes?.length) out.s3_prefixes = rule.s3_prefixes
   if (rule.s3_route) out.s3_route = rule.s3_route
+  if (rule.managed_by) out.managed_by = rule.managed_by
   return out
 }
 
@@ -573,6 +574,12 @@ export const handlers = [
       if (!repository) return fail(404, 'repository_not_found', 'no such repository')
       const project = await body<{ id: string; name: string }>(request)
       Object.assign(repository, { project, status: 'active' })
+      db.grants = db.grants.filter((g) => g.id !== `indexing-${id.toLowerCase()}`)
+      db.grants.push({
+        id: `indexing-${id.toLowerCase()}`, name: `Indexing ${project.name}`, access: 'subject', principal: 'local|graphit-indexer',
+        capabilities: ['embeddings', 'hub', 'rerank', 's3'], projects: [project.id], s3_operations: ['publish', 'read', 'write'],
+        managed_by: `repository:${id}`,
+      })
       db.jobs[id] = [{ ...repository.probe!, id: `${id}-scan`, kind: 'scan', state: 'queued', result: null }, ...(db.jobs[id] ?? [])]
       return HttpResponse.json({ repository })
     }),

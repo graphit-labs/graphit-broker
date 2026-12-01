@@ -288,6 +288,7 @@ function GrantRow({
 }) {
   const { t } = useTranslation()
   const { preset, ai } = detectPreset(rule)
+  const managed = !!rule.managed_by
   return (
     <li className="flex items-start gap-3 px-4 py-3">
       <div className="grid min-w-0 flex-1 gap-1 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)] sm:items-center sm:gap-4">
@@ -303,7 +304,12 @@ function GrantRow({
           <span className="min-w-0 truncate text-sm text-fg-muted" title={rule.name}>
             {rule.name}
           </span>
-          {canWrite && canUpgrade(rule) && (
+          {managed && (
+            <Badge tone="outline" title={t('access.managedHint')}>
+              {t('access.managed')}
+            </Badge>
+          )}
+          {canWrite && !managed && canUpgrade(rule) && (
             <Button variant="link" size="sm" onClick={onUpgrade} className="text-sm">
               <ArrowUpCircle />
               {t('upgrade.action')}
@@ -311,7 +317,7 @@ function GrantRow({
           )}
         </div>
       </div>
-      {canWrite && (
+      {canWrite && !managed && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon-sm" aria-label={t('access.actionsFor', { name: rule.name })}>

@@ -91,6 +91,8 @@ export const grantRule = z.object({
   s3_operations: z.array(z.string()).optional(),
   s3_prefixes: z.array(z.string()).optional(),
   s3_route: z.string().optional(),
+  /** Set on grants the Broker maintains itself (repository indexing); they are read-only. */
+  managed_by: z.string().optional(),
 })
 export type GrantRule = z.infer<typeof grantRule>
 

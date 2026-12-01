@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { cleanup, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { setMock } from '@/mocks/control'
@@ -29,6 +29,24 @@ describe('repositories', () => {
     expect(await screen.findByText('01JNEWPROJ0000000000000001')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Confirm project' }))
     expect(await screen.findByText('Indexing')).toBeInTheDocument()
+  })
+
+  it('shows the managed grant of a confirmed repository as read-only in Access', async () => {
+    const user = userEvent.setup()
+    renderApp('/repositories')
+    await user.click(await screen.findByRole('button', { name: 'Register repository' }))
+    await user.type(screen.getByLabelText('Name'), 'Payments')
+    await user.type(screen.getByLabelText('SSH URL'), 'git@github.com:org/payments.git')
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Register repository' }))
+    await user.click(await screen.findByRole('link', { name: 'Open repository' }))
+    await user.click(await screen.findByRole('button', { name: 'Confirm project' }))
+    expect(await screen.findByText('Indexing')).toBeInTheDocument()
+    cleanup()
+    renderApp('/access')
+    const managed = await screen.findByText('Indexing payments')
+    const row = managed.closest('li')!
+    expect(within(row).getByText('Managed')).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: /Actions for/ })).toBeNull()
   })
 
   it('shows branches with their snapshot and the jobs', async () => {
