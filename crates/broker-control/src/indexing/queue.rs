@@ -218,20 +218,18 @@ static WORKER_OWNER: Sql =
     Sql::new("SELECT owner_subject FROM indexing_workers WHERE worker_id=$1");
 static INSERT_WORKER: Sql = Sql::new(
     "INSERT INTO indexing_workers(worker_id,owner_subject,hostname,code_version,capacity,\
-     active_jobs,ssh_public_keys_json,last_error_code,scip_sandbox,version_key,started_at,\
-     heartbeat_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)",
+     active_jobs,ssh_public_keys_json,last_error_code,version_key,started_at,heartbeat_at) \
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)",
 );
 static UPDATE_WORKER: Sql = Sql::new(
     "UPDATE indexing_workers SET hostname=$2,code_version=$3,capacity=$4,active_jobs=$5,\
-     ssh_public_keys_json=$6,last_error_code=$7,scip_sandbox=$8,version_key=$9,heartbeat_at=$10 \
-     WHERE worker_id=$1",
+     ssh_public_keys_json=$6,last_error_code=$7,version_key=$8,heartbeat_at=$9 WHERE worker_id=$1",
 );
 static CLEAR_HOSTS: Sql = Sql::new("DELETE FROM indexing_worker_hosts WHERE worker_id=$1");
 static ADD_HOST: Sql = Sql::new("INSERT INTO indexing_worker_hosts(worker_id,host) VALUES($1,$2)");
 static TOUCH_WORKER: Sql =
     Sql::new("UPDATE indexing_workers SET last_lease_at=$2,heartbeat_at=$2 WHERE worker_id=$1");
-static WORKER_LEASE: Sql =
-    Sql::new("SELECT scip_sandbox,version_key FROM indexing_workers WHERE worker_id=$1");
+static WORKER_LEASE: Sql = Sql::new("SELECT version_key FROM indexing_workers WHERE worker_id=$1");
 static WORKER_VERSION: Sql =
     Sql::new("SELECT code_version FROM indexing_workers WHERE worker_id=$1");
 static RECENT_VERSIONS: Sql =
@@ -259,8 +257,6 @@ pub(crate) fn version_key(version: &str) -> i64 {
         (part(version.major) * 100_000 + part(version.minor)) * 100_000 + part(version.patch);
     release * 2 + i64::from(version.pre.is_empty())
 }
-/// SCIP sandboxes a worker may declare.
-pub(crate) const SANDBOXES: &[&str] = &["gvisor", "rootless"];
 /// Whether `indexed` was built by an indexer older than `newest`. Unknown or unparsable
 /// versions never ask for a rebuild.
 pub(crate) fn outdated(indexed: Option<&str>, newest: Option<&str>) -> bool {
@@ -320,10 +316,6 @@ impl Indexing {
                 .last_error_code
                 .as_deref()
                 .is_some_and(|code| !text_ok(code, 64))
-            || input
-                .scip_sandbox
-                .as_deref()
-                .is_some_and(|sandbox| !SANDBOXES.contains(&sandbox))
             || input.hosts.len() > 64
             || input.hosts.iter().any(|host| {
                 host.is_empty()
@@ -361,7 +353,6 @@ impl Indexing {
             i64::from(input.active_jobs).into(),
             keys.into(),
             input.last_error_code.as_deref().into(),
-            input.scip_sandbox.as_deref().into(),
             version_key(&input.code_version).into(),
             now.into(),
         ];
@@ -434,24 +425,22 @@ impl Indexing {
 // ---- leasing ----
 
 /// The runnable jobs this worker can take, in queue order. Every filter is SQL, so a long
-/// queue of jobs for other hosts, busy branches, SCIP repositories or newer indexers never
-/// hides the jobs behind them:
+/// queue of jobs for other hosts, busy branches or newer indexers never hides the jobs
+/// behind them:
 ///
 /// - `$2..$7`: the worker's kinds (the list repeats its first kind to fill six places);
 /// - `$8`: the worker; with declared hosts it takes only repositories on them;
-/// - `$9`: 1 when the worker has a SCIP sandbox; `index` jobs of SCIP repositories need one;
 /// - the job's branch or repository has no leased job (its lock key is free);
-/// - `$10`, `$11`: the worker's indexer key and the online window. A job fenced to a newer
+/// - `$9`, `$10`: the worker's indexer key and the online window. A job fenced to a newer
 ///   indexer waits for one, unless no worker that new is online.
 static CANDIDATES: Sql = Sql::new(
     "SELECT j.id FROM indexing_jobs j JOIN indexing_repositories r ON r.id=j.repository_id \
      WHERE j.state='queued' AND j.run_after<=$1 AND j.kind IN ($2,$3,$4,$5,$6,$7) \
      AND (NOT EXISTS (SELECT 1 FROM indexing_worker_hosts h WHERE h.worker_id=$8) \
        OR EXISTS (SELECT 1 FROM indexing_worker_hosts h WHERE h.worker_id=$8 AND h.host=r.host)) \
-     AND (j.kind<>'index' OR r.scip_enabled=0 OR $9=1) \
      AND NOT EXISTS (SELECT 1 FROM indexing_jobs b WHERE b.running_key=j.lock_key) \
-     AND (j.min_indexer_key IS NULL OR j.min_indexer_key<=$10 \
-       OR NOT EXISTS (SELECT 1 FROM indexing_workers w WHERE w.heartbeat_at>=$11 \
+     AND (j.min_indexer_key IS NULL OR j.min_indexer_key<=$9 \
+       OR NOT EXISTS (SELECT 1 FROM indexing_workers w WHERE w.heartbeat_at>=$10 \
          AND w.version_key>=j.min_indexer_key)) \
      ORDER BY j.priority,j.run_after,j.id LIMIT 8",
 );
@@ -482,7 +471,7 @@ static EXPIRED: Sql = Sql::new(job_select!(
 ));
 static REPOSITORY: Sql = Sql::new(
     "SELECT url,provider,default_branch,branch_include_json,branch_exclude_json,max_branches,\
-     project_id,project_name,scip_enabled,submodules,partial_clone FROM indexing_repositories \
+     project_id,project_name,submodules,partial_clone FROM indexing_repositories \
      WHERE id=$1",
 );
 static PURGE: Sql = Sql::new(
@@ -498,7 +487,6 @@ static SCAN_STARTED: Sql = Sql::new("UPDATE indexing_repositories SET last_scan_
 struct WorkerProfile<'a> {
     id: &'a str,
     kinds: &'a [&'a str],
-    sandbox: bool,
     indexer: i64,
 }
 
@@ -587,8 +575,7 @@ impl Indexing {
         let profile = WorkerProfile {
             id: &request.worker_id,
             kinds: &kinds,
-            sandbox: worker.opt_text(0)?.is_some(),
-            indexer: worker.int(1)?,
+            indexer: worker.int(0)?,
         };
         tx.commit().await?;
         let end = Instant::now() + Duration::from_millis(request.wait_ms).min(MAX_WAIT);
@@ -614,7 +601,6 @@ impl Indexing {
         params.extend((0..6).map(|i| (*worker.kinds.get(i).unwrap_or(&worker.kinds[0])).into()));
         params.extend([
             worker.id.into(),
-            worker.sandbox.into(),
             worker.indexer.into(),
             now.saturating_sub(micros(self.online_window())).into(),
         ]);
@@ -681,9 +667,8 @@ impl Indexing {
         };
         let project_id = repository.opt_text(6)?.map(str::to_owned);
         let project_name = repository.opt_text(7)?.map(str::to_owned);
-        let scip = repository.bool(8)?;
-        let submodules = repository.bool(9)?;
-        let partial_clone = repository.bool(10)?;
+        let submodules = repository.bool(8)?;
+        let partial_clone = repository.bool(9)?;
         if job.kind == "scan" {
             tx.exec(&SCAN_STARTED, &[job.repository.as_str().into(), now.into()])
                 .await?;
@@ -777,7 +762,6 @@ impl Indexing {
                 author: self.config.bot_username.clone(),
                 retain: self.config.retain_snapshots,
                 publish: true,
-                scip,
                 alias: is_default.then(|| DEFAULT_ALIAS.to_owned()),
             });
             leased.project = Some(LeasedProject {

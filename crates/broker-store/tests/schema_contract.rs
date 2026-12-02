@@ -250,7 +250,6 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "webhook_secret_ciphertext",
                 "webhook_secret_previous_ciphertext",
                 "webhook_previous_expires_at",
-                "scip_enabled",
                 "submodules",
                 "partial_clone",
                 "enabled",
@@ -340,7 +339,6 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "active_jobs",
                 "ssh_public_keys_json",
                 "last_error_code",
-                "scip_sandbox",
                 "version_key",
                 "started_at",
                 "heartbeat_at",
@@ -774,7 +772,7 @@ fn timestamp_conversion_rejects_invalid_range_and_orders_numerically() {
     assert!(TimestampMicros::new(2).unwrap() > TimestampMicros::new(1).unwrap());
 }
 
-const TYPED_SCHEMA_ORACLE: usize = 244;
+const TYPED_SCHEMA_ORACLE: usize = 242;
 
 #[test]
 fn typed_schema_projects_every_declared_column_and_constraint() {

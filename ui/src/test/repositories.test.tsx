@@ -212,7 +212,7 @@ describe('repositories', () => {
     expect(screen.getByRole('button', { name: 'Delete now' })).toBeInTheDocument()
   })
 
-  it('turns SCIP and submodules on and off, which rebuilds the branches', async () => {
+  it('turns submodules and partial clone on and off; submodules rebuild the branches', async () => {
     const bodies: unknown[] = []
     const record = ({ request }: { request: Request }) => {
       if (request.method === 'PUT') void request.clone().json().then((body) => bodies.push(body))
@@ -221,23 +221,17 @@ describe('repositories', () => {
     const user = userEvent.setup()
     renderApp('/repositories/01JREPO0000000000000000001')
     const settings = await screen.findByRole('region', { name: 'Settings' })
-    expect(within(settings).getByText('SCIP')).toBeInTheDocument()
+    expect(within(settings).getByText('Submodules')).toBeInTheDocument()
     await user.click(within(settings).getByRole('button', { name: 'Edit' }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/turning SCIP or submodules on or off rebuilds every branch/)).toBeInTheDocument()
-    expect(within(dialog).getByRole('switch', { name: /^SCIP/ })).toBeChecked()
-    await user.click(within(dialog).getByRole('switch', { name: /^SCIP/ }))
+    expect(within(dialog).getByText(/turning submodules on or off rebuilds every branch/)).toBeInTheDocument()
+    expect(within(dialog).queryByRole('switch', { name: /^SCIP/ })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('switch', { name: /^Submodules/ })).not.toBeChecked()
     await user.click(within(dialog).getByRole('switch', { name: /^Submodules/ }))
+    await user.click(within(dialog).getByRole('switch', { name: /^Partial clone/ }))
     await user.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(bodies).toEqual([{ options: { scip: false, submodules: true, partial_clone: false } }]))
+    await waitFor(() => expect(bodies).toEqual([{ options: { submodules: true, partial_clone: true } }]))
     server.events.removeListener('request:start', record)
-  })
-
-  it('shows which workers have a SCIP sandbox', async () => {
-    renderApp('/repositories?view=workers')
-    const workers = await screen.findByRole('list', { name: 'Workers' })
-    expect(within(workers).getByText('Rootless Docker')).toBeInTheDocument()
-    expect(within(workers).getByText('None: no SCIP jobs')).toBeInTheDocument()
   })
 
   it('sets a host API token, write-only, with the minimal permissions as help', async () => {

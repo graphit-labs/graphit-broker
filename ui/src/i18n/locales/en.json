@@ -814,13 +814,7 @@
       "keys": "SSH keys",
       "lastError": "Last error",
       "jobs": "Jobs on {{worker}}",
-      "leaseExpires": "Lease expires",
-      "sandbox": "SCIP sandbox",
-      "noSandbox": "None: no SCIP jobs",
-      "sandboxes": {
-        "gvisor": "gVisor",
-        "rootless": "Rootless Docker"
-      }
+      "leaseExpires": "Lease expires"
     },
     "webhook": {
       "url": "Webhook URL",
@@ -944,7 +938,7 @@
       "title": "Settings",
       "edit": "Edit",
       "editTitle": "Edit {{name}}",
-      "editBody": "Changing the branch filters queues a scan; turning SCIP or submodules on or off rebuilds every branch.",
+      "editBody": "Changing the branch filters queues a scan; turning submodules on or off rebuilds every branch.",
       "save": "Save",
       "indexing": "Enabled",
       "on": "Yes",
@@ -1006,8 +1000,6 @@
     "retiring": "Retiring every branch; the repository goes once their files are purged.",
     "deleting": "Every branch is being retired; the repository goes once their files are purged after the grace period. Started",
     "options": {
-      "scip": "SCIP",
-      "scipHelp": "Compiler-accurate symbols from the Graphit SCIP images. They build the repository's code, so only workers with a sandbox (gVisor or rootless Docker) index it. Changing this rebuilds every branch.",
       "submodules": "Submodules",
       "submodulesHelp": "Check out submodules hosted on the repository's own host, with the workers' credentials. Others are skipped. Changing this rebuilds every branch.",
       "partial_clone": "Partial clone",

@@ -29,7 +29,7 @@ backend_test!(
     retire_prune_reconcile_and_upgrades_follow_the_branches,
     workers_lease_only_reachable_hosts_and_the_queue_is_capped,
     leases_filter_in_sql_so_reachable_jobs_never_starve,
-    scip_repositories_need_a_sandbox_and_options_rebuild_branches,
+    repository_options_reach_workers_and_submodules_rebuild_branches,
     older_indexers_wait_while_a_newer_one_is_online,
     unpublished_payloads_are_collected_after_their_grace,
     deleting_with_retirement_retires_every_branch_then_goes,
@@ -95,16 +95,6 @@ async fn worker_on(
     version: &str,
     hosts: &[&str],
 ) -> Principal {
-    worker_with(f, indexing, name, version, hosts, None).await
-}
-async fn worker_with(
-    f: &Fixture,
-    indexing: &Indexing,
-    name: &str,
-    version: &str,
-    hosts: &[&str],
-    sandbox: Option<&str>,
-) -> Principal {
     f.user(name, "service", &[]).await;
     let raw = format!("gb_sc_{name}");
     f.bearer(&raw, name, LOCAL_AUDIENCE, &[], Duration::from_secs(600))
@@ -122,7 +112,6 @@ async fn worker_with(
                 ssh_public_keys: Vec::new(),
                 last_error_code: None,
                 hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
-                scip_sandbox: sandbox.map(str::to_owned),
             },
         )
         .await
@@ -1742,45 +1731,24 @@ async fn leases_filter_in_sql_so_reachable_jobs_never_starve(backend: Backend) {
 static AGE_WORKER: broker_control::db::Sql =
     broker_control::db::Sql::new("UPDATE indexing_workers SET heartbeat_at=0 WHERE worker_id=$1");
 
-async fn scip_repositories_need_a_sandbox_and_options_rebuild_branches(backend: Backend) {
+async fn repository_options_reach_workers_and_submodules_rebuild_branches(backend: Backend) {
     let f = Fixture::new(backend).await;
     let indexing = indexing(&f).await;
-    grant_workers(&f, &["plain", "boxed"]).await;
+    grant_workers(&f, &["plain"]).await;
     let plain = worker_on(&f, &indexing, "plain", "1.0.0", &[]).await;
-    let boxed = worker_with(&f, &indexing, "boxed", "1.0.0", &[], Some("rootless")).await;
-    let bad = indexing
-        .register_worker(
-            &plain,
-            "plain",
-            &WorkerRegistration {
-                hostname: "plain.local".into(),
-                code_version: "1.0.0".into(),
-                capacity: 1,
-                active_jobs: 0,
-                ssh_public_keys: Vec::new(),
-                last_error_code: None,
-                hosts: Vec::new(),
-                scip_sandbox: Some("docker".into()),
-            },
-        )
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(bad.code, "invalid_request");
-    // An HTTPS remote, with SCIP and submodules on.
-    let mut https = input("https://github.com/org/scip.git", None, None, None);
+    // An HTTPS remote, with submodules and a partial clone.
+    let mut https = input("https://github.com/org/app.git", None, None, None);
     https.options = Some(RepositoryOptions {
-        scip: true,
         submodules: true,
         partial_clone: true,
     });
     let registered = indexing.register(&https, "local|admin").await.unwrap();
     let id = registered.repository.id;
     assert_eq!(registered.repository.provider, "github");
-    assert!(registered.repository.options.scip);
+    assert!(registered.repository.options.submodules);
     let probe = lease(&indexing, &plain, "plain").await.unwrap();
     assert!(probe.repository.submodules && probe.repository.partial_clone);
-    assert_eq!(probe.repository.url, "https://github.com/org/scip.git");
+    assert_eq!(probe.repository.url, "https://github.com/org/app.git");
     complete_ok(
         &indexing,
         &plain,
@@ -1800,7 +1768,6 @@ async fn scip_repositories_need_a_sandbox_and_options_rebuild_branches(backend: 
         )
         .await
         .unwrap();
-    // Scans need no sandbox; index jobs of a SCIP repository do.
     let scan = lease(&indexing, &plain, "plain").await.unwrap();
     let marked = json!({"id":PROJECT,"ephemeral":false});
     complete_ok(
@@ -1813,36 +1780,33 @@ async fn scip_repositories_need_a_sandbox_and_options_rebuild_branches(backend: 
             {"name":"feature/x","sha":SHA_B,"marker":marked}]}),
     )
     .await;
-    assert!(lease(&indexing, &plain, "plain").await.is_none());
-    let main = lease(&indexing, &boxed, "boxed").await.unwrap();
+    // Any worker indexes: it runs SCIP like a client, when it has Docker.
+    let main = lease(&indexing, &plain, "plain").await.unwrap();
     let publication = main.publication.clone().unwrap();
     assert_eq!(main.branch.as_deref(), Some("main"));
-    assert!(publication.scip);
+    assert!(main.repository.submodules);
     assert_eq!(publication.alias.as_deref(), Some("branch/default"));
     complete_ok(
         &indexing,
-        &boxed,
-        "boxed",
+        &plain,
+        "plain",
         &main,
         published("main", "aaaaaaaaaaaa"),
     )
     .await;
-    let feature = lease(&indexing, &boxed, "boxed").await.unwrap();
+    let feature = lease(&indexing, &plain, "plain").await.unwrap();
     assert_eq!(feature.branch.as_deref(), Some("feature/x"));
     assert_eq!(feature.publication.clone().unwrap().alias, None);
     complete_ok(
         &indexing,
-        &boxed,
-        "boxed",
+        &plain,
+        "plain",
         &feature,
         published("feature/x", "bbbbbbbbbbbb"),
     )
     .await;
-    let (workers, _) = indexing.workers().await.unwrap();
-    let view = workers.iter().find(|w| w.worker_id == "boxed").unwrap();
-    assert_eq!(view.scip_sandbox.as_deref(), Some("rootless"));
 
-    // Turning SCIP off rebuilds both indexed branches, and any worker may take them now.
+    // Turning submodules off rebuilds both indexed branches.
     let update = |options| RepositoryUpdate {
         name: None,
         branches: None,
@@ -1854,19 +1818,18 @@ async fn scip_repositories_need_a_sandbox_and_options_rebuild_branches(backend: 
         .update_repository(
             &id,
             &update(RepositoryOptions {
-                scip: false,
-                submodules: true,
+                submodules: false,
                 partial_clone: true,
             }),
             "local|admin",
         )
         .await
         .unwrap();
-    assert!(!view.options.scip);
+    assert!(!view.options.submodules);
     let mut rebuilt = Vec::new();
     while let Some(job) = lease(&indexing, &plain, "plain").await {
         assert_eq!(job.job.kind, "index");
-        assert!(!job.publication.clone().unwrap().scip);
+        assert!(!job.repository.submodules);
         rebuilt.push(job.branch.clone().unwrap());
         indexing
             .complete(
@@ -1899,8 +1862,7 @@ async fn scip_repositories_need_a_sandbox_and_options_rebuild_branches(backend: 
         .update_repository(
             &id,
             &update(RepositoryOptions {
-                scip: false,
-                submodules: true,
+                submodules: false,
                 partial_clone: false,
             }),
             "local|admin",

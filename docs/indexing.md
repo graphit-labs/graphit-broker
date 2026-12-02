@@ -126,13 +126,18 @@ the URL; plain HTTP is refused). Workers fetch it with their own token
 
 ## Repository options
 
-Each repository has three options, off by default (console: the repository's **Settings**;
-API: `options` in the registration or update body). Turning SCIP or submodules on or off
-queues a forced rebuild of every indexed branch, since snapshots change.
+Each repository has two options, off by default (console: the repository's **Settings**;
+API: `options` in the registration or update body). Turning submodules on or off queues a
+forced rebuild of every indexed branch, since snapshots change.
+
+Workers index like the Graphit client on a developer's machine: with Docker, the SCIP images
+first (Graphit's own, or the ones the repository's `.graphit/project.json` configures), and
+Graphit's native AST when Docker or an image is unavailable. There is no per-repository SCIP
+switch; the repository's own SCIP settings decide, as they do on a client. See the Graphit Code
+guide, *SCIP*.
 
 | Option | Effect |
 |---|---|
-| `scip` | Index with the Graphit SCIP images for compiler-accurate symbols. They build the repository's code, so only workers that declare a **sandbox** (gVisor, or a rootless Docker daemon, either enforcing cgroup limits) lease its `index` jobs; with none online they wait in the queue. See the Graphit Code guide, *SCIP in a sandbox* |
 | `submodules` | Check out the submodules the commit pins, recursively, when they live on the repository's own transport and host (relative URLs resolve there), with the worker's credentials. Others are skipped and listed in the job log |
 | `partial_clone` | Workers keep a blob-less partial clone (`--filter=blob:none`) and fetch file contents on demand. For very large repositories; the Git host must allow filters |
 
@@ -234,8 +239,8 @@ curl -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
 - **Coalescing:** one queued scan per repository and one queued index job per branch; a newer
   commit replaces the queued one's.
 - **One writer:** at most one running scan per repository and one running job per branch.
-- **Leasing** filters in SQL: the worker's kinds, its declared hosts, the SCIP sandbox, branches
-  and repositories with no running job, and the indexer fence. A long queue of jobs other
+- **Leasing** filters in SQL: the worker's kinds, its declared hosts, branches and
+  repositories with no running job, and the indexer fence. A long queue of jobs other
   workers must take never hides a job this worker can take. Claims lock the job row with
   `FOR UPDATE SKIP LOCKED` on PostgreSQL, MySQL 8 and MariaDB 10.6+, so workers racing for the
   same job never wait on each other; SQLite serialises writes and needs no lock.
@@ -255,7 +260,7 @@ curl -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
   coalesces into a queued one is always accepted. Branches a full queue skipped are picked up
   by the next scan.
 - **Workers panel.** The console lists each worker's health, version, SSH key fingerprints,
-  reachable hosts, SCIP sandbox and the jobs it holds, with the queue's counters.
+  reachable hosts and the jobs it holds, with the queue's counters.
 
 ## Identities
 
@@ -296,16 +301,12 @@ result says `"embeddings":"none"`. Job daemons do not publish inventory or Now p
 - A leaked job token gives Hub writes for one project until its job ends. A `gc` job's token
   can also delete that project's payloads; workers purge only versions the Broker recorded as
   unpublished for the job's branch, and keep any a catalogue lists.
-- Without SCIP, workers never run repository code: no hooks, no LFS filters, no SCIP, and
-  submodules only as plain checkouts. A job honours only a safe list of the repository's project
-  settings; SCIP parsers and any Docker image a repository names are ignored.
-- **SCIP runs repository code**, so it is opt-in per repository and leased only to workers with
-  a sandbox (gVisor or a rootless Docker daemon), which run the Graphit SCIP images with no
-  network, no capabilities, a read-only root, an unprivileged user, resource and time limits,
-  and only the checkout (read-only) and an output directory from the host. A worker whose
-  sandbox disappeared fails the job (`scip_sandbox_unavailable`) rather than run it
-  unconfined. The Graphit Code guide, *SCIP in a sandbox*, has the details and the residual
-  risks.
+- Workers run no Git hooks or LFS filters, and check submodules out as plain checkouts.
+- SCIP runs in Docker, like on a client: the SCIP images build the repository's code in a
+  container that sees a read-only checkout, never the worker's files or credentials. Graphit's
+  own images are trusted by Graphit; images a repository configures in its project settings are
+  trusted by that repository's owners, as on their own machines. A worker without Docker indexes
+  with the native AST only.
 
 ## API
 

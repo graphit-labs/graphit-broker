@@ -814,13 +814,7 @@
       "keys": "Chaves SSH",
       "lastError": "Último erro",
       "jobs": "Jobs em {{worker}}",
-      "leaseExpires": "Reserva expira",
-      "sandbox": "Sandbox SCIP",
-      "noSandbox": "Nenhuma: sem jobs SCIP",
-      "sandboxes": {
-        "gvisor": "gVisor",
-        "rootless": "Docker rootless"
-      }
+      "leaseExpires": "Reserva expira"
     },
     "webhook": {
       "url": "URL do webhook",
@@ -944,7 +938,7 @@
       "title": "Configurações",
       "edit": "Editar",
       "editTitle": "Editar {{name}}",
-      "editBody": "Mudar os filtros de branch agenda uma varredura; ligar ou desligar SCIP ou submódulos reconstrói todos os branches.",
+      "editBody": "Mudar os filtros de branch agenda uma varredura; ligar ou desligar submódulos reconstrói todos os branches.",
       "save": "Salvar",
       "indexing": "Ativado",
       "on": "Sim",
@@ -1006,8 +1000,6 @@
     "retiring": "Desativando todos os branches; o repositório é removido quando os arquivos forem apagados.",
     "deleting": "Todos os branches estão sendo desativados; o repositório é removido quando os arquivos forem apagados após o período de carência. Início",
     "options": {
-      "scip": "SCIP",
-      "scipHelp": "Símbolos precisos do compilador pelas imagens SCIP do Graphit. Elas compilam o código do repositório, então só workers com sandbox (gVisor ou Docker rootless) o indexam. Mudar isto reconstrói todos os branches.",
       "submodules": "Submódulos",
       "submodulesHelp": "Faz checkout dos submódulos no mesmo host do repositório, com as credenciais dos workers. Os demais são ignorados. Mudar isto reconstrói todos os branches.",
       "partial_clone": "Clone parcial",

@@ -282,14 +282,13 @@ first. See [repository indexing](indexing.md).
 ```json
 {"hostname":"worker-1","code_version":"0.1.0","capacity":1,"active_jobs":0,
  "ssh_public_keys":[{"type":"ED25519","fingerprint":"SHA256:…","comment":"graphit-worker"}],
- "last_error_code":null,"hosts":["github.com"],"scip_sandbox":"rootless"}
+ "last_error_code":null,"hosts":["github.com"]}
 ```
 
 Only public key fingerprints are sent, never key material. `hosts` lists the Git hosts the
-worker can reach: it is leased only jobs of repositories on them (empty: every host).
-`scip_sandbox` (`gvisor`, `rootless` or null) is the sandbox the worker runs SCIP in: only such
-workers lease `index` jobs of repositories with SCIP on. The worker's `code_version` fences
-rolling upgrades: an `index` job queued while a newer indexer was online waits for one.
+worker can reach: it is leased only jobs of repositories on them (empty: every host). The
+worker's `code_version` fences rolling upgrades: an `index` job queued while a newer indexer
+was online waits for one.
 
 **`POST /v1/indexing/jobs/lease`** `{"worker_id","kinds":["probe","scan","index","retire","prune","gc"],"wait_ms":20000}`
 waits up to `wait_ms` (at most 25 000) for a job. `204` means none; `200` returns it:
@@ -303,7 +302,7 @@ waits up to `wait_ms` (at most 25 000) for a job. `204` means none; `200` return
  "publication":{"provider_endpoint":"https://broker.example.com","artifact_id":"branch/main",
    "version":"<sha12>","name":"demo","description":"Branch `main` at `<sha12>`",
    "tags":["auto-indexed","branch:main","commit:<sha>"],"author":"graphit-indexer",
-   "retain":3,"publish":true,"scip":false,"alias":"branch/default"},
+   "retain":3,"publish":true,"alias":"branch/default"},
  "token":"gb_ij_…","purge":[]}
 ```
 

@@ -41,9 +41,6 @@ pub struct RepositoryInput {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryOptions {
-    /// Run the Graphit SCIP indexers, only on workers with a sandbox.
-    #[serde(default)]
-    pub scip: bool,
     /// Check out submodules on the repository's own host.
     #[serde(default)]
     pub submodules: bool,
@@ -64,7 +61,7 @@ pub struct RepositoryUpdate {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub api_url: Option<String>,
-    /// Changing `scip` or `submodules` rebuilds every indexed branch.
+    /// Changing `submodules` rebuilds every indexed branch.
     #[serde(default)]
     pub options: Option<RepositoryOptions>,
 }
@@ -225,8 +222,6 @@ pub struct WorkerView {
     pub last_error_code: Option<String>,
     /// Hosts the worker can reach; empty means every host.
     pub hosts: Vec<String>,
-    /// `gvisor` or `rootless` when the worker runs SCIP in a sandbox.
-    pub scip_sandbox: Option<String>,
     pub jobs: Vec<WorkerJobView>,
     pub online: bool,
     pub started_at: String,
@@ -265,7 +260,7 @@ macro_rules! repository_select {
             "SELECT id,name,url,host,provider,project_id,project_name,default_branch,",
             "branch_include_json,branch_exclude_json,max_branches,enabled,created_at,updated_at,",
             "webhook_state,webhook_hook_id,webhook_error,api_url,api_token_ciphertext,",
-            "webhook_previous_expires_at,scip_enabled,submodules,partial_clone,deleting_at ",
+            "webhook_previous_expires_at,submodules,partial_clone,deleting_at ",
             "FROM indexing_repositories ",
             $where
         )
@@ -275,14 +270,14 @@ static REPOSITORIES: Sql = Sql::new(repository_select!("ORDER BY name,id"));
 static REPOSITORY: Sql = Sql::new(repository_select!("WHERE id=$1"));
 static INSERT: Sql = Sql::new(
     "INSERT INTO indexing_repositories(id,name,url,host,provider,branch_include_json,\
-     branch_exclude_json,max_branches,webhook_secret_ciphertext,scip_enabled,submodules,\
-     partial_clone,enabled,revision,webhook_state,api_url,api_token_ciphertext,created_by,\
-     created_at,updated_at) \
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$14,$15,$16,1,1,'manual',$10,$11,$12,$13,$13)",
+     branch_exclude_json,max_branches,webhook_secret_ciphertext,submodules,partial_clone,\
+     enabled,revision,webhook_state,api_url,api_token_ciphertext,created_by,created_at,\
+     updated_at) \
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$14,$15,1,1,'manual',$10,$11,$12,$13,$13)",
 );
 static UPDATE: Sql = Sql::new(
     "UPDATE indexing_repositories SET name=$2,branch_include_json=$3,branch_exclude_json=$4,\
-     max_branches=$5,enabled=$6,api_url=$7,scip_enabled=$9,submodules=$10,partial_clone=$11,\
+     max_branches=$5,enabled=$6,api_url=$7,submodules=$9,partial_clone=$10,\
      revision=revision+1,updated_at=$8 WHERE id=$1",
 );
 /// Starts a deletion with retirement: no more webhooks, scans or reconciles.
@@ -362,7 +357,7 @@ static CANCEL: Sql = Sql::new(
 );
 static WORKERS: Sql = Sql::new(
     "SELECT worker_id,owner_subject,hostname,code_version,capacity,active_jobs,\
-     ssh_public_keys_json,last_error_code,started_at,heartbeat_at,last_lease_at,scip_sandbox \
+     ssh_public_keys_json,last_error_code,started_at,heartbeat_at,last_lease_at \
      FROM indexing_workers ORDER BY worker_id",
 );
 static WORKER_HOSTS: Sql =
@@ -461,11 +456,10 @@ impl Indexing {
             .map(|row| job_view(row, false))
             .transpose()?;
         let options = RepositoryOptions {
-            scip: row.bool(20)?,
-            submodules: row.bool(21)?,
-            partial_clone: row.bool(22)?,
+            submodules: row.bool(20)?,
+            partial_clone: row.bool(21)?,
         };
-        let deleting = row.opt_int(23)?;
+        let deleting = row.opt_int(22)?;
         let status = match (&project, enabled) {
             _ if deleting.is_some() => "deleting",
             (_, false) => "disabled",
@@ -621,7 +615,6 @@ impl Indexing {
                 token.as_deref().map(String::as_str).into(),
                 requested_by.into(),
                 now.into(),
-                options.scip.into(),
                 options.submodules.into(),
                 options.partial_clone.into(),
             ],
@@ -843,17 +836,15 @@ impl Indexing {
                 enabled.into(),
                 api_url.as_deref().into(),
                 now.into(),
-                options.scip.into(),
                 options.submodules.into(),
                 options.partial_clone.into(),
             ],
         )
         .await?;
-        // SCIP and submodules change what a snapshot holds: rebuild every indexed branch.
+        // Submodules change what a snapshot holds: rebuild every indexed branch.
         let rebuild = enabled
             && current.project.is_some()
-            && (options.scip != current.options.scip
-                || options.submodules != current.options.submodules);
+            && options.submodules != current.options.submodules;
         if rebuild {
             for row in tx.all(&INDEXED_BRANCHES, &[id.into()]).await? {
                 let branch = row.text(0)?.to_owned();
@@ -1273,7 +1264,6 @@ impl Indexing {
                 let id = row.take_text(0)?;
                 Ok(WorkerView {
                     hosts: hosts.remove(&id).unwrap_or_default(),
-                    scip_sandbox: row.opt_text(11)?.map(str::to_owned),
                     jobs: held.remove(&id).unwrap_or_default(),
                     worker_id: id,
                     owner: row.take_text(1)?,
