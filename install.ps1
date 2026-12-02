@@ -69,7 +69,7 @@ try {
     $root = 'graphit-broker-windows-amd64'
     $required = @('graphit-broker.exe', 'graphit-runtime/broker/windows-libraries.json',
         'graphit-runtime/licenses/broker/LICENSE', 'graphit-runtime/licenses/broker/ggml/LICENSE',
-        'graphit-runtime/licenses/broker/ggml/LICENSE-MIT', 'graphit-runtime/licenses/broker/ggml/LICENSE-APACHE', 'graphit-runtime/licenses/broker/nvidia/LICENSE', 'graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp')
+        'graphit-runtime/licenses/broker/ggml/LICENSE-MIT', 'graphit-runtime/licenses/broker/ggml/LICENSE-APACHE', 'graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp')
     $entries = @(& tar.exe -tzf $archivePath)
     if ($LASTEXITCODE -ne 0) { throw 'Could not list release archive.' }
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

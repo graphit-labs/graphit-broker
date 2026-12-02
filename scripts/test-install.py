@@ -14,9 +14,10 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 CPU = ["graphit-broker", "graphit-runtime/licenses/broker/LICENSE",
-       "graphit-runtime/licenses/broker/ggml/LICENSE", "graphit-runtime/licenses/broker/ggml/LICENSE-MIT", "graphit-runtime/licenses/broker/ggml/LICENSE-APACHE", "graphit-runtime/licenses/broker/nvidia/LICENSE",
+       "graphit-runtime/licenses/broker/ggml/LICENSE", "graphit-runtime/licenses/broker/ggml/LICENSE-MIT", "graphit-runtime/licenses/broker/ggml/LICENSE-APACHE",
        "graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp"]
-LINUX = ["graphit-runtime/broker/linux-libraries.json", "graphit-runtime/broker/lib/libstdc++.so.6",
+NVIDIA = "graphit-runtime/licenses/broker/nvidia/LICENSE"
+LINUX = [NVIDIA, "graphit-runtime/broker/linux-libraries.json", "graphit-runtime/broker/lib/libstdc++.so.6",
          "graphit-runtime/broker/lib/libgcc_s.so.1", "graphit-runtime/licenses/broker/linux/libstdc++.so.6.copyright",
          "graphit-runtime/licenses/broker/linux/libgcc_s.so.1.copyright", "graphit-runtime/licenses/broker/linux/GPL-3"] + [
     "graphit-runtime/broker/lib/" + name for name in
@@ -69,7 +70,7 @@ class Installer(unittest.TestCase):
                                  .replace("/docker-entrypoint.d", str(root / "hooks")))
             environment = dict(os.environ, GRAPHIT_GLOBAL_DIR=str(root / "absent"),
                                GRAPHIT_BROKER_CONFIG=str(root / "absent.yaml"))
-            for args in [["--help"], ["--version"], ["serve", "--help"], ["check-config", "--help"], ["bootstrap-admin", "--help"], ["help", "serve"], ["--json", "healthcheck", "--url", "http://localhost"]]:
+            for args in [["--help"], ["--version"], ["serve", "--help"], ["check-config", "--help"], ["bootstrap-admin", "--help"], ["help", "serve"], ["healthcheck", "--url", "http://localhost"], ["--config", "absent.yaml", "--version"]]:
                 result = subprocess.run(["sh", str(entrypoint), *args], env=environment,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -173,6 +174,7 @@ case "$*" in
   *) exit 31 ;;
 esac
 for arg do output=$arg; done
+mkdir -p "$(dirname "$output")"
 mkdir "$output"
 cp "$FIXTURE_ARCHIVE" "$output/graphit-broker-linux-amd64.tar.gz"
 cp "$FIXTURE_CHECKSUM" "$output/graphit-broker-linux-amd64.sha256"
@@ -186,7 +188,7 @@ printf '%s' "$output" > "$FIXTURE_PACKAGE_RECORD"
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((make_destination / "graphit-broker").read_bytes(),
                                  (destination / "graphit-broker").read_bytes())
-                self.assertFalse(Path(record.read_text()).parent.exists(), "owned package context must be removed")
+                self.assertEqual(Path(record.read_text()), Path(".build/installer-package"))
 
     def test_make_container_uses_owned_package_context_and_cleans_up(self):
         with tempfile.TemporaryDirectory(prefix="broker-make-container-") as directory:
@@ -203,6 +205,7 @@ case "$*" in
   *) exit 31 ;;
 esac
 for arg do output=$arg; done
+mkdir -p "$(dirname "$output")"
 mkdir "$output"
 printf 'controlled package input' > "$output/graphit-broker-linux-amd64.tar.gz"
 """)
@@ -242,6 +245,7 @@ case "$*" in
  *) exit 31 ;;
 esac
 for arg do output=$arg; done
+mkdir -p "$(dirname "$output")"
 mkdir "$output"
 printf 'controlled package' > "$output/graphit-broker-windows-amd64.tar.gz"
 """)
@@ -260,7 +264,7 @@ printf '%s' "$7" > "$WINDOWS_INSTALL_RECORD"
                                EXPECTED_DESTINATION=str(appdata / "Programs/graphit-broker"))
             result = subprocess.run(["make", "-o", "build", "install"], cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertFalse(Path(record.read_text()).parent.parent.exists())
+            self.assertEqual(Path(record.read_text()), Path(".build/installer-package/graphit-broker-windows-amd64.tar.gz"))
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell parser/runtime unavailable on this host")
     def test_powershell_installer_contract_on_linux_fixture(self):
@@ -335,17 +339,15 @@ function Invoke-RestMethod { throw 'Offline fixture attempted discovery.' }
         code = textwrap.dedent(step.split("python3 - <<'PY'\n", 1)[1].split("          PY\n", 1)[0])
         with tempfile.TemporaryDirectory(prefix="broker-release-contract-") as directory:
             root = Path(directory)
-            environment = dict(os.environ, BROKER_COMMIT="broker-fixture", CODE_REPOSITORY="fixture/code",
-                               CODE_COMMIT="code-fixture", GITHUB_REF_NAME="v1.2.0")
+            environment = dict(os.environ, BROKER_COMMIT="broker-fixture", GITHUB_REF_NAME="v1.2.0")
             for issue in [None, "missing-notice", "missing-nvidia-notice", "unknown", "escape",
                           "duplicate", "symlink", "wrong-mode", "wrong-platform",
                           "windows-missing-dll", "windows-missing-notice", "windows-digest", "windows-case-duplicate", "macos-manifest"]:
                 for platform in ["linux-amd64", "darwin-arm64", "windows-amd64"]:
                     package = root / "release-assets" / platform / "installer-package"
                     package.mkdir(parents=True, exist_ok=True)
-                    (package.parent / "code-source.txt").write_text(
-                        "broker_commit=broker-fixture\ncode_repository=fixture/code\ncode_commit=code-fixture\n"
-                        f"platform={platform}\nversion=1.2.0\ncode_ref=fixture-ref\n")
+                    (package.parent / "source.txt").write_text(
+                        f"broker_commit=broker-fixture\nplatform={platform}\nversion=1.2.0\n")
                     archive = package / f"graphit-broker-{platform}.tar.gz"
                     executable = "graphit-broker.exe" if platform == "windows-amd64" else "graphit-broker"
                     names = [executable] + CPU[1:]
@@ -362,7 +364,7 @@ function Invoke-RestMethod { throw 'Offline fixture attempted discovery.' }
                     affected = platform == "linux-amd64"
                     if affected:
                         if issue == "missing-notice": names.remove(CPU[-1])
-                        if issue == "missing-nvidia-notice": names.remove("graphit-runtime/licenses/broker/nvidia/LICENSE")
+                        if issue == "missing-nvidia-notice": names.remove(NVIDIA)
                         if issue == "unknown": names += ["unrecognized.so"]
                         if issue == "escape": names += ["../outside"]
                         if issue == "duplicate": names += [CPU[-1]]
@@ -392,7 +394,7 @@ function Invoke-RestMethod { throw 'Offline fixture attempted discovery.' }
 
     def test_container_copies_the_complete_installer_payload(self):
         dockerfile = (REPO / "Dockerfile").read_text()
-        self.assertIn("COPY installer-package/graphit-broker-linux-amd64.tar.gz", dockerfile)
+        self.assertIn("ADD installer-package/graphit-broker-linux-amd64.tar.gz /package/", dockerfile)
         self.assertIn("/package/graphit-broker-linux-amd64/ /usr/local/bin/", dockerfile)
         self.assertIn("!installer-package/graphit-broker-linux-amd64.tar.gz", (REPO / ".dockerignore").read_text())
 

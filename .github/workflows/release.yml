@@ -187,7 +187,7 @@ jobs:
               executable = "graphit-broker.exe" if platform == "windows-amd64" else "graphit-broker"
               required = {prefix + name for name in (
                   executable, "graphit-runtime/licenses/broker/LICENSE",
-                  "graphit-runtime/licenses/broker/ggml/LICENSE", "graphit-runtime/licenses/broker/ggml/LICENSE-MIT", "graphit-runtime/licenses/broker/ggml/LICENSE-APACHE", "graphit-runtime/licenses/broker/nvidia/LICENSE",
+                  "graphit-runtime/licenses/broker/ggml/LICENSE", "graphit-runtime/licenses/broker/ggml/LICENSE-MIT", "graphit-runtime/licenses/broker/ggml/LICENSE-APACHE",
                   "graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp",
               )}
               if platform == "linux-amd64":
@@ -206,7 +206,7 @@ jobs:
                       mode = 0o755 if member.name == prefix + executable else 0o644
                       runtime = member.name.removeprefix(prefix)
                       library = re.fullmatch(r"graphit-runtime/broker/lib/(lib[A-Za-z0-9._+-]+\.so(?:\.[A-Za-z0-9._+-]+)?)", runtime)
-                      notice = re.fullmatch(r"graphit-runtime/licenses/broker/linux/(?:GPL-3|lib[A-Za-z0-9._+-]+\.copyright)", runtime)
+                      notice = re.fullmatch(r"graphit-runtime/licenses/broker/linux/(?:GPL-3|lib[A-Za-z0-9._+-]+\.copyright)|graphit-runtime/licenses/broker/nvidia/LICENSE", runtime)
                       linux_asset = platform == "linux-amd64" and (library or notice)
                       if library:
                           linux_libraries.add(library[1])
@@ -228,8 +228,12 @@ jobs:
               if not required <= seen:
                   raise SystemExit(f"Required installer files missing: {platform}")
               for library in linux_libraries:
-                  if re.fullmatch(r"lib(?:llama|ggml(?:-base|-cpu|-cuda)?)\.so|lib(?:cudart|cublas|cublasLt)\.so\.(?:12|13)", library):
-                      continue  # Covered by the required Cargo/NVIDIA notices above.
+                  if re.fullmatch(r"lib(?:llama|ggml(?:-base|-cpu)?)\.so", library):
+                      continue  # Covered by the required Cargo notices above.
+                  if re.fullmatch(r"libggml-cuda\.so|lib(?:cudart|cublas|cublasLt)\.so\.(?:12|13)", library):
+                      if prefix + "graphit-runtime/licenses/broker/nvidia/LICENSE" not in seen:
+                          raise SystemExit(f"NVIDIA runtime notice missing: {platform}")
+                      continue
                   if prefix + "graphit-runtime/licenses/broker/linux/" + library + ".copyright" not in seen or prefix + "graphit-runtime/licenses/broker/linux/GPL-3" not in seen:
                       raise SystemExit(f"Linux runtime notice missing: {platform}")
               if platform_manifest:

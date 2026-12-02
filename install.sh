@@ -122,7 +122,7 @@ done < "$tmp/types"
 mkdir "$tmp/extracted"
 tar -xzf "$tmp/$archive" -C "$tmp/extracted" || fail 'could not extract archive'
 payload="$tmp/extracted/$root"
-for notice in licenses/broker/LICENSE licenses/broker/ggml/LICENSE licenses/broker/ggml/LICENSE-MIT licenses/broker/ggml/LICENSE-APACHE licenses/broker/nvidia/LICENSE licenses/broker/ggml/licenses/LICENSE-jsonhpp; do
+for notice in licenses/broker/LICENSE licenses/broker/ggml/LICENSE licenses/broker/ggml/LICENSE-MIT licenses/broker/ggml/LICENSE-APACHE licenses/broker/ggml/licenses/LICENSE-jsonhpp; do
   [ -s "$payload/graphit-runtime/$notice" ] || fail 'required native license missing'
 done
 if [ "$platform" = linux-amd64 ]; then
@@ -130,10 +130,13 @@ if [ "$platform" = linux-amd64 ]; then
   for library in "$payload/graphit-runtime/broker/lib/"*; do
     [ -e "$library" ] || continue
     name=${library##*/}
-    # Cargo engine and NVIDIA licenses were validated above; only OS libraries
-    # use distribution copyright files and the GCC runtime notice.
+    # The Cargo engine license was validated above; the CUDA runtime needs NVIDIA's
+    # license, and OS libraries use distribution copyright files and the GCC notice.
     case "$name" in
-      libllama.so|libggml.so|libggml-base.so|libggml-cpu.so|libggml-cuda.so|libcudart.so.12|libcublas.so.12|libcublasLt.so.12|libcudart.so.13|libcublas.so.13|libcublasLt.so.13) continue ;;
+      libllama.so|libggml.so|libggml-base.so|libggml-cpu.so) continue ;;
+      libggml-cuda.so|libcudart.so.12|libcublas.so.12|libcublasLt.so.12|libcudart.so.13|libcublas.so.13|libcublasLt.so.13)
+        [ -s "$payload/graphit-runtime/licenses/broker/nvidia/LICENSE" ] || fail 'required native license missing'
+        continue ;;
     esac
     [ -s "$payload/graphit-runtime/licenses/broker/linux/$name.copyright" ] &&
       [ -s "$payload/graphit-runtime/licenses/broker/linux/GPL-3" ] || fail 'Linux runtime license missing'

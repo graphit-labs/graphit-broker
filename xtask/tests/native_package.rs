@@ -73,9 +73,10 @@ const NOTICES: &[&str] = &[
     "graphit-runtime/licenses/broker/ggml/LICENSE",
     "graphit-runtime/licenses/broker/ggml/LICENSE-MIT",
     "graphit-runtime/licenses/broker/ggml/LICENSE-APACHE",
-    "graphit-runtime/licenses/broker/nvidia/LICENSE",
     "graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp",
 ];
+/// Only packages that carry the CUDA runtime include NVIDIA's license.
+const NVIDIA_NOTICE: &str = "graphit-runtime/licenses/broker/nvidia/LICENSE";
 
 fn install_pair(fixture: &Path, package: &Path, destination: &Path) -> std::process::Output {
     use std::os::unix::fs::PermissionsExt;
@@ -208,6 +209,7 @@ fn existing_binary_package_preserves_bytes_and_rejects_invalid_inputs() {
                 );
             }
         }
+        assert!(!payloads.contains_key(&Path::new(&basename).join(NVIDIA_NOTICE)));
         if cfg!(target_os = "linux") {
             let manifest: serde_json::Value = serde_json::from_slice(
                 payloads
@@ -264,6 +266,7 @@ fn existing_binary_package_preserves_bytes_and_rejects_invalid_inputs() {
     for name in NOTICES {
         assert!(installed.join(name).is_file());
     }
+    assert!(!installed.join(NVIDIA_NOTICE).exists());
     assert!(!installed.join("libggml-cuda.so").exists());
     assert!(
         !package(&[binary_flag, binary.as_os_str(), output_flag, a.as_os_str()])

@@ -1,3 +1,6 @@
 # Tests read these fixtures verbatim and edit them by exact LF line matches.
 crates/broker-server/tests/fixtures/* text eol=lf
 crates/broker-presence/assets/admin/index.html -whitespace linguist-generated=true
+
+# Preserve the upstream redistribution license byte-for-byte.
+xtask/licenses/NVIDIA-CUDA-LICENSE -whitespace
