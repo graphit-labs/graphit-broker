@@ -14,7 +14,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// Broker JWTs and local bearers (`gb_at_`, `gb_sc_`) of `audience` are accepted.
+/// Broker JWTs, local bearers (`gb_at_`, `gb_sc_`) of `audience` and indexing job tokens
+/// (`gb_ij_`) are accepted.
 pub struct IdentityHttpConfig {
     pub audience: String,
     pub request_timeout: Duration,
@@ -58,6 +59,9 @@ pub fn identity_router(control: Arc<Control>, config: IdentityHttpConfig) -> Res
         accept: Accept {
             native: true,
             local: Some(config.audience),
+            // An indexing job's daemon signs in to the Broker with its job token, which names
+            // the bot (a service identity) until the job ends.
+            indexing_job: true,
             ..Accept::default()
         },
         timeout: config.request_timeout,

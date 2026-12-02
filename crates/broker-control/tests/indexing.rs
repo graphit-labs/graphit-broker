@@ -430,6 +430,8 @@ async fn a_scan_queues_index_jobs_and_job_tokens_publish_as_the_bot(backend: Bac
     // Only routes that opt in accept the token; there it is the bot under its managed grant.
     assert!(token_principal(&f, &token, false).await.is_none());
     let bot = token_principal(&f, &token, true).await.unwrap();
+    // The bot is a service identity: a job daemon signs in with the token like a service.
+    assert!(bot.is_service());
     assert_eq!(bot.canonical_subject(), "local|graphit-indexer");
     let hub = StorageScope::project(PROJECT, Module::Hub).unwrap();
     f.control
