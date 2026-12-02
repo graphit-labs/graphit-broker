@@ -423,13 +423,17 @@ async fn the_console_reads_rights_removal_impact_status_and_field_errors(backend
     assert_eq!(code(&reply), "invalid_grant");
     assert_eq!(reply.body["error"]["field"], "principal");
     assert_eq!(reply.body["error"]["reason"], "required");
-    let reply = post(grant("team-read", "team", "platform", &["s3"])).await;
+    // This Broker has no storage: a storage capability alone is inert and saves, but a route it
+    // does not serve is refused.
+    let mut routed = grant("team-read", "team", "platform", &["s3"]);
+    routed["s3_route"] = json!("elsewhere");
+    let reply = post(routed).await;
     assert_eq!(
         (
             reply.body["error"]["field"].as_str(),
             reply.body["error"]["reason"].as_str()
         ),
-        (Some("s3_route"), Some("required"))
+        (Some("s3_route"), Some("unknown_route"))
     );
     let reply = post(
         json!({"id":"bad","name":"bad","access":"user","principal":"bob",

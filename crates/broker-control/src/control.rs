@@ -104,6 +104,20 @@ impl Principal {
             .map(str::trim)
             .find(|s| !s.is_empty())
     }
+    /// The username, organization and teams grants select on.
+    pub fn username(&self) -> Option<&str> {
+        self.who().username
+    }
+    pub fn organization(&self) -> Option<&str> {
+        self.who().organization.filter(|o| !o.is_empty())
+    }
+    pub fn teams(&self) -> &[String] {
+        self.who().teams
+    }
+    /// A local service identity (a service credential's or an indexing job's caller).
+    pub fn is_service(&self) -> bool {
+        matches!(self, Self::Local(u) if u.kind() == crate::LocalIdentityKind::Service)
+    }
     /// `issuer|subject`, the caller's identity across issuers.
     pub fn canonical_subject(&self) -> String {
         format!("{}|{}", self.issuer(), self.subject())

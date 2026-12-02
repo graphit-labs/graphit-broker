@@ -88,8 +88,14 @@ pub(crate) fn normalized(
     Ok(grant)
 }
 
-/// The first field of `rule` the policy cannot compile or the server cannot serve.
-fn rule_problem(rule: &ResourceGrantRule, routes: &AdminGrantRoutes) -> Result<(), Error> {
+/// The first field of `rule` the policy cannot compile, or, when `serve`, the server cannot
+/// serve. Only the rule being written is checked against the storage configuration: grants
+/// written earlier never block a new one (a model grant does not depend on storage).
+fn rule_problem(
+    rule: &ResourceGrantRule,
+    routes: &AdminGrantRoutes,
+    serve: bool,
+) -> Result<(), Error> {
     use crate::resource_policy::pattern;
     if !crate::identity::safe_identity_segment(rule.id(), 128) {
         return Err(refused("id", "invalid", "Invalid grant id"));
@@ -122,7 +128,7 @@ fn rule_problem(rule: &ResourceGrantRule, routes: &AdminGrantRoutes) -> Result<(
             "A project is not a valid project id",
         ));
     }
-    if !rule.s3_route().is_empty() && !routes.names.contains(rule.s3_route()) {
+    if serve && !rule.s3_route().is_empty() && !routes.names.contains(rule.s3_route()) {
         return Err(refused(
             "s3_route",
             "unknown_route",
@@ -141,7 +147,14 @@ fn rule_problem(rule: &ResourceGrantRule, routes: &AdminGrantRoutes) -> Result<(
             || crate::StorageOperation::ALL
                 .iter()
                 .any(|op| pattern.is_match(format!("s3:{}", op.name()).as_bytes()));
-        if s3 && rule.s3_route().is_empty() && !routes.names.contains(&routes.default) {
+        // Without any storage route the Broker serves no storage: storage capabilities are
+        // inert until it is configured, and do not stop the rest of the grant.
+        if serve
+            && s3
+            && rule.s3_route().is_empty()
+            && !routes.names.is_empty()
+            && !routes.names.contains(&routes.default)
+        {
             return Err(refused(
                 "s3_route",
                 "required",
@@ -170,12 +183,15 @@ fn rule_problem(rule: &ResourceGrantRule, routes: &AdminGrantRoutes) -> Result<(
     Ok(())
 }
 
+/// Checks the whole rule set after a write; `written` names the grant the write created or
+/// replaced (none for a delete).
 pub(crate) fn validate_snapshot(
     snapshot: &ResourceGrantSnapshot,
     routes: &AdminGrantRoutes,
+    written: Option<&str>,
 ) -> Result<(), Error> {
     for rule in snapshot.rules() {
-        rule_problem(rule, routes)?;
+        rule_problem(rule, routes, written == Some(rule.id()))?;
     }
     if !crate::Policy::compile(snapshot).is_valid() {
         return Err(invalid_grant());

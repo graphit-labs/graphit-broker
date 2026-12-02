@@ -135,6 +135,7 @@ async fn serve(f: &Fixture, hub: &Arc<RealtimeHub>, local: bool, bytes: usize) -
     let audience = local.then(|| LOCAL_AUDIENCE.to_owned());
     let router = realtime_router(
         f.control.clone(),
+        !local,
         audience,
         cfg(Duration::from_secs(8), bytes),
         hub.clone(),

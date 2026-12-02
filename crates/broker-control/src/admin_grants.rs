@@ -152,8 +152,11 @@ impl Control {
         let target = match &request {
             AdminGrantRequest::Create(input) => input.id.trim(),
             AdminGrantRequest::Update { id, .. } | AdminGrantRequest::Delete { id } => id.trim(),
-        };
-        if tx.one(&MANAGED, &[target.into()]).await?.is_some() {
+        }
+        .to_owned();
+        let written =
+            (!matches!(request, AdminGrantRequest::Delete { .. })).then_some(target.as_str());
+        if tx.one(&MANAGED, &[target.as_str().into()]).await?.is_some() {
             return Err(write_failed()
                 .on_field("id", "managed")
                 .saying("The Broker maintains this grant; change its repository instead"));
@@ -180,7 +183,7 @@ impl Control {
         }
         tx.exec(&BUMP, &[(revision + 1).into(), now.into()]).await?;
         let snapshot = resource_grants::read(&mut tx).await?;
-        validate_snapshot(&snapshot, routes)?;
+        validate_snapshot(&snapshot, routes, written)?;
         tx.commit().await?;
         Ok(snapshot)
     }
@@ -213,7 +216,7 @@ pub(crate) async fn write_managed(
     }
     tx.exec(&BUMP, &[(revision + 1).into(), now.into()]).await?;
     let snapshot = resource_grants::read(tx).await?;
-    validate_snapshot(&snapshot, routes)
+    validate_snapshot(&snapshot, routes, grant.is_some().then_some(id))
 }
 
 async fn write_rule(

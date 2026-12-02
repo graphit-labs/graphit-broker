@@ -462,11 +462,16 @@ async fn serve_inner(
         };
         let presence = match presence {
             Some(config) => {
-                let local_audience = match config.authentication {
-                    PreparedPresenceAuthentication::BrokerJwt => None,
-                    PreparedPresenceAuthentication::LocalOpaque { audience } => Some(audience),
+                // Under Broker JWTs, service credentials of the API audience are accepted too:
+                // a Graphit Code installation signed in with one publishes its presence.
+                let (native, local_audience) = match config.authentication {
+                    PreparedPresenceAuthentication::BrokerJwt => (true, Some(audience.clone())),
+                    PreparedPresenceAuthentication::LocalOpaque { audience } => {
+                        (false, Some(audience))
+                    }
                 };
                 Some(PresenceHttp {
+                    native,
                     local_audience,
                     publish: config.publish,
                     realtime: config.realtime,
