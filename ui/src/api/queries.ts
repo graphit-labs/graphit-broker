@@ -238,7 +238,11 @@ function useRepositoryWrite<T, R>(fn: (input: T) => Promise<R>) {
 export const useRegisterRepository = () => useRepositoryWrite((input: s.RepositoryInput) => send('POST', `${s.API}/repositories`, input, s.registeredRepository))
 export const useUpdateRepository = () =>
   useRepositoryWrite(({ id, input }: { id: string; input: s.RepositoryUpdate }) => send('PUT', `${s.API}/repositories/${enc(id)}`, input, s.repositoryEnvelope))
-export const useDeleteRepository = () => useRepositoryWrite((id: string) => send('DELETE', `${s.API}/repositories/${enc(id)}`, undefined, s.deletedRepository))
+/** `retire`: take every branch out of the Hub first; the repository goes once their payloads are purged. */
+export const useDeleteRepository = () =>
+  useRepositoryWrite(({ id, retire }: { id: string; retire: boolean }) =>
+    send('DELETE', `${s.API}/repositories/${enc(id)}${retire ? '?retire=true' : ''}`, undefined, s.deletedRepository),
+  )
 export const useProbeRepository = () => useRepositoryWrite((id: string) => send('POST', `${s.API}/repositories/${enc(id)}/probe`, undefined, s.jobEnvelope))
 export const useConfirmProject = () =>
   useRepositoryWrite(({ id, project }: { id: string; project: { id: string; name: string } }) =>

@@ -2,7 +2,7 @@ import { useId, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Pencil } from 'lucide-react'
 import { useUpdateRepository } from '@/api/queries'
-import type { Repository, RepositoryUpdate } from '@/api/schemas'
+import type { Repository, RepositoryOptions, RepositoryUpdate } from '@/api/schemas'
 import { SectionTitle } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -32,7 +32,19 @@ function Patterns({ patterns, empty }: { patterns: string[]; empty: string }) {
   )
 }
 
-/** The repository's own settings: provider, branch filters, on/off and the provider API base. */
+const OPTIONS = ['scip', 'submodules', 'partial_clone'] as const satisfies readonly (keyof RepositoryOptions)[]
+
+function OptionRow({ option, on }: { option: (typeof OPTIONS)[number]; on: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <dt className="text-fg-muted">{t(`repositories.options.${option}`)}</dt>
+      <dd>{on ? t('repositories.settings.on') : t('repositories.settings.off')}</dd>
+    </>
+  )
+}
+
+/** The repository's own settings: provider, branch filters, on/off, the provider API base and what workers do beyond parsing. */
 export function SettingsPanel({ repository, writable }: { repository: Repository; writable: boolean }) {
   const { t } = useTranslation()
   const [editing, setEditing] = useState(false)
@@ -41,7 +53,8 @@ export function SettingsPanel({ repository, writable }: { repository: Repository
       <SectionTitle
         id="settings"
         action={
-          writable && (
+          writable &&
+          repository.status !== 'deleting' && (
             <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>
               <Pencil aria-hidden />
               {t('repositories.settings.edit')}
@@ -56,7 +69,7 @@ export function SettingsPanel({ repository, writable }: { repository: Repository
           <dt className="text-fg-muted">{t('repositories.providerLabel')}</dt>
           <dd>{t(`repositories.provider.${repository.provider}`, { defaultValue: repository.provider })}</dd>
           <dt className="text-fg-muted">{t('repositories.settings.indexing')}</dt>
-          <dd>{repository.status === 'disabled' ? t('repositories.settings.off') : t('repositories.settings.on')}</dd>
+          <dd>{repository.status === 'disabled' || repository.status === 'deleting' ? t('repositories.settings.off') : t('repositories.settings.on')}</dd>
           <dt className="text-fg-muted">{t('repositories.settings.include')}</dt>
           <dd>
             <Patterns patterns={repository.branches.include} empty={t('repositories.settings.allBranches')} />
@@ -69,6 +82,9 @@ export function SettingsPanel({ repository, writable }: { repository: Repository
           <dd className="tabular">{repository.branches.max}</dd>
           <dt className="text-fg-muted">{t('repositories.apiUrl')}</dt>
           <dd className="truncate font-mono text-xs leading-5">{repository.webhook.api_url_override ?? t('repositories.settings.apiFromHost')}</dd>
+          {OPTIONS.map((option) => (
+            <OptionRow key={option} option={option} on={repository.options[option]} />
+          ))}
         </dl>
       </Card>
       {editing && <EditDialog repository={repository} onClose={() => setEditing(false)} />}
@@ -86,6 +102,7 @@ function EditDialog({ repository, onClose }: { repository: Repository; onClose: 
   const [max, setMax] = useState(String(repository.branches.max))
   const [enabled, setEnabled] = useState(repository.status !== 'disabled')
   const [apiUrl, setApiUrl] = useState(repository.webhook.api_url_override ?? '')
+  const [options, setOptions] = useState<RepositoryOptions>(repository.options)
   const submit = (event: FormEvent) => {
     event.preventDefault()
     // Only what changed: changed branch filters queue a scan.
@@ -95,6 +112,7 @@ function EditDialog({ repository, onClose }: { repository: Repository; onClose: 
     if (JSON.stringify(branches) !== JSON.stringify(repository.branches)) input.branches = branches
     if (enabled !== (repository.status !== 'disabled')) input.enabled = enabled
     if (apiUrl.trim() !== (repository.webhook.api_url_override ?? '')) input.api_url = apiUrl.trim()
+    if (OPTIONS.some((option) => options[option] !== repository.options[option])) input.options = options
     if (Object.keys(input).length === 0) return onClose()
     update.mutate({ id: repository.id, input }, { onSuccess: onClose })
   }
@@ -147,6 +165,22 @@ function EditDialog({ repository, onClose }: { repository: Repository; onClose: 
                 placeholder="https://gitlab.example.com/api/v4"
               />
             </Field>
+            {OPTIONS.map((option) => (
+              <label key={option} className="flex items-start gap-3 rounded-lg border p-3">
+                <Switch
+                  checked={options[option]}
+                  onCheckedChange={(on) => setOptions((current) => ({ ...current, [option]: on }))}
+                  className="mt-0.5"
+                  aria-describedby={`${uid}-${option}-help`}
+                />
+                <span>
+                  <span className="block font-medium">{t(`repositories.options.${option}`)}</span>
+                  <span id={`${uid}-${option}-help`} className="block text-sm text-fg-muted">
+                    {t(`repositories.options.${option}Help`)}
+                  </span>
+                </span>
+              </label>
+            ))}
             <label className="flex items-start gap-3 rounded-lg border p-3">
               <Switch checked={enabled} onCheckedChange={setEnabled} className="mt-0.5" aria-describedby={`${uid}-enabled-help`} />
               <span>

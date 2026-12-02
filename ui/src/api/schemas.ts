@@ -277,13 +277,20 @@ export const webhook = z.object({
 })
 export type Webhook = z.infer<typeof webhook>
 
+/** What workers do beyond parsing: SCIP (sandboxed workers only), submodules, partial clone. */
+export const repositoryOptions = z.object({ scip: z.boolean(), submodules: z.boolean(), partial_clone: z.boolean() })
+export type RepositoryOptions = z.infer<typeof repositoryOptions>
+
 export const repository = z.object({
   id: z.string(),
   name: z.string(),
   url: z.string(),
   host: z.string(),
   provider: z.string(),
-  status: z.enum(['awaiting_probe', 'awaiting_confirmation', 'active', 'disabled']),
+  /** `deleting`: its branches are being retired; it goes once their payloads are purged. */
+  status: z.enum(['awaiting_probe', 'awaiting_confirmation', 'active', 'disabled', 'deleting']),
+  options: repositoryOptions,
+  deleting_since: z.string().nullish(),
   project: z.object({ id: z.string(), name: z.string() }).nullish(),
   default_branch: z.string().nullish(),
   branches: branchFilters,
@@ -318,13 +325,16 @@ export const registeredRepository = z.object({ repository, webhook: webhookSecre
 export const repositoryEnvelope = z.object({ repository })
 export const jobEnvelope = z.object({ job: indexingJob })
 export const webhookEnvelope = z.object({ webhook })
-/** What became of the hook on the Git host when a repository is deleted. */
-export const deletedRepository = z.object({ webhook: z.object({ state: z.enum(['deleted', 'manual', 'delete_failed']), error: z.string().nullish() }) })
+/** A deletion: `deleted` at once, or `retiring` (branches are retired first); and the hook on the Git host. */
+export const deletedRepository = z.object({
+  state: z.enum(['deleted', 'retiring']),
+  webhook: z.object({ state: z.enum(['deleted', 'manual', 'delete_failed']), error: z.string().nullish() }),
+})
 
 /** Body of POST repositories. */
-export type RepositoryInput = { name: string; url: string; provider?: string; api_url?: string; api_token?: string }
-/** Body of PUT repositories/{id}: absent members stay; an empty `api_url` clears it. */
-export type RepositoryUpdate = { name?: string; branches?: BranchFilters; enabled?: boolean; api_url?: string }
+export type RepositoryInput = { name: string; url: string; provider?: string; api_url?: string; api_token?: string; options?: RepositoryOptions }
+/** Body of PUT repositories/{id}: absent members stay; an empty `api_url` clears it. Changing `scip` or `submodules` rebuilds every indexed branch. */
+export type RepositoryUpdate = { name?: string; branches?: BranchFilters; enabled?: boolean; api_url?: string; options?: RepositoryOptions }
 
 export const worker = z.object({
   worker_id: z.string(),
@@ -337,6 +347,8 @@ export const worker = z.object({
   last_error_code: z.string().nullish(),
   /** The Git hosts the worker reaches; empty means every allowed host. */
   hosts: z.array(z.string()),
+  /** The SCIP sandbox (`gvisor` or `rootless`); only such workers index SCIP repositories. */
+  scip_sandbox: z.string().nullish(),
   jobs: z.array(
     z.object({
       id: z.string(),
