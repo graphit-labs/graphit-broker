@@ -213,6 +213,10 @@ fn decode(
     }
     let raw_scopes: Vec<String> = json(row.text(7)?)?;
     let expires_at = u64::try_from(row.int(4)?).map_err(db::corrupt)?;
+    // Windows' SystemTime ends in year 30828; a stored expiry past the platform's range is corrupt.
+    let expiry = UNIX_EPOCH
+        .checked_add(Duration::from_micros(expires_at))
+        .ok_or_else(|| db::corrupt(()))?;
     let revoked = row.opt_int(5)?.is_some();
     if row.opt_text(8)?.is_none() {
         return Ok(None);
@@ -264,7 +268,7 @@ fn decode(
         revision: current,
         audience: row.take_text(2)?,
         scopes,
-        expires_at: UNIX_EPOCH + Duration::from_micros(expires_at),
+        expires_at: expiry,
     }))
 }
 
@@ -279,7 +283,8 @@ mod tests {
             text("alice-subject"),
             text("aud"),
             Value::Int(1),
-            Value::Int(i64::MAX),
+            // 2100-01-01T00:00:00Z, inside every platform's SystemTime range.
+            Value::Int(4_102_444_800_000_000),
             Value::Null,
             text(principal),
             text(scopes),
@@ -359,6 +364,9 @@ mod tests {
         let mut kind = row(PRINCIPAL, SCOPES);
         kind.0[10] = Value::Text("robot".into());
         assert!(decoded(kind, &[]).is_err());
+        let mut negative = row(PRINCIPAL, SCOPES);
+        negative.0[4] = Value::Int(-1);
+        assert!(decoded(negative, &[]).is_err());
     }
     #[test]
     fn only_exact_prefixes_select_a_local_bearer() {

@@ -212,7 +212,15 @@ impl OidcFlow {
                 ));
             }
         };
-        if created_at < 0 || expires_at <= created_at || expires_at - created_at > FLOW_TTL_MICROS {
+        // The expiry must also fit the platform's SystemTime (Windows' ends in year 30828), so
+        // `expires_at()` cannot overflow.
+        if created_at < 0
+            || expires_at <= created_at
+            || expires_at - created_at > FLOW_TTL_MICROS
+            || UNIX_EPOCH
+                .checked_add(Duration::from_micros(expires_at.unsigned_abs()))
+                .is_none()
+        {
             return Err(Error::internal(
                 "corrupt_flow",
                 "stored sign-in flow is invalid",
