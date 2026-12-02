@@ -4,8 +4,7 @@ use broker_control::BrokerAccessIssuer;
 use hyper::server::conn::http1;
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-use rustls_pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rcgen::KeyPair;
 use serde_json::{Value, json};
 use std::{
     sync::{
@@ -55,7 +54,7 @@ pub struct UpstreamFixture {
 }
 impl UpstreamFixture {
     pub async fn new() -> Self {
-        Self::start(Some(tls())).await
+        Self::start(Some(broker_test_support::browser::loopback_tls())).await
     }
     #[allow(dead_code, reason = "the embeddings contract uses loopback HTTP")]
     pub async fn loopback_http() -> Self {
@@ -176,29 +175,6 @@ impl UpstreamFixture {
             task.await.unwrap();
         }
     }
-}
-fn tls() -> (Vec<u8>, TlsAcceptor) {
-    let ca_key = KeyPair::generate().unwrap();
-    let mut ca_params = CertificateParams::new(vec![]).unwrap();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-    let tls_key = KeyPair::generate().unwrap();
-    let params = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
-    let cert = params
-        .signed_by(&tls_key, &Issuer::new(ca_params, ca_key))
-        .unwrap();
-    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![CertificateDer::from(cert.der().to_vec())],
-        PrivatePkcs8KeyDer::from(tls_key.serialize_der()).into(),
-    )
-    .unwrap();
-    (ca.pem().into_bytes(), TlsAcceptor::from(Arc::new(tls)))
 }
 impl Drop for UpstreamFixture {
     fn drop(&mut self) {

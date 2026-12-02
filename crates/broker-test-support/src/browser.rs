@@ -15,7 +15,10 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use oauth2::{PkceCodeChallenge, PkceCodeVerifier};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -465,6 +468,49 @@ async fn token(state: Arc<State>, request: Request<Incoming>) -> Response<Body> 
     }
     object(body)
 }
+/// A private CA (PEM) and a TLS acceptor for `127.0.0.1` signed by it.
+///
+/// The CA and the server certificate carry distinct names, key usages and an authority key
+/// identifier, as a real CA issues them. Clients that verify through the operating system
+/// (Windows CryptoAPI via rustls-platform-verifier) treat a certificate whose issuer name equals
+/// its own subject as self-signed, so rcgen's shared default name made them reject the chain.
+pub fn loopback_tls() -> (Vec<u8>, TlsAcceptor) {
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "Graphit loopback fixture CA");
+    ca_params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+    ];
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let tls_key = KeyPair::generate().unwrap();
+    let mut server = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+    server
+        .distinguished_name
+        .push(DnType::CommonName, "127.0.0.1");
+    server.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    server.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    server.use_authority_key_identifier_extension = true;
+    let cert = server
+        .signed_by(&tls_key, &Issuer::new(ca_params, ca_key))
+        .unwrap();
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from(cert.der().to_vec())],
+        PrivatePkcs8KeyDer::from(tls_key.serialize_der()).into(),
+    )
+    .unwrap();
+    (ca.pem().into_bytes(), TlsAcceptor::from(Arc::new(tls)))
+}
 impl BrowserIssuer {
     pub async fn new() -> Self {
         Self::configured(false).await
@@ -484,28 +530,7 @@ impl BrowserIssuer {
             if browser_form { "http" } else { "https" },
             listener.local_addr().unwrap().port()
         );
-        let ca_key = KeyPair::generate().unwrap();
-        let mut ca_params = CertificateParams::new(vec![]).unwrap();
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let ca = ca_params.self_signed(&ca_key).unwrap();
-        let tls_key = KeyPair::generate().unwrap();
-        let cert = CertificateParams::new(vec!["127.0.0.1".into()])
-            .unwrap()
-            .signed_by(&tls_key, &Issuer::new(ca_params, ca_key))
-            .unwrap();
-        let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(cert.der().to_vec())],
-            PrivatePkcs8KeyDer::from(tls_key.serialize_der()).into(),
-        )
-        .unwrap();
-        let acceptor = TlsAcceptor::from(Arc::new(tls));
-        let ca = ca.pem().into_bytes();
+        let (ca, acceptor) = loopback_tls();
         let key = Zeroizing::new(
             KeyPair::generate_for(&rcgen::PKCS_ED25519)
                 .unwrap()
