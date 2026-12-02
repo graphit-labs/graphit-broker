@@ -64,7 +64,6 @@ jobs:
     needs: resolve-sources
     if: ${{ inputs.platform == 'all' || inputs.platform == 'linux-amd64' }}
     runs-on: ubuntu-24.04
-    env:
     defaults:
       run:
         working-directory: graphit-broker
