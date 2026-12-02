@@ -1,7 +1,7 @@
 //! Repository administration: registration, project pinning with its managed grant,
 //! branches, jobs and workers.
 use super::{
-    Indexing, branch_artifact_id, new_id,
+    Indexing, branch_artifact_id, hooks, new_id, provider_api,
     queue::{self, Enqueue},
     repo_url,
     wire::{BranchFilters, SshPublicKey, default_max_branches},
@@ -28,6 +28,42 @@ pub struct RepositoryInput {
     pub provider: Option<String>,
     #[serde(default)]
     pub branches: Option<BranchFilters>,
+    /// The provider API base, for self-hosted instances; derived from the host when absent.
+    #[serde(default)]
+    pub api_url: Option<String>,
+    /// A provider API token for this repository only; the host's default applies otherwise.
+    #[serde(default)]
+    pub api_token: Option<String>,
+}
+/// `PUT /admin/api/v1/repositories/{id}`: absent members stay as they are; an empty
+/// `api_url` clears it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryUpdate {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub branches: Option<BranchFilters>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub api_url: Option<String>,
+}
+/// `PUT /admin/api/v1/indexing/api-tokens/{host}` and `PUT …/repositories/{id}/api-token`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiTokenInput {
+    pub token: String,
+    #[serde(default)]
+    pub api_url: Option<String>,
+}
+#[derive(Serialize)]
+pub struct ApiTokenView {
+    pub host: String,
+    pub api_url: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
 }
 /// `PUT /admin/api/v1/repositories/{id}/project`.
 #[derive(Deserialize)]
@@ -55,10 +91,29 @@ pub struct RepositoryView {
     pub default_branch: Option<String>,
     pub branches: BranchFilters,
     pub webhook_url: String,
+    pub webhook: WebhookView,
     /// The newest probe: what the admin confirms.
     pub probe: Option<JobView>,
     pub created_at: String,
     pub updated_at: String,
+}
+/// The repository's webhook: managed through the provider API or set up by hand.
+#[derive(Serialize)]
+pub struct WebhookView {
+    /// `active` (created through the API), `failed` (creation failed; retry) or `manual`.
+    pub state: String,
+    pub hook_id: Option<String>,
+    pub error: Option<String>,
+    /// Where the token comes from: `repository`, `host` or `none`.
+    pub token: &'static str,
+    /// The API base the Broker calls, when the provider's hooks can be managed.
+    pub api_url: Option<String>,
+    /// The repository's own API base, when an admin set one.
+    pub api_url_override: Option<String>,
+    /// The header the provider signs with.
+    pub signature_header: &'static str,
+    /// The previous secret still verifies until then (RFC 3339), after a rotation.
+    pub previous_secret_expires_at: Option<String>,
 }
 #[derive(Serialize)]
 pub struct WebhookSecretView {
@@ -67,6 +122,9 @@ pub struct WebhookSecretView {
     pub secret: String,
     /// The header the sender signs with.
     pub signature_header: &'static str,
+    /// GitLab only: the value for a signed webhook's signing token (`whsec_…`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signing_token: Option<String>,
 }
 #[derive(Serialize)]
 pub struct RegisteredRepository {
@@ -112,6 +170,26 @@ pub struct JobView {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
 }
+/// A job a worker holds.
+#[derive(Serialize)]
+pub struct WorkerJobView {
+    pub id: String,
+    pub kind: String,
+    pub repository_id: String,
+    pub repository: String,
+    pub branch: Option<String>,
+    pub progress: Option<String>,
+    pub started_at: Option<String>,
+    pub lease_expires_at: Option<String>,
+}
+/// Queue counters for the workers panel.
+#[derive(Serialize)]
+pub struct QueueView {
+    pub queued: i64,
+    pub leased: i64,
+    pub failed_24h: i64,
+    pub max_queued_jobs: u64,
+}
 #[derive(Serialize)]
 pub struct WorkerView {
     pub worker_id: String,
@@ -122,6 +200,9 @@ pub struct WorkerView {
     pub active_jobs: i64,
     pub ssh_public_keys: Vec<SshPublicKey>,
     pub last_error_code: Option<String>,
+    /// Hosts the worker can reach; empty means every host.
+    pub hosts: Vec<String>,
+    pub jobs: Vec<WorkerJobView>,
     pub online: bool,
     pub started_at: String,
     pub heartbeat_at: String,
@@ -148,7 +229,9 @@ macro_rules! repository_select {
     ($where:literal) => {
         concat!(
             "SELECT id,name,url,host,provider,project_id,project_name,default_branch,",
-            "branch_include_json,branch_exclude_json,max_branches,enabled,created_at,updated_at ",
+            "branch_include_json,branch_exclude_json,max_branches,enabled,created_at,updated_at,",
+            "webhook_state,webhook_hook_id,webhook_error,api_url,api_token_ciphertext,",
+            "webhook_previous_expires_at ",
             "FROM indexing_repositories ",
             $where
         )
@@ -159,8 +242,14 @@ static REPOSITORY: Sql = Sql::new(repository_select!("WHERE id=$1"));
 static INSERT: Sql = Sql::new(
     "INSERT INTO indexing_repositories(id,name,url,host,provider,branch_include_json,\
      branch_exclude_json,max_branches,webhook_secret_ciphertext,scip_enabled,enabled,revision,\
-     created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,0,1,1,$10,$11,$11)",
+     webhook_state,api_url,api_token_ciphertext,created_by,created_at,updated_at) \
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,0,1,1,'manual',$10,$11,$12,$13,$13)",
 );
+static UPDATE: Sql = Sql::new(
+    "UPDATE indexing_repositories SET name=$2,branch_include_json=$3,branch_exclude_json=$4,\
+     max_branches=$5,enabled=$6,api_url=$7,revision=revision+1,updated_at=$8 WHERE id=$1",
+);
+static HOST_API: Sql = Sql::new("SELECT api_url FROM indexing_api_tokens WHERE host=$1");
 static DELETE: Sql = Sql::new("DELETE FROM indexing_repositories WHERE id=$1");
 static LIVE_JOBS: Sql =
     Sql::new("SELECT id FROM indexing_jobs WHERE repository_id=$1 AND state='leased'");
@@ -168,10 +257,12 @@ static PIN: Sql = Sql::new(
     "UPDATE indexing_repositories SET project_id=$2,project_name=$3,revision=revision+1,\
      updated_at=$4 WHERE id=$1",
 );
+/// The previous secret is assigned first: MySQL evaluates assignments left to right.
 static SECRET: Sql = Sql::new(
-    "UPDATE indexing_repositories SET webhook_secret_ciphertext=$2,\
-     webhook_secret_previous_ciphertext=NULL,webhook_previous_expires_at=NULL,\
-     revision=revision+1,updated_at=$3 WHERE id=$1",
+    "UPDATE indexing_repositories SET \
+     webhook_secret_previous_ciphertext=webhook_secret_ciphertext,\
+     webhook_previous_expires_at=$3,webhook_secret_ciphertext=$2,\
+     revision=revision+1,updated_at=$4 WHERE id=$1",
 );
 static BRANCHES: Sql = Sql::new(
     "SELECT branch,branch_hash,head_sha,indexed_sha,status,ast_version,knowledge_version,\
@@ -207,9 +298,18 @@ static CANCEL: Sql = Sql::new(
 );
 static WORKERS: Sql = Sql::new(
     "SELECT worker_id,owner_subject,hostname,code_version,capacity,active_jobs,\
-     ssh_public_keys_json,last_error_code,started_at,heartbeat_at,last_lease_at \
+     ssh_public_keys_json,last_error_code,started_at,heartbeat_at,last_lease_at,hosts_json \
      FROM indexing_workers ORDER BY worker_id",
 );
+static LEASED_JOBS: Sql = Sql::new(
+    "SELECT j.id,j.kind,j.repository_id,r.name,j.branch,j.progress,j.started_at,\
+     j.lease_expires_at,j.lease_owner FROM indexing_jobs j \
+     JOIN indexing_repositories r ON r.id=j.repository_id WHERE j.state='leased' \
+     ORDER BY j.started_at",
+);
+static COUNT_STATE: Sql = Sql::new("SELECT COUNT(*) FROM indexing_jobs WHERE state=$1");
+static RECENT_FAILURES: Sql =
+    Sql::new("SELECT COUNT(*) FROM indexing_jobs WHERE state='failed' AND finished_at>=$1");
 
 fn job_view(mut row: Row, with_log: bool) -> Result<JobView, Error> {
     let text = |row: &Row, i: usize| row.opt_text(i).map(|v| v.map(str::to_owned));
@@ -254,6 +354,41 @@ impl Indexing {
             _ => None,
         };
         let enabled = row.bool(11)?;
+        let host = row.text(3)?.to_owned();
+        let provider = row.text(4)?.to_owned();
+        let repo_api = row.opt_text(17)?.map(str::to_owned);
+        let own_token = row.opt_text(18)?.is_some();
+        let host_api = tx.one(&HOST_API, &[host.as_str().into()]).await?;
+        let token = match (own_token, &host_api) {
+            (true, _) => "repository",
+            (false, Some(_)) => "host",
+            (false, None) => "none",
+        };
+        let api_url = provider_api::managed(&provider)
+            .then(|| {
+                repo_api
+                    .clone()
+                    .or_else(|| {
+                        host_api
+                            .as_ref()
+                            .and_then(|row| row.opt_text(0).ok().flatten().map(str::to_owned))
+                    })
+                    .or_else(|| provider_api::default_api_url(&provider, &host))
+            })
+            .flatten();
+        let webhook = WebhookView {
+            state: row.text(14)?.to_owned(),
+            hook_id: row.opt_text(15)?.map(str::to_owned),
+            error: row.opt_text(16)?.map(str::to_owned),
+            token,
+            api_url,
+            api_url_override: repo_api,
+            signature_header: signature_header(&provider),
+            previous_secret_expires_at: opt_time(
+                row.opt_int(19)?
+                    .filter(|at| now().is_ok_and(|now| *at > now)),
+            )?,
+        };
         let probe = tx
             .one(&LATEST_PROBE, &[id.as_str().into()])
             .await?
@@ -272,6 +407,7 @@ impl Indexing {
             (None, true) => "awaiting_probe",
         };
         Ok(RepositoryView {
+            webhook,
             webhook_url: self.webhook_url(&id),
             name: row.take_text(1)?,
             url: row.take_text(2)?,
@@ -291,7 +427,11 @@ impl Indexing {
             id,
         })
     }
-    async fn read_repository(&self, tx: &mut Tx, id: &str) -> Result<RepositoryView, Error> {
+    pub(super) async fn read_repository(
+        &self,
+        tx: &mut Tx,
+        id: &str,
+    ) -> Result<RepositoryView, Error> {
         if !canonical_project_id(id) {
             return Err(not_found());
         }
@@ -347,8 +487,15 @@ impl Indexing {
                 .iter()
                 .copied()
                 .find(|p| *p == provider)
-                .ok_or_else(|| refused("provider", "unsupported", "Choose github or generic"))?,
+                .ok_or_else(|| {
+                    refused(
+                        "provider",
+                        "unsupported",
+                        "Choose github, gitlab, bitbucket_cloud, bitbucket_dc, gitea or generic",
+                    )
+                })?,
         };
+        let api_url = hooks::api_url_field(input.api_url.as_deref())?;
         let branches = input.branches.clone().unwrap_or(BranchFilters {
             max: default_max_branches(),
             ..BranchFilters::default()
@@ -359,6 +506,21 @@ impl Indexing {
             .secrets
             .generate(&id)
             .map_err(|_| Error::temporarily_unavailable())?;
+        let token = match input.api_token.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(token) if hooks::valid_token(token) => Some(
+                self.secrets
+                    .seal_token(&hooks::repository_subject(&id), token)
+                    .map_err(|_| Error::temporarily_unavailable())?,
+            ),
+            Some(_) => {
+                return Err(refused(
+                    "api_token",
+                    "invalid",
+                    "Enter the provider API token",
+                ));
+            }
+        };
         let now = now()?;
         let mut tx = self.control.db().write(self.control.deadline()).await?;
         tx.exec(
@@ -377,6 +539,8 @@ impl Indexing {
                     .into(),
                 i64::from(branches.max).into(),
                 ciphertext.as_str().into(),
+                api_url.as_deref().into(),
+                token.as_deref().map(String::as_str).into(),
                 requested_by.into(),
                 now.into(),
             ],
@@ -391,24 +555,16 @@ impl Indexing {
         })?;
         self.queue_probe(&mut tx, &id, "registration", requested_by, now)
             .await?;
-        let repository = self.read_repository(&mut tx, &id).await?;
         tx.commit().await?;
         self.queued();
+        // With a provider token the webhook is created now; a provider error leaves it
+        // `failed` with a retry, and the registration stands.
+        self.install_webhook(&id).await?;
+        let repository = self.repository(&id).await?;
         Ok(RegisteredRepository {
-            webhook: self.secret_view(&repository.id, secret.expose(), provider),
+            webhook: secret_view(self.webhook_url(&id), &secret, provider),
             repository,
         })
-    }
-    fn secret_view(&self, id: &str, secret: &str, provider: &str) -> WebhookSecretView {
-        WebhookSecretView {
-            url: self.webhook_url(id),
-            secret: secret.to_owned(),
-            signature_header: if provider == "github" {
-                "X-Hub-Signature-256"
-            } else {
-                "X-Graphit-Signature-256"
-            },
-        }
     }
     async fn queue_probe(
         &self,
@@ -467,8 +623,12 @@ impl Indexing {
     }
 
     /// Deletes a repository with its jobs, branches, deliveries and managed grant, and
-    /// revokes the tokens of its running jobs. Published snapshots stay in the Hub.
-    pub async fn delete_repository(&self, id: &str) -> Result<(), Error> {
+    /// revokes the tokens of its running jobs. Its managed webhook is deleted through the
+    /// provider API first; only that hook. Published snapshots stay in the Hub. Returns the
+    /// webhook outcome: `deleted`, `manual` or `delete_failed` with the reason.
+    pub async fn delete_repository(&self, id: &str) -> Result<(String, Option<String>), Error> {
+        self.repository(id).await?;
+        let outcome = self.remove_webhook(id).await?;
         let mut tx = self.control.db().write(self.control.deadline()).await?;
         self.read_repository(&mut tx, id).await?;
         let now = now()?;
@@ -484,7 +644,75 @@ impl Indexing {
         )
         .await?;
         tx.exec(&DELETE, &[id.into()]).await?;
-        tx.commit().await
+        tx.commit().await?;
+        Ok(outcome)
+    }
+
+    /// Edits the name, branch filters, enabled flag or API base. Changed filters queue a scan.
+    pub async fn update_repository(
+        &self,
+        id: &str,
+        input: &RepositoryUpdate,
+        requested_by: &str,
+    ) -> Result<RepositoryView, Error> {
+        let mut tx = self.control.db().write(self.control.deadline()).await?;
+        let current = self.read_repository(&mut tx, id).await?;
+        let name = match input.name.as_deref().map(str::trim) {
+            Some(name)
+                if name.is_empty()
+                    || name.chars().count() > 256
+                    || name.chars().any(char::is_control) =>
+            {
+                return Err(refused(
+                    "name",
+                    "invalid",
+                    "Enter a name of up to 256 characters",
+                ));
+            }
+            Some(name) => name.to_owned(),
+            None => current.name.clone(),
+        };
+        let branches = input.branches.clone().unwrap_or(current.branches.clone());
+        validate_filters(&branches)?;
+        let enabled = input.enabled.unwrap_or(current.status != "disabled");
+        let api_url = match &input.api_url {
+            Some(raw) => hooks::api_url_field(Some(raw))?,
+            None => current.webhook.api_url_override.clone(),
+        };
+        let now = now()?;
+        tx.exec(
+            &UPDATE,
+            &[
+                id.into(),
+                name.as_str().into(),
+                serde_json::to_string(&branches.include)
+                    .map_err(crate::db::corrupt)?
+                    .into(),
+                serde_json::to_string(&branches.exclude)
+                    .map_err(crate::db::corrupt)?
+                    .into(),
+                i64::from(branches.max).into(),
+                enabled.into(),
+                api_url.as_deref().into(),
+                now.into(),
+            ],
+        )
+        .await?;
+        let changed = branches.include != current.branches.include
+            || branches.exclude != current.branches.exclude
+            || branches.max != current.branches.max
+            || (enabled && current.status == "disabled");
+        let queued = changed && enabled && current.project.is_some();
+        if queued {
+            self.queue_scan(&mut tx, id, "manual", requested_by, now)
+                .await?;
+        }
+        let view = self.read_repository(&mut tx, id).await?;
+        tx.commit().await?;
+        if queued {
+            self.queued();
+        }
+        Ok(view)
     }
 
     pub async fn probe(&self, id: &str, requested_by: &str) -> Result<JobView, Error> {
@@ -568,7 +796,8 @@ impl Indexing {
         Ok(view)
     }
 
-    /// Replaces the webhook secret and returns the new one once.
+    /// Replaces the webhook secret and returns the new one once. The previous secret still
+    /// verifies for `rotation_grace`; a managed hook is recreated with the new secret.
     pub async fn rotate_secret(&self, id: &str) -> Result<WebhookSecretView, Error> {
         let mut tx = self.control.db().write(self.control.deadline()).await?;
         let repository = self.read_repository(&mut tx, id).await?;
@@ -576,13 +805,58 @@ impl Indexing {
             .secrets
             .generate(id)
             .map_err(|_| Error::temporarily_unavailable())?;
+        let now = now()?;
+        let grace = i64::try_from(self.config.rotation_grace.as_micros()).unwrap_or(i64::MAX);
         tx.exec(
             &SECRET,
-            &[id.into(), ciphertext.as_str().into(), now()?.into()],
+            &[
+                id.into(),
+                ciphertext.as_str().into(),
+                now.saturating_add(grace).into(),
+                now.into(),
+            ],
         )
         .await?;
         tx.commit().await?;
-        Ok(self.secret_view(id, secret.expose(), &repository.provider))
+        if self.hook_managed(id).await? {
+            self.install_webhook(id).await?;
+        }
+        Ok(secret_view(
+            self.webhook_url(id),
+            &secret,
+            &repository.provider,
+        ))
+    }
+
+    /// Queues retention for one branch.
+    pub async fn prune(&self, id: &str, hash: &str, requested_by: &str) -> Result<JobView, Error> {
+        let mut tx = self.control.db().write(self.control.deadline()).await?;
+        let repository = self.read_repository(&mut tx, id).await?;
+        if repository.project.is_none() {
+            return Err(Error::conflict(
+                "project_not_confirmed",
+                "confirm the repository's project first",
+            ));
+        }
+        let branch = tx
+            .one(&BRANCH, &[id.into(), hash.into()])
+            .await?
+            .ok_or_else(|| Error::not_found("branch_not_found", "no such branch"))?;
+        let name = branch.text(0)?.to_owned();
+        let job = self
+            .queue_branch_job(
+                &mut tx,
+                id,
+                "prune",
+                &name,
+                ("manual", requested_by),
+                now()?,
+            )
+            .await?;
+        let view = self.view_job(&mut tx, &job).await?;
+        tx.commit().await?;
+        self.queued();
+        Ok(view)
     }
 
     pub async fn branches(&self, id: &str) -> Result<Vec<BranchView>, Error> {
@@ -730,6 +1004,12 @@ impl Indexing {
             .copied()
             .find(|kind| *kind == job.kind)
             .ok_or_else(|| crate::db::corrupt(()))?;
+        let priority = match kind {
+            "probe" => 10,
+            "scan" => 20,
+            "index" => 30,
+            _ => 45,
+        };
         let queued = self
             .enqueue(
                 &mut tx,
@@ -742,11 +1022,7 @@ impl Indexing {
                     trigger: "retry",
                     requested_by,
                     run_after: now()?,
-                    priority: match kind {
-                        "probe" => 10,
-                        "scan" => 20,
-                        _ => 30,
-                    },
+                    priority,
                 },
             )
             .await?;
@@ -756,18 +1032,55 @@ impl Indexing {
         Ok(view)
     }
 
-    pub async fn workers(&self) -> Result<Vec<WorkerView>, Error> {
+    /// Workers with the jobs they hold, and the queue's counters.
+    pub async fn workers(&self) -> Result<(Vec<WorkerView>, QueueView), Error> {
+        let now = now()?;
         let mut tx = self.control.db().read(self.control.deadline()).await?;
         let rows = tx.all(&WORKERS, &[]).await?;
+        let leased = tx.all(&LEASED_JOBS, &[]).await?;
+        let count = |row: Option<Row>| -> Result<i64, Error> {
+            row.map(|row| row.int(0))
+                .transpose()
+                .map(|n| n.unwrap_or(0))
+        };
+        let queue = QueueView {
+            queued: count(tx.one(&COUNT_STATE, &["queued".into()]).await?)?,
+            leased: count(tx.one(&COUNT_STATE, &["leased".into()]).await?)?,
+            failed_24h: count(
+                tx.one(
+                    &RECENT_FAILURES,
+                    &[now.saturating_sub(86_400_000_000).into()],
+                )
+                .await?,
+            )?,
+            max_queued_jobs: self.config.max_queued_jobs,
+        };
         tx.commit().await?;
-        let now = now()?;
-        let online_window =
-            i64::try_from(self.config.lease_ttl.as_micros()).unwrap_or(i64::MAX) * 2;
-        rows.into_iter()
+        let mut held: std::collections::BTreeMap<String, Vec<WorkerJobView>> =
+            std::collections::BTreeMap::new();
+        for mut row in leased {
+            let owner = row.opt_text(8)?.map(str::to_owned).unwrap_or_default();
+            held.entry(owner).or_default().push(WorkerJobView {
+                id: row.take_text(0)?,
+                kind: row.take_text(1)?,
+                repository_id: row.take_text(2)?,
+                repository: row.take_text(3)?,
+                branch: row.opt_text(4)?.map(str::to_owned),
+                progress: row.opt_text(5)?.map(str::to_owned),
+                started_at: opt_time(row.opt_int(6)?)?,
+                lease_expires_at: opt_time(row.opt_int(7)?)?,
+            });
+        }
+        let online_window = i64::try_from(self.online_window().as_micros()).unwrap_or(i64::MAX);
+        let workers = rows
+            .into_iter()
             .map(|mut row| {
                 let heartbeat = row.int(9)?;
+                let id = row.take_text(0)?;
                 Ok(WorkerView {
-                    worker_id: row.take_text(0)?,
+                    hosts: serde_json::from_str(row.text(11)?).map_err(crate::db::corrupt)?,
+                    jobs: held.remove(&id).unwrap_or_default(),
+                    worker_id: id,
                     owner: row.take_text(1)?,
                     hostname: row.take_text(2)?,
                     code_version: row.take_text(3)?,
@@ -782,7 +1095,31 @@ impl Indexing {
                     last_lease_at: opt_time(row.opt_int(10)?)?,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok((workers, queue))
+    }
+}
+
+/// The header each provider signs with.
+fn signature_header(provider: &str) -> &'static str {
+    match provider {
+        "github" => "X-Hub-Signature-256",
+        "gitlab" => "webhook-signature",
+        "bitbucket_cloud" | "bitbucket_dc" => "X-Hub-Signature",
+        "gitea" => "X-Gitea-Signature",
+        _ => "X-Graphit-Signature-256",
+    }
+}
+fn secret_view(
+    url: String,
+    secret: &broker_security::WebhookSecret,
+    provider: &str,
+) -> WebhookSecretView {
+    WebhookSecretView {
+        url,
+        secret: secret.expose().to_owned(),
+        signature_header: signature_header(provider),
+        signing_token: (provider == "gitlab").then(|| secret.gitlab_signing_token()),
     }
 }
 

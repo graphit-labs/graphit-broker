@@ -5,7 +5,7 @@ use super::{
     wire::{
         BranchFilters, CompleteRequest, HeartbeatRequest, HeartbeatResponse, IndexResult, JobLease,
         LeaseRequest, LeasedJob, LeasedProject, LeasedRepository, PERMANENT_ERRORS, ProbeResult,
-        Publication, ScanResult, ScannedBranch, WorkerRegistration,
+        Publication, RetireResult, ScanResult, ScannedBranch, WorkerRegistration,
     },
 };
 use crate::{
@@ -18,8 +18,10 @@ use crate::{
 use backon::{BackoffBuilder, ExponentialBuilder};
 use std::time::{Duration, Instant};
 
-/// Kinds a phase 1 worker runs.
-pub(crate) const KINDS: &[&str] = &["probe", "scan", "index"];
+/// Every job kind; workers run them all.
+pub(crate) const KINDS: &[&str] = &["probe", "scan", "index", "retire", "prune"];
+/// Kinds that change one branch's Hub artifacts and carry a job token.
+const BRANCH_KINDS: &[&str] = &["index", "retire", "prune"];
 pub(crate) const MAX_WAIT: Duration = Duration::from_millis(25_000);
 /// Other replicas enqueue without waking this one; re-check this often.
 const RECHECK: Duration = Duration::from_secs(5);
@@ -62,6 +64,12 @@ static INSERT_JOB: Sql = Sql::with_mysql(
      ON DUPLICATE KEY UPDATE id=id",
 );
 static PENDING: Sql = Sql::new("SELECT id FROM indexing_jobs WHERE pending_key=$1");
+static QUEUED: Sql = Sql::new("SELECT COUNT(*) FROM indexing_jobs WHERE state='queued'");
+/// Takes a queued job out of the queue, as when a branch's retirement replaces its indexing.
+static DROP_PENDING: Sql = Sql::new(
+    "UPDATE indexing_jobs SET state='cancelled',pending_key=NULL,finished_at=$2 \
+     WHERE pending_key=$1 AND state='queued'",
+);
 /// A newer commit or a forced rebuild replaces what a queued index job will build.
 static REFRESH_PENDING: Sql = Sql::new(
     "UPDATE indexing_jobs SET commit_sha=$2,force_rebuild=$3 WHERE id=$1 AND state='queued'",
@@ -69,9 +77,24 @@ static REFRESH_PENDING: Sql = Sql::new(
 
 impl Indexing {
     /// Queues `job` unless an equivalent job is already queued; returns the queued job.
+    /// A new job beyond `max_queued_jobs` is refused with `queue_full`.
     pub(crate) async fn enqueue(&self, tx: &mut Tx, job: Enqueue<'_>) -> Result<String, Error> {
         let hash = job.branch.map(sha256_hex);
         let key = pending_key(job.repository, job.kind, hash.as_deref());
+        if tx.one(&PENDING, &[key.as_str().into()]).await?.is_none() {
+            let queued = tx
+                .one(&QUEUED, &[])
+                .await?
+                .map(|row| row.int(0))
+                .transpose()?
+                .unwrap_or(0);
+            if u64::try_from(queued).unwrap_or(u64::MAX) >= self.config.max_queued_jobs {
+                return Err(Error::unavailable(
+                    "queue_full",
+                    "the indexing queue is full; try again later",
+                ));
+            }
+        }
         let id = new_id()?;
         tx.exec(
             &INSERT_JOB,
@@ -106,6 +129,19 @@ impl Indexing {
             .await?;
         }
         Ok(queued)
+    }
+    /// Cancels the queued job of `kind` for `branch`, if any.
+    pub(crate) async fn drop_pending(
+        &self,
+        tx: &mut Tx,
+        repository: &str,
+        kind: &str,
+        branch: &str,
+        now: i64,
+    ) -> Result<(), Error> {
+        let key = pending_key(repository, kind, Some(&sha256_hex(branch)));
+        tx.exec(&DROP_PENDING, &[key.into(), now.into()]).await?;
+        Ok(())
     }
     /// Wakes long polls in this process once a queued job is committed.
     pub(crate) fn queued(&self) {
@@ -151,15 +187,42 @@ static WORKER_OWNER: Sql =
     Sql::new("SELECT owner_subject FROM indexing_workers WHERE worker_id=$1");
 static INSERT_WORKER: Sql = Sql::new(
     "INSERT INTO indexing_workers(worker_id,owner_subject,hostname,code_version,capacity,\
-     active_jobs,ssh_public_keys_json,last_error_code,started_at,heartbeat_at) \
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)",
+     active_jobs,ssh_public_keys_json,last_error_code,hosts_json,started_at,heartbeat_at) \
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)",
 );
 static UPDATE_WORKER: Sql = Sql::new(
     "UPDATE indexing_workers SET hostname=$2,code_version=$3,capacity=$4,active_jobs=$5,\
-     ssh_public_keys_json=$6,last_error_code=$7,heartbeat_at=$8 WHERE worker_id=$1",
+     ssh_public_keys_json=$6,last_error_code=$7,hosts_json=$8,heartbeat_at=$9 WHERE worker_id=$1",
 );
 static TOUCH_WORKER: Sql =
     Sql::new("UPDATE indexing_workers SET last_lease_at=$2,heartbeat_at=$2 WHERE worker_id=$1");
+static WORKER_HOSTS: Sql = Sql::new("SELECT hosts_json FROM indexing_workers WHERE worker_id=$1");
+static WORKER_VERSION: Sql =
+    Sql::new("SELECT code_version FROM indexing_workers WHERE worker_id=$1");
+static RECENT_VERSIONS: Sql =
+    Sql::new("SELECT code_version FROM indexing_workers WHERE heartbeat_at>=$1");
+static PINNED: Sql =
+    Sql::new("SELECT id FROM indexing_repositories WHERE enabled=1 AND project_id IS NOT NULL");
+
+/// The newest of `versions` that parses as semver.
+pub(crate) fn newest_version<'a>(versions: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    versions
+        .into_iter()
+        .filter_map(|v| semver::Version::parse(v).ok())
+        .max()
+        .map(|v| v.to_string())
+}
+/// Whether `indexed` was built by an indexer older than `newest`. Unknown or unparsable
+/// versions never ask for a rebuild.
+pub(crate) fn outdated(indexed: Option<&str>, newest: Option<&str>) -> bool {
+    match (
+        indexed.and_then(|v| semver::Version::parse(v).ok()),
+        newest.and_then(|v| semver::Version::parse(v).ok()),
+    ) {
+        (Some(indexed), Some(newest)) => indexed < newest,
+        _ => false,
+    }
+}
 
 fn valid_worker_id(id: &str) -> bool {
     crate::identity::safe_identity_segment(id, 128)
@@ -208,12 +271,36 @@ impl Indexing {
                 .last_error_code
                 .as_deref()
                 .is_some_and(|code| !text_ok(code, 64))
+            || input.hosts.len() > 64
+            || input.hosts.iter().any(|host| {
+                host.is_empty()
+                    || host.len() > 255
+                    || !host
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+            })
         {
             return Err(invalid_request());
         }
         let keys = serde_json::to_string(&input.ssh_public_keys).map_err(crate::db::corrupt)?;
+        let hosts: Vec<String> = input
+            .hosts
+            .iter()
+            .map(|host| host.to_ascii_lowercase())
+            .collect();
+        let hosts = serde_json::to_string(&hosts).map_err(crate::db::corrupt)?;
         let now = now()?;
         let mut tx = self.control.db().write(self.control.deadline()).await?;
+        // A worker newer than every recent one asks for a reconcile of every repository, so
+        // branches built by an older indexer are rebuilt.
+        let recent = now.saturating_sub(micros(self.online_window()));
+        let newest = newest_version(
+            tx.all(&RECENT_VERSIONS, &[recent.into()])
+                .await?
+                .iter()
+                .filter_map(|row| row.text(0).ok()),
+        );
+        let upgrade = newest.is_some() && outdated(newest.as_deref(), Some(&input.code_version));
         let params = [
             worker.into(),
             input.hostname.as_str().into(),
@@ -222,6 +309,7 @@ impl Indexing {
             i64::from(input.active_jobs).into(),
             keys.into(),
             input.last_error_code.as_deref().into(),
+            hosts.into(),
             now.into(),
         ];
         match tx.one(&WORKER_OWNER, &[worker.into()]).await? {
@@ -238,15 +326,59 @@ impl Indexing {
                 tx.exec(&INSERT_WORKER, &values).await?;
             }
         }
-        tx.commit().await
+        let mut queued = false;
+        if upgrade {
+            for row in tx.all(&PINNED, &[]).await? {
+                match self.queue_reconcile(&mut tx, row.text(0)?, now).await {
+                    Ok(_) => queued = true,
+                    Err(error) if error.code == "queue_full" => break,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        tx.commit().await?;
+        if queued {
+            self.queued();
+        }
+        Ok(())
+    }
+
+    /// Workers seen within this window count as online.
+    pub(crate) fn online_window(&self) -> Duration {
+        (self.config.lease_ttl * 2).max(Duration::from_secs(300))
+    }
+
+    /// Queues a reconcile scan of `repository`.
+    pub(crate) async fn queue_reconcile(
+        &self,
+        tx: &mut Tx,
+        repository: &str,
+        now: i64,
+    ) -> Result<String, Error> {
+        self.enqueue(
+            tx,
+            Enqueue {
+                repository,
+                kind: "scan",
+                branch: None,
+                commit: None,
+                force: false,
+                trigger: "reconcile",
+                requested_by: "",
+                run_after: now,
+                priority: 50,
+            },
+        )
+        .await
     }
 }
 
 // ---- leasing ----
 
 static CANDIDATES: Sql = Sql::new(
-    "SELECT id,kind FROM indexing_jobs WHERE state='queued' AND run_after<=$1 \
-     ORDER BY priority,run_after LIMIT 16",
+    "SELECT j.id,j.kind,r.host FROM indexing_jobs j \
+     JOIN indexing_repositories r ON r.id=j.repository_id \
+     WHERE j.state='queued' AND j.run_after<=$1 ORDER BY j.priority,j.run_after LIMIT 100",
 );
 static CLAIM: Sql = Sql::new(
     "UPDATE indexing_jobs SET state='leased',lease_owner=$2,lease_expires_at=$3,heartbeat_at=$4,\
@@ -354,13 +486,20 @@ impl Indexing {
             &[request.worker_id.as_str().into(), now()?.into()],
         )
         .await?;
+        let hosts: Vec<String> = match tx
+            .one(&WORKER_HOSTS, &[request.worker_id.as_str().into()])
+            .await?
+        {
+            Some(row) => serde_json::from_str(row.text(0)?).map_err(crate::db::corrupt)?,
+            None => Vec::new(),
+        };
         tx.commit().await?;
         let end = Instant::now() + Duration::from_millis(request.wait_ms).min(MAX_WAIT);
         loop {
             let notified = self.wake.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if let Some(job) = self.try_lease(&request.worker_id, &kinds).await? {
+            if let Some(job) = self.try_lease(&request.worker_id, &kinds, &hosts).await? {
                 return Ok(LeaseOutcome::Job(Box::new(job)));
             }
             let left = end.saturating_duration_since(Instant::now());
@@ -371,12 +510,21 @@ impl Indexing {
         }
     }
 
-    async fn try_lease(&self, worker: &str, kinds: &[&str]) -> Result<Option<LeasedJob>, Error> {
+    /// Leases the first runnable job of `kinds` on one of `hosts` (any host when empty).
+    async fn try_lease(
+        &self,
+        worker: &str,
+        kinds: &[&str],
+        hosts: &[String],
+    ) -> Result<Option<LeasedJob>, Error> {
         let mut tx = self.control.db().read(self.control.deadline()).await?;
         let candidates = tx.all(&CANDIDATES, &[now()?.into()]).await?;
         tx.commit().await?;
         for row in candidates {
-            if !kinds.contains(&row.text(1)?) {
+            let host = row.text(2)?;
+            if !kinds.contains(&row.text(1)?)
+                || (!hosts.is_empty() && !hosts.iter().any(|h| h == host))
+            {
                 continue;
             }
             match self.claim(worker, row.text(0)?).await {
@@ -461,51 +609,54 @@ impl Indexing {
             publication: None,
             token: None,
         };
-        if job.kind == "index" {
-            let (Some(project_id), Some(project_name), Some(branch), Some(commit)) = (
-                project_id,
-                project_name,
-                job.branch.as_deref(),
-                job.commit.as_deref(),
-            ) else {
+        if BRANCH_KINDS.contains(&job.kind.as_str()) {
+            let (Some(project_id), Some(project_name), Some(branch)) =
+                (project_id, project_name, job.branch.as_deref())
+            else {
                 return Err(crate::db::corrupt(()));
             };
-            let previous = tx
-                .one(
-                    &BRANCH_VERSION,
-                    &[
-                        job.repository.as_str().into(),
-                        job.branch_hash.as_deref().into(),
-                    ],
-                )
-                .await?
-                .and_then(|row| row.opt_text(0).ok().flatten().map(str::to_owned));
-            let version = snapshot_version(commit, job.force, previous.as_deref());
+            let (version, description, tags) = match (job.kind.as_str(), job.commit.as_deref()) {
+                ("index", Some(commit)) => {
+                    let previous = tx
+                        .one(
+                            &BRANCH_VERSION,
+                            &[
+                                job.repository.as_str().into(),
+                                job.branch_hash.as_deref().into(),
+                            ],
+                        )
+                        .await?
+                        .and_then(|row| row.opt_text(0).ok().flatten().map(str::to_owned));
+                    (
+                        snapshot_version(commit, job.force, previous.as_deref()),
+                        format!("Branch `{branch}` at `{}`", sha12(commit)),
+                        vec![
+                            "auto-indexed".into(),
+                            format!("branch:{branch}"),
+                            format!("commit:{commit}"),
+                        ],
+                    )
+                }
+                ("index", None) => return Err(crate::db::corrupt(())),
+                _ => (String::new(), String::new(), Vec::new()),
+            };
             let token = tokens::issue(self, &mut tx, &job.id, attempt, now, deadline).await?;
-            leased.project = Some(LeasedProject {
-                is_default_branch: default_branch.as_deref() == Some(branch),
-                id: project_id,
-                name: project_name,
-            });
             leased.publication = Some(Publication {
                 provider_endpoint: self.config.public_url.trim_end_matches('/').to_owned(),
                 artifact_id: branch_artifact_id(branch),
-                description: format!("Branch `{branch}` at `{}`", sha12(commit)),
-                tags: vec![
-                    "auto-indexed".into(),
-                    format!("branch:{branch}"),
-                    format!("commit:{commit}"),
-                ],
-                name: leased
-                    .project
-                    .as_ref()
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default(),
+                description,
+                tags,
+                name: project_name.clone(),
                 version,
                 author: self.config.bot_username.clone(),
                 retain: self.config.retain_snapshots,
                 publish: true,
                 scip: false,
+            });
+            leased.project = Some(LeasedProject {
+                is_default_branch: default_branch.as_deref() == Some(branch),
+                id: project_id,
+                name: project_name,
             });
             leased.token = Some(token.to_string());
         }
@@ -826,6 +977,34 @@ impl Indexing {
     }
 }
 
+static STALE: Sql = Sql::new(
+    "SELECT id FROM indexing_repositories WHERE enabled=1 AND project_id IS NOT NULL \
+     AND (last_scan_at IS NULL OR last_scan_at<$1)",
+);
+
+impl Indexing {
+    /// Queues a scan of every pinned repository not scanned within `reconcile_interval`,
+    /// which covers lost webhooks. Coalescing makes it safe on every replica.
+    pub async fn reconcile(&self) -> Result<usize, Error> {
+        let now = now()?;
+        let before = now.saturating_sub(micros(self.config.reconcile_interval));
+        let mut tx = self.control.db().write(self.control.deadline()).await?;
+        let mut queued = 0;
+        for row in tx.all(&STALE, &[before.into()]).await? {
+            match self.queue_reconcile(&mut tx, row.text(0)?, now).await {
+                Ok(_) => queued += 1,
+                Err(error) if error.code == "queue_full" => break,
+                Err(error) => return Err(error),
+            }
+        }
+        tx.commit().await?;
+        if queued > 0 {
+            self.queued();
+        }
+        Ok(queued)
+    }
+}
+
 fn tail(log: &str) -> String {
     tail_chars(log, LOG_TAIL_BYTES)
 }
@@ -846,7 +1025,8 @@ fn tail_chars(text: &str, bytes: usize) -> String {
 static SET_DEFAULT_BRANCH: Sql =
     Sql::new("UPDATE indexing_repositories SET default_branch=$2,updated_at=$3 WHERE id=$1");
 static BRANCHES: Sql = Sql::new(
-    "SELECT branch_hash,branch,indexed_sha,status FROM indexing_branches WHERE repository_id=$1",
+    "SELECT branch_hash,branch,indexed_sha,status,ast_version,knowledge_version,indexer_version \
+     FROM indexing_branches WHERE repository_id=$1",
 );
 static UPSERT_BRANCH: Sql = Sql::with_mysql(
     "INSERT INTO indexing_branches(repository_id,branch_hash,branch,head_sha,status,updated_at) \
@@ -861,6 +1041,16 @@ static UPSERT_BRANCH: Sql = Sql::with_mysql(
 static DELETE_BRANCH: Sql = Sql::new(
     "UPDATE indexing_branches SET status='deleted',deleted_at=$3,updated_at=$3 \
      WHERE repository_id=$1 AND branch_hash=$2 AND status<>'deleted'",
+);
+static FORGET_BRANCH: Sql =
+    Sql::new("DELETE FROM indexing_branches WHERE repository_id=$1 AND branch_hash=$2");
+/// A retired branch has no snapshots left; a deleted one is forgotten.
+static RETIRED: Sql = Sql::new(
+    "UPDATE indexing_branches SET indexed_sha=NULL,ast_version=NULL,knowledge_version=NULL,\
+     indexer_version=NULL,last_job_id=$3,updated_at=$4 WHERE repository_id=$1 AND branch_hash=$2",
+);
+static FORGET_DELETED: Sql = Sql::new(
+    "DELETE FROM indexing_branches WHERE repository_id=$1 AND branch_hash=$2 AND status='deleted'",
 );
 static INDEXED: Sql = Sql::new(
     "UPDATE indexing_branches SET status=$3,indexed_sha=$4,ast_version=$5,knowledge_version=$6,\
@@ -908,8 +1098,20 @@ impl Indexing {
                         index
                             .publications
                             .iter()
-                            .find(|p| p.artifact_type == kind && p.status == "published")
+                            .find(|p| {
+                                p.artifact_type == kind
+                                    && (p.status == "published" || p.status == "latest")
+                            })
                             .map(|p| p.version.clone())
+                    };
+                    // The completing worker's version is the indexer version of the snapshot.
+                    let indexer = match job.lease_owner.as_deref() {
+                        Some(worker) => tx
+                            .one(&WORKER_VERSION, &[worker.into()])
+                            .await?
+                            .map(|row| row.text(0).map(str::to_owned))
+                            .transpose()?,
+                        None => None,
                     };
                     let (Some(ast), Some(knowledge)) = (version("ast"), version("knowledge"))
                     else {
@@ -925,12 +1127,25 @@ impl Indexing {
                             job.commit.as_deref().into(),
                             ast.into(),
                             knowledge.into(),
-                            Value::Null,
+                            indexer.into(),
                             job.id.as_str().into(),
                             now.into(),
                         ],
                     )
                     .await?;
+                    if index.prune_error.is_some()
+                        && let Some(branch) = job.branch.as_deref()
+                    {
+                        self.queue_branch_job(
+                            tx,
+                            &job.repository,
+                            "prune",
+                            branch,
+                            ("retry", ""),
+                            now,
+                        )
+                        .await?;
+                    }
                 } else if ["no_marker", "ephemeral", "project_mismatch"]
                     .contains(&index.branch_status.as_str())
                 {
@@ -951,8 +1166,62 @@ impl Indexing {
                 }
                 Ok(())
             }
+            "retire" => {
+                let _: RetireResult = serde_json::from_value(result).map_err(parse_error)?;
+                let key = [
+                    job.repository.as_str().into(),
+                    job.branch_hash.as_deref().into(),
+                ];
+                let [repository, hash] = key.clone();
+                tx.exec(
+                    &RETIRED,
+                    &[repository, hash, job.id.as_str().into(), now.into()],
+                )
+                .await?;
+                tx.exec(&FORGET_DELETED, &key).await?;
+                Ok(())
+            }
+            "prune" => {
+                let _: RetireResult = serde_json::from_value(result).map_err(parse_error)?;
+                Ok(())
+            }
             _ => Err(invalid_request()),
         }
+    }
+
+    /// Queues a `retire` or `prune` job for `branch`; a retirement drops its queued indexing
+    /// and waits `retire_grace`.
+    pub(crate) async fn queue_branch_job(
+        &self,
+        tx: &mut Tx,
+        repository: &str,
+        kind: &'static str,
+        branch: &str,
+        (trigger, requested_by): (&'static str, &str),
+        now: i64,
+    ) -> Result<String, Error> {
+        let run_after = if kind == "retire" {
+            self.drop_pending(tx, repository, "index", branch, now)
+                .await?;
+            now.saturating_add(micros(self.config.retire_grace))
+        } else {
+            now
+        };
+        self.enqueue(
+            tx,
+            Enqueue {
+                repository,
+                kind,
+                branch: Some(branch),
+                commit: None,
+                force: false,
+                trigger,
+                requested_by,
+                run_after,
+                priority: 45,
+            },
+        )
+        .await
     }
 
     async fn branch_failed(&self, tx: &mut Tx, job: &JobRow, now: i64) -> Result<(), Error> {
@@ -1016,27 +1285,60 @@ impl Indexing {
             max,
         )?;
         let known = tx.all(&BRANCHES, &[job.repository.as_str().into()]).await?;
-        let mut indexed = std::collections::BTreeMap::new();
-        for row in &known {
-            indexed.insert(row.text(0)?.to_owned(), row.opt_text(2)?.map(str::to_owned));
+        struct Known {
+            branch: String,
+            indexed: Option<String>,
+            published: bool,
+            indexer: Option<String>,
         }
+        let mut branches = std::collections::BTreeMap::new();
+        for row in &known {
+            branches.insert(
+                row.text(0)?.to_owned(),
+                Known {
+                    branch: row.text(1)?.to_owned(),
+                    indexed: row.opt_text(2)?.map(str::to_owned),
+                    published: row.opt_text(4)?.is_some() || row.opt_text(5)?.is_some(),
+                    indexer: row.opt_text(6)?.map(str::to_owned),
+                },
+            );
+        }
+        let recent = now.saturating_sub(micros(self.online_window()));
+        let newest = newest_version(
+            tx.all(&RECENT_VERSIONS, &[recent.into()])
+                .await?
+                .iter()
+                .filter_map(|row| row.text(0).ok()),
+        );
         let reported: std::collections::BTreeSet<String> =
             scan.branches.iter().map(|b| sha256_hex(&b.name)).collect();
-        for hash in indexed.keys() {
-            if !reported.contains(hash) {
-                tx.exec(
-                    &DELETE_BRANCH,
-                    &[
-                        job.repository.as_str().into(),
-                        hash.as_str().into(),
-                        now.into(),
-                    ],
-                )
-                .await?;
+        // Branches that are gone: published ones are retired, the others forgotten.
+        let mut retire = Vec::new();
+        for (hash, branch) in &branches {
+            if reported.contains(hash) {
+                continue;
+            }
+            let params = [
+                job.repository.as_str().into(),
+                hash.as_str().into(),
+                now.into(),
+            ];
+            if branch.published {
+                tx.exec(&DELETE_BRANCH, &params).await?;
+                retire.push(branch.branch.clone());
+            } else {
+                let [repository, hash, _] = params;
+                tx.exec(&FORGET_BRANCH, &[repository, hash]).await?;
             }
         }
+        let mut full = false;
         for (branch, chosen) in scan.branches.iter().zip(&selected) {
             let hash = sha256_hex(&branch.name);
+            let previous = branches.get(&hash);
+            let current = previous.is_some_and(|known| {
+                known.indexed.as_deref() == Some(&branch.sha)
+                    && !outdated(known.indexer.as_deref(), newest.as_deref())
+            });
             let status = match (&branch.marker, chosen) {
                 (_, false) => "excluded",
                 (None, _) => "no_marker",
@@ -1044,9 +1346,7 @@ impl Indexing {
                 (Some(marker), _) if Some(marker.id.as_str()) != project.as_deref() => {
                     "project_mismatch"
                 }
-                _ if indexed.get(&hash).cloned().flatten().as_deref() == Some(&branch.sha) => {
-                    "indexed"
-                }
+                _ if current => "indexed",
                 _ => "pending",
             };
             tx.exec(
@@ -1061,27 +1361,62 @@ impl Indexing {
                 ],
             )
             .await?;
-            if status == "pending" {
-                let default = scan.default_branch.as_deref() == Some(&branch.name);
-                self.enqueue(
+            match status {
+                "pending" if !full => {
+                    // An indexed branch no longer waits for its retirement.
+                    self.drop_pending(tx, &job.repository, "retire", &branch.name, now)
+                        .await?;
+                    let default = scan.default_branch.as_deref() == Some(&branch.name);
+                    let queued = self
+                        .enqueue(
+                            tx,
+                            Enqueue {
+                                repository: &job.repository,
+                                kind: "index",
+                                branch: Some(&branch.name),
+                                commit: Some(&branch.sha),
+                                force: false,
+                                trigger: match job.trigger.as_str() {
+                                    "registration" => "registration",
+                                    "reconcile" => "reconcile",
+                                    _ => "webhook",
+                                },
+                                requested_by: "",
+                                run_after: now,
+                                priority: if default { 30 } else { 40 },
+                            },
+                        )
+                        .await;
+                    match queued {
+                        Ok(_) => {}
+                        // The queue is full: the next reconcile picks the branch up.
+                        Err(error) if error.code == "queue_full" => full = true,
+                        Err(error) => return Err(error),
+                    }
+                }
+                "excluded" | "no_marker" | "ephemeral" | "project_mismatch"
+                    if previous.is_some_and(|known| known.published) =>
+                {
+                    retire.push(branch.name.clone());
+                }
+                _ => {}
+            }
+        }
+        for branch in retire {
+            match self
+                .queue_branch_job(
                     tx,
-                    Enqueue {
-                        repository: &job.repository,
-                        kind: "index",
-                        branch: Some(&branch.name),
-                        commit: Some(&branch.sha),
-                        force: false,
-                        trigger: if job.trigger == "registration" {
-                            "registration"
-                        } else {
-                            "webhook"
-                        },
-                        requested_by: "",
-                        run_after: now,
-                        priority: if default { 30 } else { 40 },
-                    },
+                    &job.repository,
+                    "retire",
+                    &branch,
+                    ("reconcile", ""),
+                    now,
                 )
-                .await?;
+                .await
+            {
+                Ok(_) => {}
+                Err(error) if error.code == "queue_full" => break,
+                Err(error) => return Err(error),
             }
         }
         Ok(())
@@ -1195,6 +1530,20 @@ mod tests {
             "0123456789ab"
         );
         assert_eq!(snapshot_version(commit, true, None), "0123456789ab");
+    }
+
+    #[test]
+    fn only_a_newer_indexer_asks_for_a_rebuild() {
+        assert_eq!(
+            newest_version(["1.2.0", "1.10.0", "nonsense", "1.9.9"]).as_deref(),
+            Some("1.10.0")
+        );
+        assert_eq!(newest_version(["x"]), None);
+        assert!(outdated(Some("1.2.0"), Some("1.10.0")));
+        assert!(!outdated(Some("1.10.0"), Some("1.10.0")));
+        assert!(!outdated(None, Some("1.10.0")));
+        assert!(!outdated(Some("dev"), Some("1.10.0")));
+        assert!(outdated(Some("2.0.0-rc.1"), Some("2.0.0")));
     }
 
     #[test]

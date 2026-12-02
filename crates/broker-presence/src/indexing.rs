@@ -4,7 +4,7 @@
 //! each is verified with its repository's secret before anything is parsed.
 use crate::http::{Authenticated, Ingress, finish, json_body, within};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, StatusCode},
@@ -18,7 +18,11 @@ use broker_control::{
         wire::{CompleteRequest, HeartbeatRequest, LeaseRequest, WorkerRegistration},
     },
 };
-use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{net::IpAddr, num::NonZeroUsize, sync::Arc, time::Duration};
+
+/// The connection's peer address, added per connection by the server.
+#[derive(Clone, Copy, Debug)]
+pub struct PeerAddr(pub IpAddr);
 
 /// The longest lease poll; the request timeout is added on top of it.
 const MAX_WAIT: Duration = Duration::from_millis(25_000);
@@ -147,6 +151,7 @@ async fn complete(
 async fn webhook(
     State(state): State<Arc<IndexingState>>,
     Path(repository): Path<String>,
+    peer: Option<Extension<PeerAddr>>,
     headers: HeaderMap,
     body: Result<Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Result<Response, Error> {
@@ -166,6 +171,7 @@ async fn webhook(
             .indexing
             .webhook(WebhookDelivery {
                 repository: &repository,
+                peer: peer.map(|Extension(PeerAddr(address))| address),
                 header: &header,
                 body: &body,
             })

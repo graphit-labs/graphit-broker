@@ -222,6 +222,9 @@ export function useRepository(id: string | undefined) {
 export function useWorkers() {
   return useQuery({ queryKey: ['indexing-workers'], queryFn: ({ signal }) => get(`${s.API}/indexing/workers`, s.workers, signal), refetchInterval: POLL })
 }
+export function useApiTokens() {
+  return useQuery({ queryKey: ['indexing-api-tokens'], queryFn: ({ signal }) => get(`${s.API}/indexing/api-tokens`, s.apiTokens, signal) })
+}
 function useRepositoryWrite<T, R>(fn: (input: T) => Promise<R>) {
   const client = useQueryClient()
   return useMutation({
@@ -232,9 +235,10 @@ function useRepositoryWrite<T, R>(fn: (input: T) => Promise<R>) {
     },
   })
 }
-export const useRegisterRepository = () =>
-  useRepositoryWrite((input: { name: string; url: string }) => send('POST', `${s.API}/repositories`, input, s.registeredRepository))
-export const useDeleteRepository = () => useRepositoryWrite((id: string) => send('DELETE', `${s.API}/repositories/${enc(id)}`, undefined, s.empty))
+export const useRegisterRepository = () => useRepositoryWrite((input: s.RepositoryInput) => send('POST', `${s.API}/repositories`, input, s.registeredRepository))
+export const useUpdateRepository = () =>
+  useRepositoryWrite(({ id, input }: { id: string; input: s.RepositoryUpdate }) => send('PUT', `${s.API}/repositories/${enc(id)}`, input, s.repositoryEnvelope))
+export const useDeleteRepository = () => useRepositoryWrite((id: string) => send('DELETE', `${s.API}/repositories/${enc(id)}`, undefined, s.deletedRepository))
 export const useProbeRepository = () => useRepositoryWrite((id: string) => send('POST', `${s.API}/repositories/${enc(id)}/probe`, undefined, s.jobEnvelope))
 export const useConfirmProject = () =>
   useRepositoryWrite(({ id, project }: { id: string; project: { id: string; name: string } }) =>
@@ -245,6 +249,30 @@ export const useReindexBranch = () =>
   useRepositoryWrite(({ id, hash, force }: { id: string; hash: string; force: boolean }) =>
     send('POST', `${s.API}/repositories/${enc(id)}/branches/${enc(hash)}/reindex`, { force }, s.jobEnvelope),
   )
+export const usePruneBranch = () =>
+  useRepositoryWrite(({ id, hash }: { id: string; hash: string }) => send('POST', `${s.API}/repositories/${enc(id)}/branches/${enc(hash)}/prune`, undefined, s.jobEnvelope))
 export const useRotateWebhookSecret = () =>
   useRepositoryWrite((id: string) => send('POST', `${s.API}/repositories/${enc(id)}/webhook-secret`, undefined, s.webhookSecret))
+/** Create the webhook through the provider API (again). */
+export const useInstallWebhook = () => useRepositoryWrite((id: string) => send('POST', `${s.API}/repositories/${enc(id)}/webhook`, undefined, s.webhookEnvelope))
+export const useSetRepositoryToken = () =>
+  useRepositoryWrite(({ id, token }: { id: string; token: string }) => send('PUT', `${s.API}/repositories/${enc(id)}/api-token`, { token }, s.empty))
+export const useClearRepositoryToken = () => useRepositoryWrite((id: string) => send('DELETE', `${s.API}/repositories/${enc(id)}/api-token`, undefined, s.empty))
 export const useRetryJob = () => useRepositoryWrite((id: string) => send('POST', `${s.API}/indexing/jobs/${enc(id)}/retry`, undefined, s.jobEnvelope))
+
+/** Host tokens change where every repository on that host takes its token from. */
+function useApiTokenWrite<T>(fn: (input: T) => Promise<unknown>) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['indexing-api-tokens'] })
+      void client.invalidateQueries({ queryKey: ['repositories'] })
+    },
+  })
+}
+export const useSetApiToken = () =>
+  useApiTokenWrite(({ host, token, api_url }: { host: string; token: string; api_url?: string }) =>
+    send('PUT', `${s.API}/indexing/api-tokens/${enc(host)}`, { token, ...(api_url ? { api_url } : {}) }, s.empty),
+  )
+export const useDeleteApiToken = () => useApiTokenWrite((host: string) => send('DELETE', `${s.API}/indexing/api-tokens/${enc(host)}`, undefined, s.empty))

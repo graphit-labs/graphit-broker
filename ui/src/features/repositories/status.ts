@@ -5,3 +5,10 @@ export const STATUS_TONE = {
   active: 'success',
   disabled: 'neutral',
 } as const
+
+/** Badge tone for each webhook state. */
+export const WEBHOOK_TONE = {
+  active: 'success',
+  failed: 'danger',
+  manual: 'neutral',
+} as const

@@ -23,6 +23,10 @@ backend_test!(
     a_scan_queues_index_jobs_and_job_tokens_publish_as_the_bot,
     one_writer_per_branch_and_the_reaper_requeues_expired_leases,
     signed_webhooks_queue_one_coalesced_scan,
+    every_provider_verifies_and_rotation_keeps_a_grace_window,
+    webhooks_are_managed_through_the_provider_api,
+    retire_prune_reconcile_and_upgrades_follow_the_branches,
+    workers_lease_only_reachable_hosts_and_the_queue_is_capped,
 );
 
 const PROJECT: &str = "01J9ZQ6M3V8Y5G2K7T4R1N0P9A";
@@ -34,9 +38,21 @@ fn protector() -> WebhookSecretProtector {
     WebhookSecretProtector::new(Zeroizing::new(PEPPER.to_vec().into_boxed_slice())).unwrap()
 }
 async fn indexing(f: &Fixture) -> Indexing {
-    let config = IndexingConfig {
+    indexing_with(f, |_| {}).await
+}
+async fn indexing_with(f: &Fixture, edit: impl FnOnce(&mut IndexingConfig)) -> Indexing {
+    let mut config = IndexingConfig {
         bot_username: "graphit-indexer".into(),
-        allowed_hosts: vec!["github.com".into(), "git.example.com".into()],
+        allowed_hosts: [
+            "github.com",
+            "git.example.com",
+            "gitlab.com",
+            "bitbucket.org",
+            "bb.example.com",
+            "codeberg.org",
+        ]
+        .map(String::from)
+        .to_vec(),
         public_url: "https://broker.test".into(),
         job_timeout: Duration::from_secs(3600),
         lease_ttl: Duration::from_secs(60),
@@ -44,6 +60,11 @@ async fn indexing(f: &Fixture) -> Indexing {
         base_delay: Duration::from_secs(30),
         max_delay: Duration::from_secs(600),
         retain_snapshots: 3,
+        retire_grace: Duration::ZERO,
+        reconcile_interval: Duration::from_secs(3600),
+        rotation_grace: Duration::from_secs(3600),
+        max_queued_jobs: 1000,
+        bad_signatures_per_minute: 5,
         webhook_debounce: Duration::ZERO,
         min_scan_interval: Duration::ZERO,
         delivery_retention: Duration::from_secs(86400),
@@ -51,12 +72,22 @@ async fn indexing(f: &Fixture) -> Indexing {
         token_scopes: Vec::new(),
         routes: Arc::new(AdminGrantRoutes::new(["primary".to_owned()], "primary".into()).unwrap()),
     };
+    edit(&mut config);
     Indexing::start(f.control.clone(), config, protector())
         .await
         .unwrap()
 }
 /// A service identity `name` holding `indexing:work`, registered as worker `name`.
 async fn worker(f: &Fixture, indexing: &Indexing, name: &str) -> Principal {
+    worker_on(f, indexing, name, "1.0.0", &[]).await
+}
+async fn worker_on(
+    f: &Fixture,
+    indexing: &Indexing,
+    name: &str,
+    version: &str,
+    hosts: &[&str],
+) -> Principal {
     f.user(name, "service", &[]).await;
     let raw = format!("gb_sc_{name}");
     f.bearer(&raw, name, LOCAL_AUDIENCE, &[], Duration::from_secs(600))
@@ -68,11 +99,12 @@ async fn worker(f: &Fixture, indexing: &Indexing, name: &str) -> Principal {
             name,
             &WorkerRegistration {
                 hostname: format!("{name}.local"),
-                code_version: "1.0.0".into(),
+                code_version: version.into(),
                 capacity: 1,
                 active_jobs: 0,
                 ssh_public_keys: Vec::new(),
                 last_error_code: None,
+                hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
             },
         )
         .await
@@ -96,11 +128,36 @@ async fn workers(f: &Fixture, indexing: &Indexing, names: &[&str]) -> Vec<Princi
     }
     out
 }
+/// Grants `indexing:work` to the service identities `names` without registering them.
+async fn grant_workers(f: &Fixture, names: &[&str]) {
+    let rules: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            rule(
+                &format!("w{i}"),
+                "subject",
+                &format!("local|{}", subject(name)),
+                &["indexing:work"],
+                &["*"],
+            )
+        })
+        .collect();
+    f.grants(&rules).await;
+}
 fn request(worker: &str) -> LeaseRequest {
     LeaseRequest {
         worker_id: worker.into(),
         kinds: vec!["probe".into(), "scan".into(), "index".into()],
         wait_ms: 0,
+    }
+}
+async fn lease_any(indexing: &Indexing, principal: &Principal, worker: &str) -> Option<LeasedJob> {
+    let mut request = request(worker);
+    request.kinds.extend(["retire".into(), "prune".into()]);
+    match indexing.lease(principal, &request).await.unwrap() {
+        LeaseOutcome::Job(job) => Some(*job),
+        LeaseOutcome::Empty => None,
     }
 }
 async fn lease(indexing: &Indexing, principal: &Principal, worker: &str) -> Option<LeasedJob> {
@@ -128,6 +185,8 @@ async fn register(indexing: &Indexing) -> String {
                 url: "git@github.com:org/demo.git".into(),
                 provider: None,
                 branches: None,
+                api_url: None,
+                api_token: None,
             },
             "local|admin",
         )
@@ -535,6 +594,8 @@ async fn signed_webhooks_queue_one_coalesced_scan(backend: Backend) {
                 url: "git@github.com:org/demo.git".into(),
                 provider: None,
                 branches: None,
+                api_url: None,
+                api_token: None,
             },
             "local|admin",
         )
@@ -556,6 +617,7 @@ async fn signed_webhooks_queue_one_coalesced_scan(backend: Backend) {
                 indexing
                     .webhook(WebhookDelivery {
                         repository: &id,
+                        peer: None,
                         header: &header,
                         body,
                     })
@@ -635,12 +697,14 @@ async fn signed_webhooks_queue_one_coalesced_scan(backend: Backend) {
         .filter(|j| j.kind == "scan" && j.state == "queued")
         .collect();
     assert_eq!(scans.len(), 1);
-    // After rotation the old secret no longer verifies.
+    // After rotation the old secret still verifies during the grace window.
     let rotated = indexing.rotate_secret(&id).await.unwrap();
-    let error = deliver("push", "d6", push, secret.sign(push))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, "invalid_signature");
+    assert_eq!(
+        deliver("push", "d6", push, secret.sign(push))
+            .await
+            .unwrap(),
+        WebhookOutcome::Queued
+    );
     let fresh = broker_test_support_secret(&rotated.secret);
     assert_eq!(
         deliver("push", "d7", push, fresh.sign(push)).await.unwrap(),
@@ -661,4 +725,925 @@ impl Signer {
 }
 fn broker_test_support_secret(secret: &str) -> Signer {
     Signer(secret.to_owned())
+}
+
+/// Registers `url` as `provider` and pins it to `project` through a probe `worker` runs.
+async fn pinned(
+    indexing: &Indexing,
+    principal: &Principal,
+    worker: &str,
+    url: &str,
+    provider: Option<&str>,
+    project: &str,
+) -> (String, String) {
+    let registered = indexing
+        .register(
+            &RepositoryInput {
+                name: url.into(),
+                url: url.into(),
+                provider: provider.map(str::to_owned),
+                branches: None,
+                api_url: None,
+                api_token: None,
+            },
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    let id = registered.repository.id.clone();
+    let probe = lease(indexing, principal, worker).await.unwrap();
+    assert_eq!(
+        (probe.job.kind.as_str(), probe.repository.id.as_str()),
+        ("probe", id.as_str())
+    );
+    indexing
+        .complete(
+            principal,
+            &probe.job.id,
+            &done(
+                worker,
+                &probe,
+                json!({"default_branch":"main","marker":null}),
+            ),
+        )
+        .await
+        .unwrap();
+    indexing
+        .confirm_project(
+            &id,
+            &ProjectConfirmation {
+                id: project.into(),
+                name: "demo".into(),
+            },
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    (id, registered.webhook.secret)
+}
+async fn deliver(
+    indexing: &Indexing,
+    id: &str,
+    headers: Vec<(&'static str, String)>,
+    body: &[u8],
+) -> Result<WebhookOutcome, broker_control::Error> {
+    let header = move |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.clone())
+    };
+    indexing
+        .webhook(WebhookDelivery {
+            repository: id,
+            peer: Some("192.0.2.7".parse().unwrap()),
+            header: &header,
+            body,
+        })
+        .await
+}
+fn now_seconds() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+/// GitLab's signed webhooks: base64 HMAC of `id.timestamp.body`, `v1,` prefixed.
+fn standard_signature(secret: &str, id: &str, timestamp: i64, body: &[u8]) -> String {
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+    let mut mac = <Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(format!("{id}.{timestamp}.").as_bytes());
+    mac.update(body);
+    format!(
+        "v1,{}",
+        base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+    )
+}
+
+async fn every_provider_verifies_and_rotation_keeps_a_grace_window(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let indexing = indexing(&f).await;
+    let principal = workers(&f, &indexing, &["one"]).await.remove(0);
+    // GitLab: the plain token and a signed delivery both queue the (one) scan.
+    let (gitlab, secret) = pinned(
+        &indexing,
+        &principal,
+        "one",
+        "git@gitlab.com:group/sub/demo.git",
+        None,
+        PROJECT,
+    )
+    .await;
+    assert_eq!(
+        indexing.repository(&gitlab).await.unwrap().provider,
+        "gitlab"
+    );
+    let push: &[u8] = br#"{"object_kind":"push","ref":"refs/heads/main"}"#;
+    let token = |token: &str, id: &str| {
+        vec![
+            ("x-gitlab-token", token.to_owned()),
+            ("x-gitlab-event", "Push Hook".to_owned()),
+            ("idempotency-key", id.to_owned()),
+        ]
+    };
+    assert_eq!(
+        deliver(&indexing, &gitlab, token(&secret, "g1"), push)
+            .await
+            .unwrap(),
+        WebhookOutcome::Queued
+    );
+    let at = now_seconds();
+    let signed = |id: &str, at: i64| {
+        vec![
+            ("webhook-id", id.to_owned()),
+            ("webhook-timestamp", at.to_string()),
+            (
+                "webhook-signature",
+                standard_signature(&secret, id, at, push),
+            ),
+            ("x-gitlab-event", "Push Hook".to_owned()),
+        ]
+    };
+    assert_eq!(
+        deliver(&indexing, &gitlab, signed("msg_2", at), push)
+            .await
+            .unwrap(),
+        WebhookOutcome::Queued
+    );
+    assert_eq!(
+        deliver(&indexing, &gitlab, signed("msg_2", at), push)
+            .await
+            .unwrap(),
+        WebhookOutcome::Duplicate
+    );
+    // A stale timestamp is a bad signature (replay window).
+    assert_eq!(
+        deliver(&indexing, &gitlab, signed("msg_3", at - 3600), push)
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_signature"
+    );
+    let tag: &[u8] = br#"{"object_kind":"tag_push","ref":"refs/tags/v1"}"#;
+    let mut tag_push = token(&secret, "g4");
+    tag_push[1].1 = "Tag Push Hook".into();
+    assert_eq!(
+        deliver(&indexing, &gitlab, tag_push, tag).await.unwrap(),
+        WebhookOutcome::Ignored
+    );
+    let scans = indexing.jobs(Some(&gitlab), 50).await.unwrap();
+    assert_eq!(
+        scans
+            .iter()
+            .filter(|j| j.kind == "scan" && j.state == "queued")
+            .count(),
+        1
+    );
+
+    // Bitbucket Cloud and Data Center sign `X-Hub-Signature: sha256=…`.
+    let (cloud, cloud_secret) = pinned(
+        &indexing,
+        &principal,
+        "one",
+        "git@bitbucket.org:ws/demo.git",
+        None,
+        "01J9ZQ6M3V8Y5G2K7T4R1N0P9C",
+    )
+    .await;
+    let cloud_push: &[u8] =
+        br#"{"push":{"changes":[{"new":{"type":"branch","name":"main"},"old":null}]}}"#;
+    let hub = |secret: &str, body: &[u8], event: &str, id: (&'static str, &str)| {
+        vec![
+            (
+                "x-hub-signature",
+                broker_test_support_secret(secret).sign(body),
+            ),
+            ("x-event-key", event.to_owned()),
+            (id.0, id.1.to_owned()),
+        ]
+    };
+    assert_eq!(
+        deliver(
+            &indexing,
+            &cloud,
+            hub(
+                &cloud_secret,
+                cloud_push,
+                "repo:push",
+                ("x-request-uuid", "b1")
+            ),
+            cloud_push
+        )
+        .await
+        .unwrap(),
+        WebhookOutcome::Queued
+    );
+    let (dc, dc_secret) = pinned(
+        &indexing,
+        &principal,
+        "one",
+        "ssh://git@bb.example.com:7999/PROJ/demo.git",
+        Some("bitbucket_dc"),
+        "01J9ZQ6M3V8Y5G2K7T4R1N0P9D",
+    )
+    .await;
+    assert_eq!(
+        deliver(
+            &indexing,
+            &dc,
+            hub(
+                &dc_secret,
+                b"{}",
+                "diagnostics:ping",
+                ("x-request-id", "p1")
+            ),
+            b"{}"
+        )
+        .await
+        .unwrap(),
+        WebhookOutcome::Ignored
+    );
+    let refs: &[u8] = br#"{"changes":[{"ref":{"id":"refs/heads/main","displayId":"main","type":"BRANCH"},"type":"UPDATE"}]}"#;
+    assert_eq!(
+        deliver(
+            &indexing,
+            &dc,
+            hub(
+                &dc_secret,
+                refs,
+                "repo:refs_changed",
+                ("x-request-id", "d1")
+            ),
+            refs
+        )
+        .await
+        .unwrap(),
+        WebhookOutcome::Queued
+    );
+    // Gitea and Forgejo: a bare hex HMAC.
+    let (gitea, gitea_secret) = pinned(
+        &indexing,
+        &principal,
+        "one",
+        "git@codeberg.org:owner/demo.git",
+        None,
+        "01J9ZQ6M3V8Y5G2K7T4R1N0P9E",
+    )
+    .await;
+    let gitea_push: &[u8] = br#"{"ref":"refs/heads/main","after":"x"}"#;
+    let hex = broker_test_support_secret(&gitea_secret)
+        .sign(gitea_push)
+        .trim_start_matches("sha256=")
+        .to_owned();
+    assert_eq!(
+        deliver(
+            &indexing,
+            &gitea,
+            vec![
+                ("x-forgejo-signature", hex.clone()),
+                ("x-forgejo-event", "push".into()),
+                ("x-forgejo-delivery", "f1".into()),
+            ],
+            gitea_push
+        )
+        .await
+        .unwrap(),
+        WebhookOutcome::Queued
+    );
+    // A secret from another repository never verifies here.
+    assert_eq!(
+        deliver(
+            &indexing,
+            &gitea,
+            vec![
+                ("x-gitea-signature", "00".repeat(32)),
+                ("x-gitea-event", "push".into()),
+            ],
+            gitea_push
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "invalid_signature"
+    );
+
+    // Rotation: the previous secret verifies during the grace window, then not.
+    let rotated = indexing.rotate_secret(&gitlab).await.unwrap();
+    assert!(rotated.signing_token.unwrap().starts_with("whsec_"));
+    assert!(
+        indexing
+            .repository(&gitlab)
+            .await
+            .unwrap()
+            .webhook
+            .previous_secret_expires_at
+            .is_some()
+    );
+    assert_eq!(
+        deliver(&indexing, &gitlab, token(&secret, "g5"), push)
+            .await
+            .unwrap(),
+        WebhookOutcome::Queued
+    );
+    assert_eq!(
+        deliver(&indexing, &gitlab, token(&rotated.secret, "g6"), push)
+            .await
+            .unwrap(),
+        WebhookOutcome::Queued
+    );
+    let strict = indexing_with(&f, |c| c.rotation_grace = Duration::ZERO).await;
+    let again = strict.rotate_secret(&gitlab).await.unwrap();
+    assert_eq!(
+        deliver(&strict, &gitlab, token(&rotated.secret, "g7"), push)
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_signature"
+    );
+    assert_eq!(
+        deliver(&strict, &gitlab, token(&again.secret, "g8"), push)
+            .await
+            .unwrap(),
+        WebhookOutcome::Queued
+    );
+
+    // Bad signatures are limited per repository: past the limit even a good one waits.
+    for i in 0..5 {
+        let error = deliver(
+            &strict,
+            &gitea,
+            vec![("x-gitea-signature", format!("{i:064}"))],
+            b"{}",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_signature");
+    }
+    let limited = deliver(
+        &strict,
+        &gitea,
+        vec![
+            ("x-gitea-signature", hex),
+            ("x-gitea-event", "push".into()),
+            ("x-gitea-delivery", "f9".into()),
+        ],
+        gitea_push,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(limited.code, "rate_limited");
+    assert_eq!(limited.status().as_u16(), 429);
+}
+
+/// One request a fake provider API received.
+#[derive(Clone, Debug)]
+struct Call {
+    method: String,
+    path: String,
+    auth: String,
+    body: serde_json::Value,
+}
+/// A provider API on loopback: creating a hook answers its ID (`uuid` on Bitbucket Cloud's
+/// paths), deleting answers 204, and a token containing `bad` is refused with 401.
+async fn fake_provider() -> (String, Arc<std::sync::Mutex<Vec<Call>>>) {
+    use axum::{
+        body::Bytes,
+        http::{HeaderMap, Method, StatusCode, Uri},
+        response::IntoResponse,
+    };
+    let calls = Arc::new(std::sync::Mutex::new(Vec::<Call>::new()));
+    let recorded = calls.clone();
+    let app = axum::Router::new().fallback(
+        move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+            let calls = recorded.clone();
+            async move {
+                let auth = ["authorization", "private-token"]
+                    .iter()
+                    .find_map(|name| headers.get(*name))
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                let body = serde_json::from_slice(&body).unwrap_or(json!(null));
+                let mut calls = calls.lock().unwrap();
+                calls.push(Call {
+                    method: method.to_string(),
+                    path: uri.path().to_owned(),
+                    auth: auth.clone(),
+                    body,
+                });
+                let n = calls.len();
+                if auth.contains("bad") {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                if method == Method::DELETE {
+                    return StatusCode::NO_CONTENT.into_response();
+                }
+                let id = if uri.path().contains("/repositories/") {
+                    json!({"uuid": format!("{{hook-{n}}}")})
+                } else {
+                    json!({"id": n})
+                };
+                (StatusCode::CREATED, axum::Json(id)).into_response()
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}"), calls)
+}
+fn input(
+    url: &str,
+    provider: Option<&str>,
+    api_url: Option<String>,
+    token: Option<&str>,
+) -> RepositoryInput {
+    RepositoryInput {
+        name: url.into(),
+        url: url.into(),
+        provider: provider.map(str::to_owned),
+        branches: None,
+        api_url,
+        api_token: token.map(str::to_owned),
+    }
+}
+
+async fn webhooks_are_managed_through_the_provider_api(backend: Backend) {
+    use broker_control::indexing::ApiTokenInput;
+    let f = Fixture::new(backend).await;
+    let indexing = indexing(&f).await;
+    let (api, calls) = fake_provider().await;
+    let last = || calls.lock().unwrap().last().cloned().unwrap();
+    // A host default token: GitLab hooks are created with a signing token.
+    indexing
+        .set_api_token(
+            "GitLab.com",
+            &ApiTokenInput {
+                token: "glpat-default".into(),
+                api_url: Some(format!("{api}/api/v4/")),
+            },
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    assert_eq!(indexing.api_tokens().await.unwrap()[0].host, "gitlab.com");
+    let gitlab = indexing
+        .register(
+            &input("git@gitlab.com:group/sub/demo.git", None, None, None),
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    let webhook = &gitlab.repository.webhook;
+    assert_eq!(
+        (
+            webhook.state.as_str(),
+            webhook.hook_id.as_deref(),
+            webhook.token
+        ),
+        ("active", Some("1"), "host")
+    );
+    let call = last();
+    assert_eq!(
+        (call.method.as_str(), call.path.as_str(), call.auth.as_str()),
+        (
+            "POST",
+            "/api/v4/projects/group%2Fsub%2Fdemo/hooks",
+            "glpat-default"
+        )
+    );
+    assert_eq!(call.body["url"], gitlab.webhook.url);
+    assert_eq!(call.body["push_events"], true);
+    assert_eq!(
+        call.body["signing_token"],
+        gitlab.webhook.signing_token.clone().unwrap()
+    );
+
+    // A repository's own token and API base: GitHub, Bearer, the secret in the body.
+    let github = indexing
+        .register(
+            &input(
+                "git@github.com:org/demo.git",
+                None,
+                Some(api.clone()),
+                Some("ghp_repo"),
+            ),
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    let id = github.repository.id.clone();
+    assert_eq!(github.repository.webhook.state, "active");
+    assert_eq!(github.repository.webhook.token, "repository");
+    let call = last();
+    assert_eq!(
+        (call.method.as_str(), call.path.as_str(), call.auth.as_str()),
+        ("POST", "/repos/org/demo/hooks", "Bearer ghp_repo")
+    );
+    assert_eq!(call.body["config"]["secret"], github.webhook.secret);
+    assert_eq!(call.body["events"], json!(["push", "create", "delete"]));
+    let created = github.repository.webhook.hook_id.clone().unwrap();
+    // Rotation recreates the hook with the new secret, then deletes only the old one.
+    let rotated = indexing.rotate_secret(&id).await.unwrap();
+    let recent: Vec<Call> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .take(2)
+        .cloned()
+        .collect();
+    assert_eq!(recent[1].method, "POST");
+    assert_eq!(recent[1].body["config"]["secret"], rotated.secret);
+    assert_eq!(
+        (recent[0].method.as_str(), recent[0].path.clone()),
+        ("DELETE", format!("/repos/org/demo/hooks/{created}"))
+    );
+    let replacement = indexing
+        .repository(&id)
+        .await
+        .unwrap()
+        .webhook
+        .hook_id
+        .unwrap();
+    assert_ne!(replacement, created);
+
+    // Bitbucket Cloud: an Atlassian API token goes over Basic; the hook ID is its UUID.
+    let cloud = indexing
+        .register(
+            &input(
+                "git@bitbucket.org:ws/demo.git",
+                None,
+                Some(api.clone()),
+                Some("me@example.com:atat"),
+            ),
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    let call = last();
+    assert_eq!(call.path, "/repositories/ws/demo/hooks");
+    assert!(call.auth.starts_with("Basic "), "{}", call.auth);
+    assert_eq!(call.body["events"], json!(["repo:push"]));
+    assert!(
+        cloud
+            .repository
+            .webhook
+            .hook_id
+            .as_deref()
+            .unwrap()
+            .starts_with("{hook-")
+    );
+
+    // Bitbucket Data Center and a refused token: `failed`, then a retry with a good token.
+    let dc = indexing
+        .register(
+            &input(
+                "ssh://git@bb.example.com:7999/PROJ/demo.git",
+                Some("bitbucket_dc"),
+                Some(api.clone()),
+                Some("bad-token"),
+            ),
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    assert_eq!(last().path, "/projects/PROJ/repos/demo/webhooks");
+    let failed = &dc.repository.webhook;
+    assert_eq!(failed.state, "failed");
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with("api_token_denied")
+    );
+    indexing
+        .set_repository_token(&dc.repository.id, Some("good-token"))
+        .await
+        .unwrap();
+    let retried = indexing.install_webhook(&dc.repository.id).await.unwrap();
+    assert_eq!((retried.state.as_str(), retried.error), ("active", None));
+    assert_eq!(last().body["configuration"]["secret"], dc.webhook.secret);
+
+    // Gitea/Forgejo: `Authorization: token …`.
+    indexing
+        .register(
+            &input(
+                "git@codeberg.org:owner/demo.git",
+                None,
+                Some(api.clone()),
+                Some("gt"),
+            ),
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (last().path.as_str(), last().auth.as_str()),
+        ("/repos/owner/demo/hooks", "token gt")
+    );
+
+    // Without a token, or for the generic sender, the setup stays manual.
+    let before = calls.lock().unwrap().len();
+    let manual = indexing
+        .register(
+            &input("git@git.example.com:org/manual.git", None, None, None),
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    assert_eq!(manual.repository.webhook.state, "manual");
+    assert_eq!(calls.lock().unwrap().len(), before);
+
+    // Removing the repository deletes exactly its hook.
+    let (outcome, error) = indexing.delete_repository(&id).await.unwrap();
+    assert_eq!((outcome.as_str(), error), ("deleted", None));
+    let call = last();
+    assert_eq!(
+        (call.method.as_str(), call.path.clone()),
+        ("DELETE", format!("/repos/org/demo/hooks/{replacement}"))
+    );
+    assert_eq!(
+        indexing
+            .delete_repository(&manual.repository.id)
+            .await
+            .unwrap()
+            .0,
+        "manual"
+    );
+    assert_eq!(calls.lock().unwrap().len(), before + 1);
+
+    // Tokens are refused for hosts outside the allowlist and API bases must be HTTPS.
+    let token = |api_url: Option<&str>| ApiTokenInput {
+        token: "t".into(),
+        api_url: api_url.map(str::to_owned),
+    };
+    assert_eq!(
+        indexing
+            .set_api_token("evil.example", &token(None), "local|admin")
+            .await
+            .unwrap_err()
+            .code,
+        "host_not_allowed"
+    );
+    assert_eq!(
+        indexing
+            .set_api_token(
+                "github.com",
+                &token(Some("http://github.example/api")),
+                "local|admin"
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_api_url"
+    );
+    indexing.delete_api_token("gitlab.com").await.unwrap();
+    assert!(indexing.api_tokens().await.unwrap().is_empty());
+}
+
+fn branch_status(branches: &[broker_control::indexing::BranchView], name: &str) -> Option<String> {
+    branches
+        .iter()
+        .find(|b| b.name == name)
+        .map(|b| b.status.clone())
+}
+async fn complete_ok(
+    indexing: &Indexing,
+    principal: &Principal,
+    worker: &str,
+    job: &LeasedJob,
+    result: serde_json::Value,
+) {
+    indexing
+        .complete(principal, &job.job.id, &done(worker, job, result))
+        .await
+        .unwrap();
+}
+fn published(branch: &str, version: &str) -> serde_json::Value {
+    json!({"branch_status":"indexed","publications":[
+        {"type":"knowledge","id":format!("branch/{branch}"),"version":version,"status":"published"},
+        {"type":"ast","id":format!("branch/{branch}"),"version":version,"status":"published"}]})
+}
+
+async fn retire_prune_reconcile_and_upgrades_follow_the_branches(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let indexing = indexing(&f).await;
+    grant_workers(&f, &["one", "two"]).await;
+    let one = worker_on(&f, &indexing, "one", "1.0.0", &[]).await;
+    let id = active(&f, &indexing, &one, "one").await;
+    let marked = json!({"id":PROJECT,"ephemeral":false});
+    let scan = lease(&indexing, &one, "one").await.unwrap();
+    complete_ok(
+        &indexing,
+        &one,
+        "one",
+        &scan,
+        json!({"default_branch":"main","branches":[
+        {"name":"main","sha":SHA_A,"marker":marked},
+        {"name":"feature/x","sha":SHA_B,"marker":marked},
+        {"name":"feature/y","sha":SHA_B,"marker":marked},
+        {"name":"plain","sha":SHA_B,"marker":null}]}),
+    )
+    .await;
+    // main's retention failed: a prune job is queued for it.
+    let main = lease(&indexing, &one, "one").await.unwrap();
+    assert_eq!(main.branch.as_deref(), Some("main"));
+    let mut result = published("main", "aaaaaaaaaaaa");
+    result["prune_error"] = json!("unpublish_failed");
+    complete_ok(&indexing, &one, "one", &main, result).await;
+    for _ in 0..2 {
+        let feature = lease(&indexing, &one, "one").await.unwrap();
+        let branch = feature.branch.clone().unwrap();
+        complete_ok(
+            &indexing,
+            &one,
+            "one",
+            &feature,
+            published(&branch, "bbbbbbbbbbbb"),
+        )
+        .await;
+    }
+    let prune = lease_any(&indexing, &one, "one").await.unwrap();
+    assert_eq!(
+        (prune.job.kind.as_str(), prune.branch.as_deref()),
+        ("prune", Some("main"))
+    );
+    let publication = prune.publication.clone().unwrap();
+    assert_eq!(
+        (
+            publication.artifact_id.as_str(),
+            publication.version.as_str(),
+            publication.retain
+        ),
+        ("branch/main", "", 3)
+    );
+    assert!(prune.token.is_some() && prune.commit.is_none());
+    complete_ok(
+        &indexing,
+        &one,
+        "one",
+        &prune,
+        json!({"unpublished":[
+        {"type":"ast","version":"000000000000"}]}),
+    )
+    .await;
+
+    // feature/x lost its marker and feature/y was deleted: both are retired; plain, never
+    // published, is forgotten once gone.
+    indexing.scan(&id, "local|admin").await.unwrap();
+    let scan = lease(&indexing, &one, "one").await.unwrap();
+    complete_ok(
+        &indexing,
+        &one,
+        "one",
+        &scan,
+        json!({"default_branch":"main","branches":[
+        {"name":"main","sha":SHA_A,"marker":marked},
+        {"name":"feature/x","sha":SHA_A,"marker":null}]}),
+    )
+    .await;
+    let branches = indexing.branches(&id).await.unwrap();
+    assert_eq!(branch_status(&branches, "main").as_deref(), Some("indexed"));
+    assert_eq!(
+        branch_status(&branches, "feature/x").as_deref(),
+        Some("no_marker")
+    );
+    assert_eq!(
+        branch_status(&branches, "feature/y").as_deref(),
+        Some("deleted")
+    );
+    assert_eq!(branch_status(&branches, "plain"), None);
+    assert!(
+        lease(&indexing, &one, "one").await.is_none(),
+        "main is current"
+    );
+    let mut retired = Vec::new();
+    while let Some(job) = lease_any(&indexing, &one, "one").await {
+        assert_eq!(job.job.kind, "retire");
+        assert!(job.token.is_some());
+        retired.push(job.branch.clone().unwrap());
+        complete_ok(&indexing, &one, "one", &job, json!({"unpublished":[
+            {"type":"knowledge","version":"bbbbbbbbbbbb"},{"type":"ast","version":"bbbbbbbbbbbb"}]}))
+        .await;
+    }
+    retired.sort();
+    assert_eq!(retired, ["feature/x", "feature/y"]);
+    let branches = indexing.branches(&id).await.unwrap();
+    let x = branches.iter().find(|b| b.name == "feature/x").unwrap();
+    assert_eq!(
+        (x.ast_version.as_deref(), x.indexed_sha.as_deref()),
+        (None, None)
+    );
+    assert_eq!(branch_status(&branches, "feature/y"), None);
+
+    // The reconcile scans only repositories not scanned within the interval.
+    assert_eq!(indexing.reconcile().await.unwrap(), 0);
+    let eager = indexing_with(&f, |c| c.reconcile_interval = Duration::ZERO).await;
+    assert_eq!(eager.reconcile().await.unwrap(), 1);
+    let queued = indexing.jobs(Some(&id), 50).await.unwrap();
+    let reconcile = queued
+        .iter()
+        .find(|j| j.kind == "scan" && j.state == "queued")
+        .unwrap();
+    assert_eq!(reconcile.trigger, "reconcile");
+
+    // A newer worker rebuilds what an older indexer built.
+    let two = worker_on(&f, &indexing, "two", "2.0.0", &[]).await;
+    let scan = lease(&indexing, &two, "two").await.unwrap();
+    assert_eq!(scan.job.kind, "scan");
+    complete_ok(
+        &indexing,
+        &two,
+        "two",
+        &scan,
+        json!({"default_branch":"main","branches":[
+        {"name":"main","sha":SHA_A,"marker":marked}]}),
+    )
+    .await;
+    let rebuild = lease(&indexing, &two, "two").await.unwrap();
+    assert_eq!(
+        (
+            rebuild.job.kind.as_str(),
+            rebuild.branch.as_deref(),
+            rebuild.commit.as_deref()
+        ),
+        ("index", Some("main"), Some(SHA_A))
+    );
+    complete_ok(
+        &indexing,
+        &two,
+        "two",
+        &rebuild,
+        published("main", "aaaaaaaaaaaa"),
+    )
+    .await;
+    indexing.scan(&id, "local|admin").await.unwrap();
+    let scan = lease(&indexing, &two, "two").await.unwrap();
+    complete_ok(
+        &indexing,
+        &two,
+        "two",
+        &scan,
+        json!({"default_branch":"main","branches":[
+        {"name":"main","sha":SHA_A,"marker":marked}]}),
+    )
+    .await;
+    assert!(lease_any(&indexing, &two, "two").await.is_none());
+}
+
+async fn workers_lease_only_reachable_hosts_and_the_queue_is_capped(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let indexing = indexing_with(&f, |c| c.max_queued_jobs = 2).await;
+    grant_workers(&f, &["near", "far"]).await;
+    let near = worker_on(&f, &indexing, "near", "1.0.0", &["github.com"]).await;
+    let far = worker_on(&f, &indexing, "far", "1.0.0", &["git.example.com"]).await;
+    register(&indexing).await;
+    assert!(lease(&indexing, &far, "far").await.is_none());
+    let probe = lease(&indexing, &near, "near").await.unwrap();
+    assert_eq!(probe.repository.url, "git@github.com:org/demo.git");
+    for name in ["a", "b"] {
+        indexing
+            .register(
+                &input(
+                    &format!("git@git.example.com:org/{name}.git"),
+                    None,
+                    None,
+                    None,
+                ),
+                "local|admin",
+            )
+            .await
+            .unwrap();
+    }
+    // Two probes are queued: a third registration is refused and leaves nothing behind.
+    let error = indexing
+        .register(
+            &input("git@git.example.com:org/c.git", None, None, None),
+            "local|admin",
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "queue_full");
+    assert_eq!(indexing.repositories().await.unwrap().len(), 3);
+    assert!(lease(&indexing, &near, "near").await.is_none());
+    let other = lease(&indexing, &far, "far").await.unwrap();
+    assert!(other.repository.url.starts_with("git@git.example.com:"));
+    // The workers panel: hosts, held jobs and the queue's counters.
+    let (workers, queue) = indexing.workers().await.unwrap();
+    let near_view = workers.iter().find(|w| w.worker_id == "near").unwrap();
+    assert_eq!(near_view.hosts, ["github.com"]);
+    assert_eq!(near_view.jobs.len(), 1);
+    assert_eq!(near_view.jobs[0].kind, "probe");
+    assert!(near_view.online);
+    assert_eq!(
+        (queue.queued, queue.leased, queue.max_queued_jobs),
+        (1, 2, 2)
+    );
 }

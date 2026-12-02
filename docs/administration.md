@@ -97,17 +97,25 @@ roles from the list of admin actions; the built-in `admin` and `user` roles are 
 Git repositories the Broker keeps indexed (`repositories.read`; changes need
 `repositories.write`). See [repository indexing](indexing.md).
 
-- **Register** an SSH URL. Copy the webhook URL and secret into the Git host: the secret is
-  shown only once.
-- **Workers** lists the connected Graphit Code workers and their SSH key fingerprints:
-  authorize those keys on the Git host. With no worker, jobs wait in the queue.
+- **Register** an SSH URL, choosing the provider (GitHub, GitLab, Bitbucket Cloud or Data
+  Center, Gitea / Forgejo, or generic). With a provider API token the Broker creates the
+  webhook itself; otherwise copy the webhook URL and secret into the Git host: the secret is
+  shown only once. The repository shows its webhook as *active*, *failed* (with a retry) or
+  *manual*.
+- **API tokens** holds one default provider token per Git host (write-only), with the minimal
+  permission each provider needs; a repository can use its own token instead.
+- **Workers** lists the connected Graphit Code workers: health, version, SSH key fingerprints
+  (authorize those keys on the Git host), the hosts each can reach, the jobs each holds, and the
+  queue's counters. With no worker, jobs wait in the queue.
 - Open a repository to **confirm the project** a worker found in the default branch's
   `.graphit/project.json`, then follow its **branches** (head, published snapshot as
   `main@<sha12>`, status) and **jobs** (with error codes such as `git_auth_failed` or
   `host_key_unknown`).
-- **Scan now**, **Reindex** a branch, **Retry** a failed job, **Rotate** the webhook secret or
-  **Delete** the repository. Deleting stops indexing and removes the repository's managed grant;
-  published snapshots stay in the Hub.
+- **Edit** the name, branch filters, the branch cap or the API URL, or disable the repository.
+- **Scan now**, **Reindex** a branch, **Apply retention** to a branch, **Retry** a failed job,
+  **Rotate** the webhook secret (the old one keeps working for a grace window) or **Delete** the
+  repository. Deleting stops indexing, removes the repository's managed grant and its managed
+  webhook; published snapshots stay in the Hub.
 
 The grant each confirmed repository gets (`indexing-<repository>`) appears in **Access** but
 cannot be edited there.
@@ -174,16 +182,20 @@ only. All paths are under `/admin/api/v1/`.
 | `POST local-users/{username}/credentials` | `users.write` | Issue one: `{"scopes":[...],"expires_in":SECONDS}` |
 | `DELETE local-users/{username}/credentials/{id}` | `users.write` | Revoke one |
 | `GET agent-instructions`, `PUT agent-instructions` | `configuration.read`, `admin` | Read or replace the override collection |
-| `GET repositories`, `POST repositories` | `repositories.read`, `repositories.write` | List or register repositories: `{"name","url","provider?","branches?":{"include","exclude","max"}}`. Registering answers the webhook `{"url","secret","signature_header"}` once and queues a probe |
-| `GET repositories/{id}`, `DELETE repositories/{id}` | `repositories.read`, `repositories.write` | Repository with its branches and newest jobs; delete it with its jobs and managed grant |
+| `GET repositories`, `POST repositories` | `repositories.read`, `repositories.write` | List or register repositories: `{"name","url","provider?","branches?":{"include","exclude","max"},"api_url?","api_token?"}`; `provider` is `github`, `gitlab`, `bitbucket_cloud`, `bitbucket_dc`, `gitea` (Gitea and Forgejo) or `generic`. Registering answers the webhook `{"url","secret","signature_header","signing_token?"}` once, creates the webhook through the provider API when a token applies, and queues a probe |
+| `GET repositories/{id}`, `PUT repositories/{id}`, `DELETE repositories/{id}` | `repositories.read`, `repositories.write` | Repository (with its `webhook` state: `active`, `failed` or `manual`), its branches and newest jobs; edit `{"name?","branches?","enabled?","api_url?"}` (changed filters queue a scan); delete it with its jobs, managed grant and managed hook: `{"webhook":{"state":"deleted\|manual\|delete_failed","error"}}` |
+| `POST repositories/{id}/webhook` | `repositories.write` | Create (or retry) the webhook through the provider API: `{"webhook"}` |
+| `PUT repositories/{id}/api-token`, `DELETE repositories/{id}/api-token` | `repositories.write` | Set `{"token"}` or clear the repository's own provider API token |
+| `GET indexing/api-tokens`, `PUT indexing/api-tokens/{host}`, `DELETE indexing/api-tokens/{host}` | `repositories.read`, `repositories.write` | Default provider API tokens per allowed host: list (never the token), set `{"token","api_url?"}`, remove |
 | `POST repositories/{id}/probe` | `repositories.write` | Probe the default branch again |
 | `PUT repositories/{id}/project` | `repositories.write` | Confirm and pin the project `{"id","name"}`; creates the bot's managed grant and queues a scan |
-| `POST repositories/{id}/webhook-secret` | `repositories.write` | Rotate the secret; the new one is returned once and the old one stops working |
+| `POST repositories/{id}/webhook-secret` | `repositories.write` | Rotate the secret; the new one is returned once, the old one keeps verifying for `webhook.rotation_grace`, and a managed hook is recreated with the new one |
+| `POST repositories/{id}/branches/{hash}/prune` | `repositories.write` | Queue retention for one branch |
 | `GET repositories/{id}/branches` | `repositories.read` | Branch heads, snapshots and statuses |
 | `POST repositories/{id}/scan`, `POST repositories/{id}/branches/{hash}/reindex` | `repositories.write` | Re-run; reindex takes `{"force":true}` to rebuild a published commit |
 | `GET indexing/jobs?repository=ID&limit=N`, `GET indexing/jobs/{id}` | `repositories.read` | Job history; one job with its log tail |
 | `POST indexing/jobs/{id}/cancel`, `POST indexing/jobs/{id}/retry` | `repositories.write` | Cancel a queued or running job; queue a finished one again |
-| `GET indexing/workers` | `repositories.read` | Workers, their heartbeat, version and SSH key fingerprints |
+| `GET indexing/workers` | `repositories.read` | Workers (heartbeat, online, version, SSH key fingerprints, reachable `hosts`, held `jobs`) and the `queue` counters (`queued`, `leased`, `failed_24h`, `max_queued_jobs`) |
 
 A user document:
 

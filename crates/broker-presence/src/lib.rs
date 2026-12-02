@@ -61,4 +61,4 @@ mod hub_catalog;
 pub use hub_catalog::{HubCatalogHttpConfig, hub_catalog_router};
 
 mod indexing;
-pub use indexing::{IndexingHttpConfig, indexing_router};
+pub use indexing::{IndexingHttpConfig, PeerAddr, indexing_router};

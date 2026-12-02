@@ -9,6 +9,8 @@
 //! fencing token, `pending_key` coalesces queued jobs and `running_key` allows one leased
 //! job per repository scan or per branch.
 mod admin;
+mod hooks;
+mod provider_api;
 mod queue;
 pub mod repo_url;
 mod tokens;
@@ -16,8 +18,9 @@ mod webhook;
 pub mod wire;
 
 pub use admin::{
-    BranchView, JobView, ProjectConfirmation, RegisteredRepository, RepositoryInput,
-    RepositoryView, WebhookSecretView, WorkerView,
+    ApiTokenInput, ApiTokenView, BranchView, JobView, ProjectConfirmation, QueueView,
+    RegisteredRepository, RepositoryInput, RepositoryUpdate, RepositoryView, WebhookSecretView,
+    WebhookView, WorkerJobView, WorkerView,
 };
 pub use queue::{CompleteOutcome, LeaseOutcome};
 pub use webhook::{WebhookDelivery, WebhookOutcome};
@@ -25,7 +28,10 @@ pub use webhook::{WebhookDelivery, WebhookOutcome};
 use crate::{AdminGrantRoutes, Control, error::Error};
 use broker_security::WebhookSecretProtector;
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::AtomicU32},
+    time::Duration,
+};
 use tokio::sync::Notify;
 
 /// Deployment settings for indexing; the server prepares them from `indexing:`.
@@ -42,6 +48,16 @@ pub struct IndexingConfig {
     pub base_delay: Duration,
     pub max_delay: Duration,
     pub retain_snapshots: u32,
+    /// How long a branch that was deleted or lost its marker keeps its snapshots.
+    pub retire_grace: Duration,
+    /// Every pinned repository is scanned at least this often (lost webhooks).
+    pub reconcile_interval: Duration,
+    /// How long the previous webhook secret still verifies after a rotation.
+    pub rotation_grace: Duration,
+    /// Queued jobs above this are refused (coalescing still answers).
+    pub max_queued_jobs: u64,
+    /// Bad signatures allowed per repository per minute; three times this per sender.
+    pub bad_signatures_per_minute: u32,
     pub webhook_debounce: Duration,
     pub min_scan_interval: Duration,
     /// Deliveries older than this are pruned.
@@ -61,6 +77,10 @@ pub struct Indexing {
     secrets: WebhookSecretProtector,
     /// Wakes long-polling leases when a job is queued in this process.
     wake: Notify,
+    /// Bad signatures in the current minute, per `repository:<id>` and `ip:<address>`.
+    bad_signatures: moka::sync::Cache<String, Arc<AtomicU32>>,
+    /// Calls the Git providers' APIs to manage webhooks; never follows redirects.
+    http: reqwest::Client,
 }
 broker_security::redacted!(Indexing);
 
@@ -77,15 +97,26 @@ impl Indexing {
             || config.job_timeout < config.lease_ttl
             || config.max_attempts == 0
             || config.token_audience.trim().is_empty()
+            || config.max_queued_jobs == 0
+            || config.bad_signatures_per_minute == 0
         {
             return Err(Error::configuration());
         }
         tokens::ensure_bot(&control, &config.bot_username).await?;
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| Error::configuration())?;
         Ok(Self {
             control,
             config,
             secrets,
             wake: Notify::new(),
+            bad_signatures: moka::sync::Cache::builder()
+                .max_capacity(10_000)
+                .time_to_live(Duration::from_secs(60))
+                .build(),
+            http,
         })
     }
     pub fn config(&self) -> &IndexingConfig {
