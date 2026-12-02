@@ -282,12 +282,7 @@ impl Indexing {
         requested_by: &str,
     ) -> Result<(), Error> {
         let host = host.trim().to_ascii_lowercase();
-        if !self
-            .config
-            .allowed_hosts
-            .iter()
-            .any(|allowed| *allowed == host)
-        {
+        if !self.config.allowed_hosts.contains(&host) {
             return Err(Error::invalid(
                 "host_not_allowed",
                 "This host is not in indexing.allowed_hosts",
