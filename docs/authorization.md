@@ -100,9 +100,31 @@ checks for that level of work; **AI search** adds `embeddings` and `rerank`.
 | Contribute | Read, plus `task:write`, `memory:write`, `knowledge:write`, `ast:write`, `presence:publish` | `read`, `write` |
 | Maintain | Same capabilities as Contribute | `read`, `write`, `publish`, `delete` |
 
-Presets that include `s3` need a configured storage route. **Advanced** exposes every field
+Storage is checked only against the grant being saved: a grant with storage capabilities and no
+route needs `storage.default_route` when the Broker has storage routes, and while the Broker has
+no storage at all its storage capabilities are inert, so a preset (with or without AI) saves
+either way. A grant written earlier that no longer fits the storage configuration (a managed
+grant, or one made before storage changed) never blocks saving another grant: a grant that only
+gives `embeddings` and `rerank` does not depend on storage. **Advanced** exposes every field
 above. Grants that match no preset are shown as **Custom** and can be upgraded to the nearest
 preset after reviewing the difference.
+
+### A Graphit Code server
+
+A shared Graphit Code server (the web UI and MCP for a team) signs in with a **service
+credential** so that it stays signed in: create a service identity under **People & services**
+(for example `graphit-server`), issue it a token, and give it one grant for user
+`graphit-server` on all projects (`*`) with what the server uses:
+
+```json
+{"id":"graphit-server","name":"Graphit Code server","access":"user","principal":"graphit-server",
+ "capabilities":["embeddings","rerank","hub","s3","presence:read","presence:publish"],
+ "projects":["*"],"s3_operations":["read","write","publish"]}
+```
+
+Its indexes are then embedded through the Broker, and everyone who signs in to the server
+through the Broker searches them fully. People's own grants still decide which projects each of
+them sees. Drop `s3` when the Broker has no storage, and `rerank` when it serves none.
 
 ## Storage credentials
 
@@ -162,7 +184,9 @@ between callers, but each caller still needs the grant.
 
 ## Presence
 
-Publishing an instance's inventory or live state needs `presence:publish` on every project
+Broker access tokens and, under `presence.authentication.type: broker_jwt`, service credentials
+of the API audience (a Graphit Code server's) are accepted. Publishing an instance's inventory or
+live state needs `presence:publish` on every project
 that instance registers. Reading needs `presence:read` on the project, and a subscriber only
 sees publishers who also still hold their grants. An empty inventory needs a grant that covers
 all projects.

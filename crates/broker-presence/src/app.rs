@@ -45,7 +45,10 @@ pub struct AdminHttp {
 }
 /// Instance inventory and the realtime socket.
 pub struct PresenceHttp {
-    /// Local opaque bearers for this audience instead of Broker JWTs.
+    /// Broker JWTs are accepted.
+    pub native: bool,
+    /// Local opaque bearers of this audience are accepted: the Broker API audience beside
+    /// JWTs (service credentials of signed-in installations), or another one instead of them.
     pub local_audience: Option<String>,
     pub publish: InventoryPublishConfig,
     pub realtime: RealtimeHttpConfig,
@@ -93,9 +96,18 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
         }
         None => Router::new(),
     };
+    let identity = crate::identity_router(
+        control.clone(),
+        crate::IdentityHttpConfig {
+            audience: storage.credentials.audience.clone(),
+            request_timeout: storage.credentials.request_timeout,
+        },
+    )?
+    .reset_fallback();
     let mut app =
         crate::storage_credentials_router(control.clone(), storage.service, storage.credentials)?
             .merge(catalog)
+            .merge(identity)
             .merge(crate::upstream_login_router(
                 control.clone(),
                 upstream_login,
@@ -211,6 +223,7 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
             .merge(
                 crate::inventory_router(
                     control.clone(),
+                    presence.native,
                     presence.local_audience.clone(),
                     presence.publish,
                 )?
@@ -218,6 +231,7 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
             )
             .merge(crate::realtime_router(
                 control,
+                presence.native,
                 presence.local_audience,
                 presence.realtime,
                 presence.hub,

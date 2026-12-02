@@ -146,6 +146,7 @@ async fn project_access_answers_for_the_exact_module_and_project(backend: Backen
 fn routes(f: &Fixture, local: Option<&str>) -> axum::Router {
     inventory_router(
         f.control.clone(),
+        local.is_none(),
         local.map(Into::into),
         InventoryPublishConfig {
             required_scopes: vec!["presence:publish".into()],

@@ -474,11 +474,10 @@ async fn grant_writes_bump_the_revision_and_validate_the_rules(backend: Backend)
         snapshot.rules()[0].capabilities(),
         ["memory:read", "task:read"]
     );
-    // Invalid rules and storage grants without a route are refused before commit.
+    // Invalid rules are refused before commit.
     for invalid in [
         grant("bad", "user", &["task:read"]),
         grant("bad", "authenticated", &[]),
-        grant("bad", "authenticated", &["s3"]),
     ] {
         assert_eq!(
             c.write_grant(AdminGrantRequest::Create(&invalid), &routes)
@@ -489,6 +488,42 @@ async fn grant_writes_bump_the_revision_and_validate_the_rules(backend: Backend)
         );
     }
     assert_eq!(c.grants().await.unwrap().revision(), before + 2);
+    // Without any storage route the Broker serves no storage: a storage capability is inert and
+    // does not stop the grant (a preset with AI saves while storage is off).
+    let preset = grant(
+        "preset",
+        "authenticated",
+        &["embeddings", "hub", "rerank", "s3"],
+    );
+    c.write_grant(AdminGrantRequest::Create(&preset), &routes)
+        .await
+        .unwrap();
+    // With routes but no default, a new storage grant must name one. A grant written earlier
+    // that no longer fits the storage configuration does not block other grants: an
+    // `embeddings` grant saves beside it.
+    let routed = AdminGrantRoutes::new(["primary".to_owned()], String::new()).unwrap();
+    let storage = grant("storage", "authenticated", &["s3"]);
+    let refused = c
+        .write_grant(AdminGrantRequest::Create(&storage), &routed)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "invalid_grant");
+    let models = grant("models", "user", &["embeddings", "rerank"]);
+    let models = AdminGrantInput {
+        principal: "graphit-server".into(),
+        ..models
+    };
+    let snapshot = c
+        .write_grant(AdminGrantRequest::Create(&models), &routed)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.rules().len(), 3);
+    c.write_grant(AdminGrantRequest::Delete { id: "preset" }, &routes)
+        .await
+        .unwrap();
+    c.write_grant(AdminGrantRequest::Delete { id: "models" }, &routes)
+        .await
+        .unwrap();
     let snapshot = c
         .write_grant(AdminGrantRequest::Delete { id: "read" }, &routes)
         .await

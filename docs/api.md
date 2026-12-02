@@ -42,6 +42,7 @@ include tokens, provider responses or secrets.
 | | `/oauth/*` | `oidc` | OAuth and OIDC endpoints, see [authentication](authentication.md#endpoints) |
 | POST | `/v1/s3/credentials` | `storage` | Temporary S3 credentials |
 | GET | `/v1/hub/catalog/projects` | `storage` | Projects visible to the caller |
+| GET | `/v1/identity` | always | Who the bearer names: checks a service credential |
 | POST | `/v1/project/access/authorize` | `project_access` | Check one project permission |
 | POST | `/v1/embeddings` | `services.embeddings` | Embeddings |
 | POST | `/v1/rerank` | `services.rerank` | Rerank |
@@ -139,6 +140,21 @@ session; the response is `Cache-Control: no-store`.
 
 Lists the projects whose `hub` grant matches the caller, read from each project's Hub
 metadata in storage. Anonymous calls are allowed when an anonymous grant exists.
+
+## Identity
+
+`GET /v1/identity` with a Broker access token, a local access token or a service credential of
+the API audience answers who it names:
+
+```json
+{"issuer":"local","subject":"9f…","username":"graphit-server","name":"graphit-server",
+ "organization":null,"teams":[],"kind":"service","expires_in":7775990}
+```
+
+`kind` is `service` for a service identity, otherwise `person`; `expires_in` is the bearer's
+remaining lifetime in seconds. Graphit Code calls it once when an installation signs in with a
+service credential (`graphit login --service-credential-file`). An unknown, revoked or expired
+bearer gets `401`.
 
 ## Project access check
 

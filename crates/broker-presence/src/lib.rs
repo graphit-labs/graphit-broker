@@ -55,6 +55,8 @@ pub use project_authorization::{
     BrokerProjectAuthorizationHttpConfig, broker_project_authorization_router,
 };
 
+mod identity;
+pub use identity::{IdentityHttpConfig, identity_router};
 mod hub_catalog;
 pub use hub_catalog::{HubCatalogHttpConfig, hub_catalog_router};
 
