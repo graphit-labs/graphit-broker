@@ -19,8 +19,8 @@ pub mod wire;
 
 pub use admin::{
     ApiTokenInput, ApiTokenView, BranchView, JobView, ProjectConfirmation, QueueView,
-    RegisteredRepository, RepositoryInput, RepositoryUpdate, RepositoryView, WebhookSecretView,
-    WebhookView, WorkerJobView, WorkerView,
+    RegisteredRepository, RepositoryInput, RepositoryOptions, RepositoryUpdate, RepositoryView,
+    WebhookSecretView, WebhookView, WorkerJobView, WorkerView,
 };
 pub use queue::{CompleteOutcome, LeaseOutcome};
 pub use webhook::{WebhookDelivery, WebhookOutcome};
@@ -50,6 +50,9 @@ pub struct IndexingConfig {
     pub retain_snapshots: u32,
     /// How long a branch that was deleted or lost its marker keeps its snapshots.
     pub retire_grace: Duration,
+    /// How long payloads of unpublished snapshots stay in storage before a `gc` job deletes
+    /// them; installed contexts read payloads directly, so this protects them.
+    pub payload_grace: Duration,
     /// Every pinned repository is scanned at least this often (lost webhooks).
     pub reconcile_interval: Duration,
     /// How long the previous webhook secret still verifies after a rotation.

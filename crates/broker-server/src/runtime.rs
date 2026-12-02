@@ -331,6 +331,7 @@ async fn serve_inner(
                     max_delay: prepared.max_delay,
                     retain_snapshots: prepared.retain_snapshots,
                     retire_grace: prepared.retire_grace,
+                    payload_grace: prepared.payload_grace,
                     reconcile_interval: prepared.reconcile_interval,
                     rotation_grace: prepared.rotation_grace,
                     max_queued_jobs: prepared.max_queued_jobs,
@@ -672,7 +673,8 @@ async fn serve_inner(
 
 /// The coordinator loop every replica runs: the reaper requeues jobs whose lease expired
 /// and revokes their tokens; the reconcile scans repositories not scanned within the
-/// interval; old webhook deliveries are pruned. Every step is a compare-and-set or a
+/// interval; payloads past their grace get `gc` jobs; repositories whose deletion with
+/// retirement is done are removed; old webhook deliveries are pruned. Every step is a compare-and-set or a
 /// coalesced enqueue, so replicas may run it concurrently.
 async fn coordinate(indexing: Arc<broker_control::Indexing>) {
     let mut ticks: u64 = 0;
@@ -683,10 +685,16 @@ async fn coordinate(indexing: Arc<broker_control::Indexing>) {
         if let Err(error) = indexing.reap().await {
             eprintln!("indexing reaper: {}", error.code);
         }
-        if ticks.is_multiple_of(4)
-            && let Err(error) = indexing.reconcile().await
-        {
-            eprintln!("indexing reconcile: {}", error.code);
+        if ticks.is_multiple_of(4) {
+            if let Err(error) = indexing.reconcile().await {
+                eprintln!("indexing reconcile: {}", error.code);
+            }
+            if let Err(error) = indexing.collect_garbage().await {
+                eprintln!("indexing payload collection: {}", error.code);
+            }
+            if let Err(error) = indexing.finish_deletions().await {
+                eprintln!("indexing repository deletion: {}", error.code);
+            }
         }
         if ticks.is_multiple_of(240)
             && let Err(error) = indexing.prune_deliveries().await

@@ -34,6 +34,22 @@ pub struct RepositoryInput {
     /// A provider API token for this repository only; the host's default applies otherwise.
     #[serde(default)]
     pub api_token: Option<String>,
+    #[serde(default)]
+    pub options: Option<RepositoryOptions>,
+}
+/// What workers do beyond parsing, per repository. All off by default.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryOptions {
+    /// Run the Graphit SCIP indexers, only on workers with a sandbox.
+    #[serde(default)]
+    pub scip: bool,
+    /// Check out submodules on the repository's own host.
+    #[serde(default)]
+    pub submodules: bool,
+    /// Fetch without blobs, for very large repositories.
+    #[serde(default)]
+    pub partial_clone: bool,
 }
 /// `PUT /admin/api/v1/repositories/{id}`: absent members stay as they are; an empty
 /// `api_url` clears it.
@@ -48,6 +64,9 @@ pub struct RepositoryUpdate {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub api_url: Option<String>,
+    /// Changing `scip` or `submodules` rebuilds every indexed branch.
+    #[serde(default)]
+    pub options: Option<RepositoryOptions>,
 }
 /// `PUT /admin/api/v1/indexing/api-tokens/{host}` and `PUT …/repositories/{id}/api-token`.
 #[derive(Deserialize)]
@@ -85,8 +104,12 @@ pub struct RepositoryView {
     pub url: String,
     pub host: String,
     pub provider: String,
-    /// `awaiting_probe`, `awaiting_confirmation`, `active` or `disabled`.
+    /// `awaiting_probe`, `awaiting_confirmation`, `active`, `disabled` or `deleting` (its
+    /// branches are being retired; the repository goes once their payloads are purged).
     pub status: &'static str,
+    pub options: RepositoryOptions,
+    /// When the deletion with retirement started (RFC 3339).
+    pub deleting_since: Option<String>,
     pub project: Option<ProjectView>,
     pub default_branch: Option<String>,
     pub branches: BranchFilters,
@@ -202,6 +225,8 @@ pub struct WorkerView {
     pub last_error_code: Option<String>,
     /// Hosts the worker can reach; empty means every host.
     pub hosts: Vec<String>,
+    /// `gvisor` or `rootless` when the worker runs SCIP in a sandbox.
+    pub scip_sandbox: Option<String>,
     pub jobs: Vec<WorkerJobView>,
     pub online: bool,
     pub started_at: String,
@@ -211,6 +236,15 @@ pub struct WorkerView {
 
 fn not_found() -> Error {
     Error::not_found("repository_not_found", "no such repository")
+}
+fn refuse_deleting(repository: &RepositoryView) -> Result<(), Error> {
+    if repository.status == "deleting" {
+        return Err(Error::conflict(
+            "repository_deleting",
+            "the repository is being deleted",
+        ));
+    }
+    Ok(())
 }
 fn job_not_found() -> Error {
     Error::not_found("job_not_found", "no such job")
@@ -231,7 +265,7 @@ macro_rules! repository_select {
             "SELECT id,name,url,host,provider,project_id,project_name,default_branch,",
             "branch_include_json,branch_exclude_json,max_branches,enabled,created_at,updated_at,",
             "webhook_state,webhook_hook_id,webhook_error,api_url,api_token_ciphertext,",
-            "webhook_previous_expires_at ",
+            "webhook_previous_expires_at,scip_enabled,submodules,partial_clone,deleting_at ",
             "FROM indexing_repositories ",
             $where
         )
@@ -241,13 +275,43 @@ static REPOSITORIES: Sql = Sql::new(repository_select!("ORDER BY name,id"));
 static REPOSITORY: Sql = Sql::new(repository_select!("WHERE id=$1"));
 static INSERT: Sql = Sql::new(
     "INSERT INTO indexing_repositories(id,name,url,host,provider,branch_include_json,\
-     branch_exclude_json,max_branches,webhook_secret_ciphertext,scip_enabled,enabled,revision,\
-     webhook_state,api_url,api_token_ciphertext,created_by,created_at,updated_at) \
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,0,1,1,'manual',$10,$11,$12,$13,$13)",
+     branch_exclude_json,max_branches,webhook_secret_ciphertext,scip_enabled,submodules,\
+     partial_clone,enabled,revision,webhook_state,api_url,api_token_ciphertext,created_by,\
+     created_at,updated_at) \
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$14,$15,$16,1,1,'manual',$10,$11,$12,$13,$13)",
 );
 static UPDATE: Sql = Sql::new(
     "UPDATE indexing_repositories SET name=$2,branch_include_json=$3,branch_exclude_json=$4,\
-     max_branches=$5,enabled=$6,api_url=$7,revision=revision+1,updated_at=$8 WHERE id=$1",
+     max_branches=$5,enabled=$6,api_url=$7,scip_enabled=$9,submodules=$10,partial_clone=$11,\
+     revision=revision+1,updated_at=$8 WHERE id=$1",
+);
+/// Starts a deletion with retirement: no more webhooks, scans or reconciles.
+static DELETING: Sql = Sql::new(
+    "UPDATE indexing_repositories SET deleting_at=$2,enabled=0,revision=revision+1,updated_at=$2 \
+     WHERE id=$1",
+);
+static DROP_QUEUED: Sql = Sql::new(
+    "UPDATE indexing_jobs SET state='cancelled',pending_key=NULL,finished_at=$2 \
+     WHERE repository_id=$1 AND state='queued'",
+);
+static PUBLISHED_BRANCHES: Sql = Sql::new(
+    "SELECT branch FROM indexing_branches WHERE repository_id=$1 \
+     AND (ast_version IS NOT NULL OR knowledge_version IS NOT NULL) ORDER BY branch",
+);
+static INDEXED_BRANCHES: Sql = Sql::new(
+    "SELECT branch,head_sha FROM indexing_branches WHERE repository_id=$1 \
+     AND status='indexed' AND head_sha IS NOT NULL ORDER BY branch",
+);
+static DELETIONS: Sql =
+    Sql::new("SELECT id FROM indexing_repositories WHERE deleting_at IS NOT NULL");
+/// Work that keeps a deleting repository: running or queued jobs, published branches and
+/// payloads still in their grace period.
+static DELETION_WORK: Sql = Sql::new(
+    "SELECT (SELECT COUNT(*) FROM indexing_jobs WHERE repository_id=$1 \
+       AND state IN ('queued','leased')) \
+     + (SELECT COUNT(*) FROM indexing_branches WHERE repository_id=$1 \
+       AND (ast_version IS NOT NULL OR knowledge_version IS NOT NULL)) \
+     + (SELECT COUNT(*) FROM indexing_unpublished WHERE repository_id=$1)",
 );
 static HOST_API: Sql = Sql::new("SELECT api_url FROM indexing_api_tokens WHERE host=$1");
 static DELETE: Sql = Sql::new("DELETE FROM indexing_repositories WHERE id=$1");
@@ -298,9 +362,11 @@ static CANCEL: Sql = Sql::new(
 );
 static WORKERS: Sql = Sql::new(
     "SELECT worker_id,owner_subject,hostname,code_version,capacity,active_jobs,\
-     ssh_public_keys_json,last_error_code,started_at,heartbeat_at,last_lease_at,hosts_json \
+     ssh_public_keys_json,last_error_code,started_at,heartbeat_at,last_lease_at,scip_sandbox \
      FROM indexing_workers ORDER BY worker_id",
 );
+static WORKER_HOSTS: Sql =
+    Sql::new("SELECT worker_id,host FROM indexing_worker_hosts ORDER BY worker_id,host");
 static LEASED_JOBS: Sql = Sql::new(
     "SELECT j.id,j.kind,j.repository_id,r.name,j.branch,j.progress,j.started_at,\
      j.lease_expires_at,j.lease_owner FROM indexing_jobs j \
@@ -394,7 +460,14 @@ impl Indexing {
             .await?
             .map(|row| job_view(row, false))
             .transpose()?;
+        let options = RepositoryOptions {
+            scip: row.bool(20)?,
+            submodules: row.bool(21)?,
+            partial_clone: row.bool(22)?,
+        };
+        let deleting = row.opt_int(23)?;
         let status = match (&project, enabled) {
+            _ if deleting.is_some() => "deleting",
             (_, false) => "disabled",
             (Some(_), true) => "active",
             (None, true)
@@ -422,6 +495,8 @@ impl Indexing {
                 max: u32::try_from(row.int(10)?).map_err(crate::db::corrupt)?,
             },
             probe,
+            options,
+            deleting_since: opt_time(deleting)?,
             created_at: time(row.int(12)?)?,
             updated_at: time(row.int(13)?)?,
             id,
@@ -476,8 +551,10 @@ impl Indexing {
         let url = repo_url::validate(&input.url, &self.config.allowed_hosts).map_err(|code| {
             let message = match code {
                 "host_not_allowed" => "This host is not in indexing.allowed_hosts",
-                "unsupported_scheme" => "Use an SSH URL: git@host:org/repo.git or ssh://…",
-                _ => "This is not a valid SSH repository URL",
+                "unsupported_scheme" => {
+                    "Use an SSH or HTTPS URL: git@host:org/repo.git, ssh://… or https://…"
+                }
+                _ => "This is not a valid SSH or HTTPS repository URL",
             };
             refused("url", code, message)
         })?;
@@ -501,6 +578,7 @@ impl Indexing {
             ..BranchFilters::default()
         });
         validate_filters(&branches)?;
+        let options = input.options.unwrap_or_default();
         let id = new_id()?;
         let (secret, ciphertext) = self
             .secrets
@@ -543,6 +621,9 @@ impl Indexing {
                 token.as_deref().map(String::as_str).into(),
                 requested_by.into(),
                 now.into(),
+                options.scip.into(),
+                options.submodules.into(),
+                options.partial_clone.into(),
             ],
         )
         .await
@@ -624,19 +705,62 @@ impl Indexing {
 
     /// Deletes a repository with its jobs, branches, deliveries and managed grant, and
     /// revokes the tokens of its running jobs. Its managed webhook is deleted through the
-    /// provider API first; only that hook. Published snapshots stay in the Hub. Returns the
-    /// webhook outcome: `deleted`, `manual` or `delete_failed` with the reason.
-    pub async fn delete_repository(&self, id: &str) -> Result<(String, Option<String>), Error> {
-        self.repository(id).await?;
-        let outcome = self.remove_webhook(id).await?;
+    /// provider API first; only that hook. Returns the outcome (`deleted` or `retiring`) and
+    /// the webhook's: `deleted`, `manual` or `delete_failed` with the reason.
+    ///
+    /// Without `retire`, published snapshots stay in the Hub. With it, the repository stops
+    /// (no webhooks, scans or reconciles), a `retire` job takes every indexed branch out of
+    /// the catalogue, and the repository goes once their payloads are purged after
+    /// `payload_grace`. A repository already being deleted is deleted at once.
+    pub async fn delete_repository(
+        &self,
+        id: &str,
+        retire: bool,
+        requested_by: &str,
+    ) -> Result<(&'static str, String, Option<String>), Error> {
+        let repository = self.repository(id).await?;
+        let (webhook, error) = self.remove_webhook(id).await?;
         let mut tx = self.control.db().write(self.control.deadline()).await?;
         self.read_repository(&mut tx, id).await?;
         let now = now()?;
+        if retire && repository.project.is_some() && repository.status != "deleting" {
+            let branches = tx.all(&PUBLISHED_BRANCHES, &[id.into()]).await?;
+            if !branches.is_empty() {
+                tx.exec(&DELETING, &[id.into(), now.into()]).await?;
+                tx.exec(&DROP_QUEUED, &[id.into(), now.into()]).await?;
+                for row in branches {
+                    self.enqueue(
+                        &mut tx,
+                        Enqueue {
+                            repository: id,
+                            kind: "retire",
+                            branch: Some(row.text(0)?),
+                            commit: None,
+                            force: false,
+                            trigger: "manual",
+                            requested_by,
+                            run_after: now,
+                            priority: 45,
+                        },
+                    )
+                    .await?;
+                }
+                tx.commit().await?;
+                self.queued();
+                return Ok(("retiring", webhook, error));
+            }
+        }
+        self.remove_repository(&mut tx, id, now).await?;
+        tx.commit().await?;
+        Ok(("deleted", webhook, error))
+    }
+    /// The row, its managed grant and running jobs' tokens; the caller commits.
+    async fn remove_repository(&self, tx: &mut Tx, id: &str, now: i64) -> Result<(), Error> {
         for row in tx.all(&LIVE_JOBS, &[id.into()]).await? {
-            super::tokens::revoke(&mut tx, row.text(0)?, now).await?;
+            super::tokens::revoke(tx, row.text(0)?, now).await?;
         }
         write_managed(
-            &mut tx,
+            tx,
             &grant_id(id),
             None,
             &managed_by(id),
@@ -644,8 +768,30 @@ impl Indexing {
         )
         .await?;
         tx.exec(&DELETE, &[id.into()]).await?;
+        Ok(())
+    }
+    /// Removes repositories whose deletion with retirement is done: no jobs left, no branch
+    /// with snapshots and no payload waiting for collection. Safe on every replica.
+    pub async fn finish_deletions(&self) -> Result<usize, Error> {
+        let mut tx = self.control.db().read(self.control.deadline()).await?;
+        let deleting = tx.all(&DELETIONS, &[]).await?;
         tx.commit().await?;
-        Ok(outcome)
+        let mut removed = 0;
+        for row in deleting {
+            let id = row.text(0)?;
+            let mut tx = self.control.db().write(self.control.deadline()).await?;
+            let open = tx
+                .one(&DELETION_WORK, &[id.into()])
+                .await?
+                .map(|row| row.int(0))
+                .transpose()?;
+            if open == Some(0) {
+                self.remove_repository(&mut tx, id, now()?).await?;
+                removed += 1;
+            }
+            tx.commit().await?;
+        }
+        Ok(removed)
     }
 
     /// Edits the name, branch filters, enabled flag or API base. Changed filters queue a scan.
@@ -657,6 +803,7 @@ impl Indexing {
     ) -> Result<RepositoryView, Error> {
         let mut tx = self.control.db().write(self.control.deadline()).await?;
         let current = self.read_repository(&mut tx, id).await?;
+        refuse_deleting(&current)?;
         let name = match input.name.as_deref().map(str::trim) {
             Some(name)
                 if name.is_empty()
@@ -679,6 +826,7 @@ impl Indexing {
             Some(raw) => hooks::api_url_field(Some(raw))?,
             None => current.webhook.api_url_override.clone(),
         };
+        let options = input.options.unwrap_or(current.options);
         let now = now()?;
         tx.exec(
             &UPDATE,
@@ -695,18 +843,52 @@ impl Indexing {
                 enabled.into(),
                 api_url.as_deref().into(),
                 now.into(),
+                options.scip.into(),
+                options.submodules.into(),
+                options.partial_clone.into(),
             ],
         )
         .await?;
+        // SCIP and submodules change what a snapshot holds: rebuild every indexed branch.
+        let rebuild = enabled
+            && current.project.is_some()
+            && (options.scip != current.options.scip
+                || options.submodules != current.options.submodules);
+        if rebuild {
+            for row in tx.all(&INDEXED_BRANCHES, &[id.into()]).await? {
+                let branch = row.text(0)?.to_owned();
+                let head = row.text(1)?.to_owned();
+                self.enqueue(
+                    &mut tx,
+                    Enqueue {
+                        repository: id,
+                        kind: "index",
+                        branch: Some(&branch),
+                        commit: Some(&head),
+                        force: true,
+                        trigger: "manual",
+                        requested_by,
+                        run_after: now,
+                        priority: if current.default_branch.as_deref() == Some(&branch) {
+                            30
+                        } else {
+                            40
+                        },
+                    },
+                )
+                .await?;
+            }
+        }
         let changed = branches.include != current.branches.include
             || branches.exclude != current.branches.exclude
             || branches.max != current.branches.max
             || (enabled && current.status == "disabled");
-        let queued = changed && enabled && current.project.is_some();
-        if queued {
+        let scan = changed && enabled && current.project.is_some();
+        if scan {
             self.queue_scan(&mut tx, id, "manual", requested_by, now)
                 .await?;
         }
+        let queued = scan || rebuild;
         let view = self.read_repository(&mut tx, id).await?;
         tx.commit().await?;
         if queued {
@@ -717,7 +899,7 @@ impl Indexing {
 
     pub async fn probe(&self, id: &str, requested_by: &str) -> Result<JobView, Error> {
         let mut tx = self.control.db().write(self.control.deadline()).await?;
-        self.read_repository(&mut tx, id).await?;
+        refuse_deleting(&self.read_repository(&mut tx, id).await?)?;
         let job = self
             .queue_probe(&mut tx, id, "manual", requested_by, now()?)
             .await?;
@@ -752,7 +934,7 @@ impl Indexing {
             return Err(refused("name", "invalid", "Enter the project name"));
         }
         let mut tx = self.control.db().write(self.control.deadline()).await?;
-        self.read_repository(&mut tx, id).await?;
+        refuse_deleting(&self.read_repository(&mut tx, id).await?)?;
         let now = now()?;
         tx.exec(&PIN, &[id.into(), project.into(), name.into(), now.into()])
             .await
@@ -832,6 +1014,7 @@ impl Indexing {
     pub async fn prune(&self, id: &str, hash: &str, requested_by: &str) -> Result<JobView, Error> {
         let mut tx = self.control.db().write(self.control.deadline()).await?;
         let repository = self.read_repository(&mut tx, id).await?;
+        refuse_deleting(&repository)?;
         if repository.project.is_none() {
             return Err(Error::conflict(
                 "project_not_confirmed",
@@ -886,6 +1069,7 @@ impl Indexing {
     pub async fn scan(&self, id: &str, requested_by: &str) -> Result<JobView, Error> {
         let mut tx = self.control.db().write(self.control.deadline()).await?;
         let repository = self.read_repository(&mut tx, id).await?;
+        refuse_deleting(&repository)?;
         if repository.project.is_none() {
             return Err(Error::conflict(
                 "project_not_confirmed",
@@ -911,6 +1095,7 @@ impl Indexing {
     ) -> Result<JobView, Error> {
         let mut tx = self.control.db().write(self.control.deadline()).await?;
         let repository = self.read_repository(&mut tx, id).await?;
+        refuse_deleting(&repository)?;
         if repository.project.is_none() {
             return Err(Error::conflict(
                 "project_not_confirmed",
@@ -1008,6 +1193,7 @@ impl Indexing {
             "probe" => 10,
             "scan" => 20,
             "index" => 30,
+            "gc" => 60,
             _ => 45,
         };
         let queued = self
@@ -1037,6 +1223,14 @@ impl Indexing {
         let now = now()?;
         let mut tx = self.control.db().read(self.control.deadline()).await?;
         let rows = tx.all(&WORKERS, &[]).await?;
+        let mut hosts: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for row in tx.all(&WORKER_HOSTS, &[]).await? {
+            hosts
+                .entry(row.text(0)?.to_owned())
+                .or_default()
+                .push(row.text(1)?.to_owned());
+        }
         let leased = tx.all(&LEASED_JOBS, &[]).await?;
         let count = |row: Option<Row>| -> Result<i64, Error> {
             row.map(|row| row.int(0))
@@ -1078,7 +1272,8 @@ impl Indexing {
                 let heartbeat = row.int(9)?;
                 let id = row.take_text(0)?;
                 Ok(WorkerView {
-                    hosts: serde_json::from_str(row.text(11)?).map_err(crate::db::corrupt)?,
+                    hosts: hosts.remove(&id).unwrap_or_default(),
+                    scip_sandbox: row.opt_text(11)?.map(str::to_owned),
                     jobs: held.remove(&id).unwrap_or_default(),
                     worker_id: id,
                     owner: row.take_text(1)?,

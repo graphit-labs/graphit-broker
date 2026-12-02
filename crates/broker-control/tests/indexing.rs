@@ -4,7 +4,8 @@ use broker_control::{
     Accept, AdminGrantRoutes, Capability, Indexing, IndexingConfig, Module, Principal,
     StorageScope,
     indexing::{
-        LeaseOutcome, ProjectConfirmation, RepositoryInput, WebhookDelivery, WebhookOutcome,
+        LeaseOutcome, ProjectConfirmation, RepositoryInput, RepositoryOptions, RepositoryUpdate,
+        WebhookDelivery, WebhookOutcome,
         wire::{CompleteRequest, HeartbeatRequest, LeaseRequest, LeasedJob, WorkerRegistration},
     },
 };
@@ -27,6 +28,11 @@ backend_test!(
     webhooks_are_managed_through_the_provider_api,
     retire_prune_reconcile_and_upgrades_follow_the_branches,
     workers_lease_only_reachable_hosts_and_the_queue_is_capped,
+    leases_filter_in_sql_so_reachable_jobs_never_starve,
+    scip_repositories_need_a_sandbox_and_options_rebuild_branches,
+    older_indexers_wait_while_a_newer_one_is_online,
+    unpublished_payloads_are_collected_after_their_grace,
+    deleting_with_retirement_retires_every_branch_then_goes,
 );
 
 const PROJECT: &str = "01J9ZQ6M3V8Y5G2K7T4R1N0P9A";
@@ -61,6 +67,7 @@ async fn indexing_with(f: &Fixture, edit: impl FnOnce(&mut IndexingConfig)) -> I
         max_delay: Duration::from_secs(600),
         retain_snapshots: 3,
         retire_grace: Duration::ZERO,
+        payload_grace: Duration::from_secs(30 * 86400),
         reconcile_interval: Duration::from_secs(3600),
         rotation_grace: Duration::from_secs(3600),
         max_queued_jobs: 1000,
@@ -88,6 +95,16 @@ async fn worker_on(
     version: &str,
     hosts: &[&str],
 ) -> Principal {
+    worker_with(f, indexing, name, version, hosts, None).await
+}
+async fn worker_with(
+    f: &Fixture,
+    indexing: &Indexing,
+    name: &str,
+    version: &str,
+    hosts: &[&str],
+    sandbox: Option<&str>,
+) -> Principal {
     f.user(name, "service", &[]).await;
     let raw = format!("gb_sc_{name}");
     f.bearer(&raw, name, LOCAL_AUDIENCE, &[], Duration::from_secs(600))
@@ -105,6 +122,7 @@ async fn worker_on(
                 ssh_public_keys: Vec::new(),
                 last_error_code: None,
                 hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+                scip_sandbox: sandbox.map(str::to_owned),
             },
         )
         .await
@@ -154,7 +172,9 @@ fn request(worker: &str) -> LeaseRequest {
 }
 async fn lease_any(indexing: &Indexing, principal: &Principal, worker: &str) -> Option<LeasedJob> {
     let mut request = request(worker);
-    request.kinds.extend(["retire".into(), "prune".into()]);
+    request
+        .kinds
+        .extend(["retire".into(), "prune".into(), "gc".into()]);
     match indexing.lease(principal, &request).await.unwrap() {
         LeaseOutcome::Job(job) => Some(*job),
         LeaseOutcome::Empty => None,
@@ -187,6 +207,7 @@ async fn register(indexing: &Indexing) -> String {
                 branches: None,
                 api_url: None,
                 api_token: None,
+                options: None,
             },
             "local|admin",
         )
@@ -509,7 +530,10 @@ async fn a_scan_queues_index_jobs_and_job_tokens_publish_as_the_bot(backend: Bac
         .collect();
     assert_eq!(managed.len(), 1);
     assert_eq!(managed[0].projects(), [PROJECT]);
-    indexing.delete_repository(&id).await.unwrap();
+    indexing
+        .delete_repository(&id, false, "local|admin")
+        .await
+        .unwrap();
     assert!(
         f.control
             .grants()
@@ -596,6 +620,7 @@ async fn signed_webhooks_queue_one_coalesced_scan(backend: Backend) {
                 branches: None,
                 api_url: None,
                 api_token: None,
+                options: None,
             },
             "local|admin",
         )
@@ -745,6 +770,7 @@ async fn pinned(
                 branches: None,
                 api_url: None,
                 api_token: None,
+                options: None,
             },
             "local|admin",
         )
@@ -1169,6 +1195,7 @@ fn input(
         branches: None,
         api_url,
         api_token: token.map(str::to_owned),
+        options: None,
     }
 }
 
@@ -1361,8 +1388,14 @@ async fn webhooks_are_managed_through_the_provider_api(backend: Backend) {
     assert_eq!(calls.lock().unwrap().len(), before);
 
     // Removing the repository deletes exactly its hook.
-    let (outcome, error) = indexing.delete_repository(&id).await.unwrap();
-    assert_eq!((outcome.as_str(), error), ("deleted", None));
+    let (state, outcome, error) = indexing
+        .delete_repository(&id, false, "local|admin")
+        .await
+        .unwrap();
+    assert_eq!(
+        (state, outcome.as_str(), error),
+        ("deleted", "deleted", None)
+    );
     let call = last();
     assert_eq!(
         (call.method.as_str(), call.path.clone()),
@@ -1370,10 +1403,10 @@ async fn webhooks_are_managed_through_the_provider_api(backend: Backend) {
     );
     assert_eq!(
         indexing
-            .delete_repository(&manual.repository.id)
+            .delete_repository(&manual.repository.id, false, "local|admin")
             .await
             .unwrap()
-            .0,
+            .1,
         "manual"
     );
     assert_eq!(calls.lock().unwrap().len(), before + 1);
@@ -1490,7 +1523,7 @@ async fn retire_prune_reconcile_and_upgrades_follow_the_branches(backend: Backen
         "one",
         &prune,
         json!({"unpublished":[
-        {"type":"ast","version":"000000000000"}]}),
+        {"type":"ast","id":"branch/main","version":"000000000000"}]}),
     )
     .await;
 
@@ -1528,8 +1561,16 @@ async fn retire_prune_reconcile_and_upgrades_follow_the_branches(backend: Backen
         assert_eq!(job.job.kind, "retire");
         assert!(job.token.is_some());
         retired.push(job.branch.clone().unwrap());
-        complete_ok(&indexing, &one, "one", &job, json!({"unpublished":[
-            {"type":"knowledge","version":"bbbbbbbbbbbb"},{"type":"ast","version":"bbbbbbbbbbbb"}]}))
+        let id = format!("branch/{}", job.branch.as_deref().unwrap());
+        complete_ok(
+            &indexing,
+            &one,
+            "one",
+            &job,
+            json!({"unpublished":[
+            {"type":"knowledge","id":id,"version":"bbbbbbbbbbbb"},
+            {"type":"ast","id":id,"version":"bbbbbbbbbbbb"}]}),
+        )
         .await;
     }
     retired.sort();
@@ -1646,4 +1687,469 @@ async fn workers_lease_only_reachable_hosts_and_the_queue_is_capped(backend: Bac
         (queue.queued, queue.leased, queue.max_queued_jobs),
         (1, 2, 2)
     );
+}
+
+async fn leases_filter_in_sql_so_reachable_jobs_never_starve(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let indexing = indexing(&f).await;
+    grant_workers(&f, &["near", "busy"]).await;
+    let near = worker_on(&f, &indexing, "near", "1.0.0", &["github.com"]).await;
+    // More queued jobs for a host this worker cannot reach than any candidate window, all
+    // ahead of the one it can.
+    for i in 0..105 {
+        indexing
+            .register(
+                &input(
+                    &format!("git@git.example.com:org/r{i}.git"),
+                    None,
+                    None,
+                    None,
+                ),
+                "local|admin",
+            )
+            .await
+            .unwrap();
+    }
+    let id = register(&indexing).await;
+    let probe = lease(&indexing, &near, "near").await.unwrap();
+    assert_eq!(
+        (probe.job.kind.as_str(), probe.repository.id.as_str()),
+        ("probe", id.as_str())
+    );
+    // A job whose repository already runs one waits without blocking the lease: the busy
+    // probe is filtered out, not tried and skipped.
+    indexing.probe(&id, "local|admin").await.unwrap();
+    let busy = worker_on(&f, &indexing, "busy", "1.0.0", &["github.com"]).await;
+    assert!(lease(&indexing, &busy, "busy").await.is_none());
+    indexing
+        .complete(
+            &near,
+            &probe.job.id,
+            &done(
+                "near",
+                &probe,
+                json!({"default_branch":"main","marker":null}),
+            ),
+        )
+        .await
+        .unwrap();
+    let again = lease(&indexing, &busy, "busy").await.unwrap();
+    assert_eq!(again.repository.id, id);
+}
+
+static AGE_WORKER: broker_control::db::Sql =
+    broker_control::db::Sql::new("UPDATE indexing_workers SET heartbeat_at=0 WHERE worker_id=$1");
+
+async fn scip_repositories_need_a_sandbox_and_options_rebuild_branches(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let indexing = indexing(&f).await;
+    grant_workers(&f, &["plain", "boxed"]).await;
+    let plain = worker_on(&f, &indexing, "plain", "1.0.0", &[]).await;
+    let boxed = worker_with(&f, &indexing, "boxed", "1.0.0", &[], Some("rootless")).await;
+    let bad = indexing
+        .register_worker(
+            &plain,
+            "plain",
+            &WorkerRegistration {
+                hostname: "plain.local".into(),
+                code_version: "1.0.0".into(),
+                capacity: 1,
+                active_jobs: 0,
+                ssh_public_keys: Vec::new(),
+                last_error_code: None,
+                hosts: Vec::new(),
+                scip_sandbox: Some("docker".into()),
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(bad.code, "invalid_request");
+    // An HTTPS remote, with SCIP and submodules on.
+    let mut https = input("https://github.com/org/scip.git", None, None, None);
+    https.options = Some(RepositoryOptions {
+        scip: true,
+        submodules: true,
+        partial_clone: true,
+    });
+    let registered = indexing.register(&https, "local|admin").await.unwrap();
+    let id = registered.repository.id;
+    assert_eq!(registered.repository.provider, "github");
+    assert!(registered.repository.options.scip);
+    let probe = lease(&indexing, &plain, "plain").await.unwrap();
+    assert!(probe.repository.submodules && probe.repository.partial_clone);
+    assert_eq!(probe.repository.url, "https://github.com/org/scip.git");
+    complete_ok(
+        &indexing,
+        &plain,
+        "plain",
+        &probe,
+        json!({"default_branch":"main","marker":{"id":PROJECT,"name":"demo","ephemeral":false}}),
+    )
+    .await;
+    indexing
+        .confirm_project(
+            &id,
+            &ProjectConfirmation {
+                id: PROJECT.into(),
+                name: "demo".into(),
+            },
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    // Scans need no sandbox; index jobs of a SCIP repository do.
+    let scan = lease(&indexing, &plain, "plain").await.unwrap();
+    let marked = json!({"id":PROJECT,"ephemeral":false});
+    complete_ok(
+        &indexing,
+        &plain,
+        "plain",
+        &scan,
+        json!({"default_branch":"main","branches":[
+            {"name":"main","sha":SHA_A,"marker":marked},
+            {"name":"feature/x","sha":SHA_B,"marker":marked}]}),
+    )
+    .await;
+    assert!(lease(&indexing, &plain, "plain").await.is_none());
+    let main = lease(&indexing, &boxed, "boxed").await.unwrap();
+    let publication = main.publication.clone().unwrap();
+    assert_eq!(main.branch.as_deref(), Some("main"));
+    assert!(publication.scip);
+    assert_eq!(publication.alias.as_deref(), Some("branch/default"));
+    complete_ok(
+        &indexing,
+        &boxed,
+        "boxed",
+        &main,
+        published("main", "aaaaaaaaaaaa"),
+    )
+    .await;
+    let feature = lease(&indexing, &boxed, "boxed").await.unwrap();
+    assert_eq!(feature.branch.as_deref(), Some("feature/x"));
+    assert_eq!(feature.publication.clone().unwrap().alias, None);
+    complete_ok(
+        &indexing,
+        &boxed,
+        "boxed",
+        &feature,
+        published("feature/x", "bbbbbbbbbbbb"),
+    )
+    .await;
+    let (workers, _) = indexing.workers().await.unwrap();
+    let view = workers.iter().find(|w| w.worker_id == "boxed").unwrap();
+    assert_eq!(view.scip_sandbox.as_deref(), Some("rootless"));
+
+    // Turning SCIP off rebuilds both indexed branches, and any worker may take them now.
+    let update = |options| RepositoryUpdate {
+        name: None,
+        branches: None,
+        enabled: None,
+        api_url: None,
+        options: Some(options),
+    };
+    let view = indexing
+        .update_repository(
+            &id,
+            &update(RepositoryOptions {
+                scip: false,
+                submodules: true,
+                partial_clone: true,
+            }),
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    assert!(!view.options.scip);
+    let mut rebuilt = Vec::new();
+    while let Some(job) = lease(&indexing, &plain, "plain").await {
+        assert_eq!(job.job.kind, "index");
+        assert!(!job.publication.clone().unwrap().scip);
+        rebuilt.push(job.branch.clone().unwrap());
+        indexing
+            .complete(
+                &plain,
+                &job.job.id,
+                &CompleteRequest {
+                    outcome: "superseded".into(),
+                    result: None,
+                    ..done("plain", &job, json!({}))
+                },
+            )
+            .await
+            .unwrap();
+        // A superseded job queues a scan; drain it.
+        if let Some(scan) = lease(&indexing, &plain, "plain").await {
+            assert_eq!(scan.job.kind, "scan");
+            indexing.cancel_job(&scan.job.id).await.unwrap();
+        }
+    }
+    rebuilt.sort();
+    assert_eq!(rebuilt, ["feature/x", "main"]);
+    let jobs = indexing.jobs(Some(&id), 50).await.unwrap();
+    assert!(
+        jobs.iter()
+            .filter(|j| j.kind == "index" && j.trigger == "manual")
+            .all(|j| j.force)
+    );
+    // Only the partial-clone flag changes: nothing is rebuilt.
+    indexing
+        .update_repository(
+            &id,
+            &update(RepositoryOptions {
+                scip: false,
+                submodules: true,
+                partial_clone: false,
+            }),
+            "local|admin",
+        )
+        .await
+        .unwrap();
+    assert!(lease(&indexing, &plain, "plain").await.is_none());
+}
+
+async fn older_indexers_wait_while_a_newer_one_is_online(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let indexing = indexing(&f).await;
+    grant_workers(&f, &["old", "new"]).await;
+    let old = worker_on(&f, &indexing, "old", "1.4.0", &[]).await;
+    let new = worker_on(&f, &indexing, "new", "1.10.0-rc.1", &[]).await;
+    let id = active(&f, &indexing, &old, "old").await;
+    let scan = lease(&indexing, &old, "old").await.unwrap();
+    complete_ok(
+        &indexing,
+        &old,
+        "old",
+        &scan,
+        json!({"default_branch":"main","branches":[
+        {"name":"main","sha":SHA_A,"marker":{"id":PROJECT,"ephemeral":false}}]}),
+    )
+    .await;
+    // The index job is fenced to the newest indexer online: the old worker passes it by, and
+    // still takes version-agnostic jobs.
+    assert!(lease(&indexing, &old, "old").await.is_none());
+    indexing.probe(&id, "local|admin").await.unwrap();
+    assert_eq!(
+        lease(&indexing, &old, "old").await.unwrap().job.kind,
+        "probe"
+    );
+    // Once no worker that new is online, the old one may build it rather than nobody.
+    let mut tx =
+        f.db.write(broker_test_support::backend::deadline())
+            .await
+            .unwrap();
+    tx.exec(&AGE_WORKER, &["new".into()]).await.unwrap();
+    tx.commit().await.unwrap();
+    let index = lease(&indexing, &old, "old").await.unwrap();
+    assert_eq!(index.job.kind, "index");
+    let _ = new;
+}
+
+async fn unpublished_payloads_are_collected_after_their_grace(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let indexing = indexing_with(&f, |c| c.payload_grace = Duration::ZERO).await;
+    grant_workers(&f, &["one"]).await;
+    let one = worker_on(&f, &indexing, "one", "1.0.0", &[]).await;
+    active(&f, &indexing, &one, "one").await;
+    let scan = lease(&indexing, &one, "one").await.unwrap();
+    complete_ok(
+        &indexing,
+        &one,
+        "one",
+        &scan,
+        json!({"default_branch":"main","branches":[
+        {"name":"main","sha":SHA_A,"marker":{"id":PROJECT,"ephemeral":false}}]}),
+    )
+    .await;
+    let main = lease(&indexing, &one, "one").await.unwrap();
+    // Retention reports what it took out; another branch's artifact is refused.
+    let mut result = published("main", "aaaaaaaaaaaa");
+    result["unpublished"] = json!([{"type":"ast","id":"branch/other","version":"111111111111"}]);
+    let refused = indexing
+        .complete(&one, &main.job.id, &done("one", &main, result))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(refused.code, "invalid_request");
+    let mut result = published("main", "aaaaaaaaaaaa");
+    result["publications"].as_array_mut().unwrap().push(
+        json!({"type":"ast","id":"branch/default","version":"aaaaaaaaaaaa","status":"alias"}),
+    );
+    result["unpublished"] = json!([
+        {"type":"ast","id":"branch/main","version":"111111111111"},
+        {"type":"knowledge","id":"branch/main","version":"111111111111"},
+        {"type":"ast","id":"branch/default","version":"111111111111"},
+        {"type":"ast","id":"branch/main","version":"222222222222"}]);
+    complete_ok(&indexing, &one, "one", &main, result).await;
+    // A reset publishes 222… again: it is no longer collected.
+    indexing
+        .scan(&indexing.repositories().await.unwrap()[0].id, "local|admin")
+        .await
+        .unwrap();
+    let scan = lease(&indexing, &one, "one").await.unwrap();
+    complete_ok(&indexing, &one, "one", &scan, json!({"default_branch":"main","branches":[
+        {"name":"main","sha":"2222222222223333333333333333333333333333","marker":{"id":PROJECT,"ephemeral":false}}]}))
+    .await;
+    let reset = lease(&indexing, &one, "one").await.unwrap();
+    let mut result = published("main", "222222222222");
+    result["publications"][1]["status"] = json!("latest");
+    complete_ok(&indexing, &one, "one", &reset, result).await;
+
+    assert_eq!(indexing.collect_garbage().await.unwrap(), 1);
+    assert_eq!(indexing.collect_garbage().await.unwrap(), 1, "coalesced");
+    let gc = lease_any(&indexing, &one, "one").await.unwrap();
+    assert_eq!(
+        (gc.job.kind.as_str(), gc.branch.as_deref()),
+        ("gc", Some("main"))
+    );
+    assert!(gc.token.is_some());
+    let publication = gc.publication.clone().unwrap();
+    assert_eq!(publication.artifact_id, "branch/main");
+    assert_eq!(publication.alias.as_deref(), Some("branch/default"));
+    let mut purge: Vec<_> = gc
+        .purge
+        .iter()
+        .map(|s| format!("{}:{}@{}", s.artifact_type, s.id, s.version))
+        .collect();
+    purge.sort();
+    assert_eq!(
+        purge,
+        [
+            "ast:branch/default@111111111111",
+            "ast:branch/main@111111111111",
+            "knowledge:branch/main@111111111111"
+        ]
+    );
+    // One snapshot is listed by its catalogue again: it is kept, and forgotten all the same.
+    let snapshots: Vec<_> = gc.purge.iter().map(|s| json!(s)).collect();
+    complete_ok(
+        &indexing,
+        &one,
+        "one",
+        &gc,
+        json!({"purged": snapshots[..2], "kept": snapshots[2..]}),
+    )
+    .await;
+    assert_eq!(indexing.collect_garbage().await.unwrap(), 0);
+    // With the default grace nothing is due yet.
+    let patient = indexing_with(&f, |_| {}).await;
+    let main = {
+        indexing
+            .scan(&indexing.repositories().await.unwrap()[0].id, "local|admin")
+            .await
+            .unwrap();
+        let scan = lease(&indexing, &one, "one").await.unwrap();
+        complete_ok(
+            &indexing,
+            &one,
+            "one",
+            &scan,
+            json!({"default_branch":"main","branches":[
+            {"name":"main","sha":SHA_B,"marker":{"id":PROJECT,"ephemeral":false}}]}),
+        )
+        .await;
+        lease(&indexing, &one, "one").await.unwrap()
+    };
+    let mut result = published("main", "bbbbbbbbbbbb");
+    result["unpublished"] = json!([{"type":"ast","id":"branch/main","version":"aaaaaaaaaaaa"}]);
+    complete_ok(&indexing, &one, "one", &main, result).await;
+    assert_eq!(patient.collect_garbage().await.unwrap(), 0);
+}
+
+async fn deleting_with_retirement_retires_every_branch_then_goes(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let indexing = indexing_with(&f, |c| c.payload_grace = Duration::ZERO).await;
+    grant_workers(&f, &["one"]).await;
+    let one = worker_on(&f, &indexing, "one", "1.0.0", &[]).await;
+    let id = active(&f, &indexing, &one, "one").await;
+    let scan = lease(&indexing, &one, "one").await.unwrap();
+    let marked = json!({"id":PROJECT,"ephemeral":false});
+    complete_ok(
+        &indexing,
+        &one,
+        "one",
+        &scan,
+        json!({"default_branch":"main","branches":[
+        {"name":"main","sha":SHA_A,"marker":marked},
+        {"name":"feature/x","sha":SHA_B,"marker":marked},
+        {"name":"plain","sha":SHA_B,"marker":null}]}),
+    )
+    .await;
+    for _ in 0..2 {
+        let job = lease(&indexing, &one, "one").await.unwrap();
+        let branch = job.branch.clone().unwrap();
+        complete_ok(
+            &indexing,
+            &one,
+            "one",
+            &job,
+            published(&branch, "aaaaaaaaaaaa"),
+        )
+        .await;
+    }
+    indexing.scan(&id, "local|admin").await.unwrap();
+    let (state, _, _) = indexing
+        .delete_repository(&id, true, "local|admin")
+        .await
+        .unwrap();
+    assert_eq!(state, "retiring");
+    let view = indexing.repository(&id).await.unwrap();
+    assert_eq!(view.status, "deleting");
+    assert!(view.deleting_since.is_some());
+    assert_eq!(
+        indexing.scan(&id, "local|admin").await.err().unwrap().code,
+        "repository_deleting"
+    );
+    let mut retired = Vec::new();
+    while let Some(job) = lease_any(&indexing, &one, "one").await {
+        assert_eq!(job.job.kind, "retire", "the queued scan was dropped");
+        let branch = job.branch.clone().unwrap();
+        let alias = job.publication.clone().unwrap().alias;
+        assert_eq!(alias.is_some(), branch == "main");
+        let mut unpublished =
+            vec![json!({"type":"ast","id":format!("branch/{branch}"),"version":"aaaaaaaaaaaa"})];
+        if let Some(alias) = alias {
+            unpublished.push(json!({"type":"ast","id":alias,"version":"aaaaaaaaaaaa"}));
+        }
+        complete_ok(
+            &indexing,
+            &one,
+            "one",
+            &job,
+            json!({ "unpublished": unpublished }),
+        )
+        .await;
+        retired.push(branch);
+    }
+    retired.sort();
+    assert_eq!(retired, ["feature/x", "main"]);
+    // Payloads wait for collection: the repository stays until they are purged.
+    assert_eq!(indexing.finish_deletions().await.unwrap(), 0);
+    assert_eq!(indexing.collect_garbage().await.unwrap(), 2);
+    while let Some(gc) = lease_any(&indexing, &one, "one").await {
+        assert_eq!(gc.job.kind, "gc");
+        let purged: Vec<_> = gc.purge.iter().map(|s| json!(s)).collect();
+        complete_ok(&indexing, &one, "one", &gc, json!({ "purged": purged })).await;
+    }
+    assert_eq!(indexing.finish_deletions().await.unwrap(), 1);
+    assert_eq!(
+        indexing.repository(&id).await.err().unwrap().code,
+        "repository_not_found"
+    );
+    assert!(
+        f.control
+            .grants()
+            .await
+            .unwrap()
+            .rules()
+            .iter()
+            .all(|r| r.managed_by().is_none())
+    );
+    // Nothing published: deleting with retirement deletes at once.
+    let fresh = register(&indexing).await;
+    let (state, _, _) = indexing
+        .delete_repository(&fresh, true, "local|admin")
+        .await
+        .unwrap();
+    assert_eq!(state, "deleted");
 }

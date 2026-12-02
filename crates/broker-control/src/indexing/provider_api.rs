@@ -99,11 +99,16 @@ pub(crate) fn valid_api_url(raw: &str) -> bool {
         && raw.len() <= 512
 }
 
-/// `org/repo` from `git@host:org/repo.git` or `ssh://git@host:7999/org/repo.git`.
+/// `org/repo` from `git@host:org/repo.git`, `ssh://git@host:7999/org/repo.git` or
+/// `https://host/org/repo.git` (Bitbucket Data Center's `https://host/scm/PROJ/repo.git` too).
 pub(crate) fn repository_path(url: &str) -> Option<String> {
-    let path = match url.strip_prefix("ssh://") {
-        Some(rest) => rest.split_once('/')?.1,
-        None => url.split_once(':')?.1,
+    let path = match (url.strip_prefix("ssh://"), url.strip_prefix("https://")) {
+        (Some(rest), _) => rest.split_once('/')?.1,
+        (_, Some(rest)) => {
+            let path = rest.split_once('/')?.1;
+            path.strip_prefix("scm/").unwrap_or(path)
+        }
+        _ => url.split_once(':')?.1,
     };
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
@@ -304,6 +309,14 @@ mod tests {
             Some("group/sub/repo")
         );
         assert_eq!(repository_path("git@host:"), None);
+        assert_eq!(
+            repository_path("https://gitlab.com/group/sub/repo.git").as_deref(),
+            Some("group/sub/repo")
+        );
+        assert_eq!(
+            repository_path("https://bb.example:8443/scm/PROJ/repo.git").as_deref(),
+            Some("PROJ/repo")
+        );
         assert_eq!(
             default_api_url("github", "github.com").as_deref(),
             Some("https://api.github.com")

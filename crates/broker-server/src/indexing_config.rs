@@ -19,6 +19,7 @@ pub(crate) struct Indexing {
     retry: Retry,
     retain_snapshots: Option<u32>,
     retire_grace: Option<Budget>,
+    payload_grace: Option<Budget>,
     reconcile_interval: Option<Budget>,
     max_queued_jobs: Option<u64>,
     #[serde(default)]
@@ -74,6 +75,7 @@ pub(crate) struct PreparedIndexing {
     pub max_delay: Duration,
     pub retain_snapshots: u32,
     pub retire_grace: Duration,
+    pub payload_grace: Duration,
     pub reconcile_interval: Duration,
     pub max_queued_jobs: u64,
     pub rotation_grace: Duration,
@@ -109,6 +111,7 @@ impl Indexing {
             max_delay: seconds(self.retry.max_delay, 1800),
             retain_snapshots: self.retain_snapshots.unwrap_or(3),
             retire_grace: self.retire_grace.map_or(Duration::ZERO, |b| b.0),
+            payload_grace: seconds(self.payload_grace, 30 * 86400),
             reconcile_interval: seconds(self.reconcile_interval, 6 * 3600),
             max_queued_jobs: self.max_queued_jobs.unwrap_or(10_000),
             rotation_grace: seconds(self.webhook.rotation_grace, 3600),
