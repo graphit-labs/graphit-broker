@@ -132,7 +132,7 @@ queues a forced rebuild of every indexed branch, since snapshots change.
 
 | Option | Effect |
 |---|---|
-| `scip` | Index with the Graphit SCIP images for compiler-accurate symbols. They build the repository's code, so only workers that declare a **sandbox** (gVisor, or a rootless Docker daemon) lease its `index` jobs; with none online they wait in the queue. See the Graphit Code guide, *SCIP in a sandbox* |
+| `scip` | Index with the Graphit SCIP images for compiler-accurate symbols. They build the repository's code, so only workers that declare a **sandbox** (gVisor, or a rootless Docker daemon, either enforcing cgroup limits) lease its `index` jobs; with none online they wait in the queue. See the Graphit Code guide, *SCIP in a sandbox* |
 | `submodules` | Check out the submodules the commit pins, recursively, when they live on the repository's own transport and host (relative URLs resolve there), with the worker's credentials. Others are skipped and listed in the job log |
 | `partial_clone` | Workers keep a blob-less partial clone (`--filter=blob:none`) and fetch file contents on demand. For very large repositories; the Git host must allow filters |
 
