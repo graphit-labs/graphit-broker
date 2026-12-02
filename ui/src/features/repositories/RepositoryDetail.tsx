@@ -6,13 +6,13 @@ import {
   useConfirmProject,
   useDeleteRepository,
   useProbeRepository,
+  usePruneBranch,
   useReindexBranch,
   useRepository,
   useRetryJob,
-  useRotateWebhookSecret,
   useScanRepository,
 } from '@/api/queries'
-import type { Branch, IndexingJob, Repository, WebhookSecret } from '@/api/schemas'
+import type { Branch, IndexingJob, Repository } from '@/api/schemas'
 import { useSession } from '@/app/session'
 import { BackLink, Page, PageHeader, SectionTitle } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
@@ -20,13 +20,14 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { CopyButton } from '@/components/ui/copy-button'
-import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { RelativeTime } from '@/components/ui/relative-time'
 import { SkeletonList } from '@/components/ui/skeleton'
 import { ErrorState } from '@/components/ui/states'
+import { useToast } from '@/components/ui/toast'
 import { errorMessage } from '@/lib/errors'
-import { WebhookSecretView } from './RepositoriesPage'
+import { SettingsPanel } from './SettingsPanel'
 import { STATUS_TONE } from './status'
+import { WebhookPanel } from './WebhookPanel'
 
 const BRANCH_TONE: Record<string, 'success' | 'warning' | 'danger' | 'neutral' | 'info'> = {
   indexed: 'success',
@@ -68,7 +69,13 @@ export function RepositoryDetail({ id }: { id: string }) {
             actions={writable && <Actions repository={detail.data.repository} />}
           />
           <div className="grid gap-8">
-            {detail.data.repository.status !== 'active' && <Confirmation repository={detail.data.repository} writable={writable} />}
+            {(detail.data.repository.status === 'awaiting_probe' || detail.data.repository.status === 'awaiting_confirmation') && (
+              <Confirmation repository={detail.data.repository} writable={writable} />
+            )}
+            <div className="grid gap-8 lg:grid-cols-2 lg:items-start">
+              <WebhookPanel repository={detail.data.repository} writable={writable} />
+              <SettingsPanel repository={detail.data.repository} writable={writable} />
+            </div>
             <Branches repository={detail.data.repository} branches={detail.data.branches} writable={writable} />
             <Jobs jobs={detail.data.jobs} writable={writable} />
           </div>
@@ -137,11 +144,17 @@ function Confirmation({ repository, writable }: { repository: Repository; writab
 function Actions({ repository }: { repository: Repository }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const toast = useToast()
   const scan = useScanRepository()
-  const rotate = useRotateWebhookSecret()
   const remove = useDeleteRepository()
   const [deleting, setDeleting] = useState(false)
-  const [secret, setSecret] = useState<WebhookSecret | null>(null)
+  const onDeleted = ({ webhook }: { webhook: { state: string; error?: string | null } }) => {
+    // The hook on the Git host outlives the repository when the Broker could not remove it.
+    if (webhook.state === 'delete_failed') {
+      toast({ tone: 'danger', title: t('repositories.hook.deleteFailed'), description: webhook.error ?? undefined, duration: 15_000 })
+    }
+    navigate('/repositories')
+  }
   return (
     <>
       {repository.project && (
@@ -150,9 +163,6 @@ function Actions({ repository }: { repository: Repository }) {
           {t('repositories.scan')}
         </Button>
       )}
-      <Button variant="secondary" disabled={rotate.isPending} onClick={() => rotate.mutate(repository.id, { onSuccess: setSecret })}>
-        {t('repositories.rotate')}
-      </Button>
       <Button variant="secondary" onClick={() => setDeleting(true)}>
         <Trash2 aria-hidden />
         {t('repositories.delete')}
@@ -164,17 +174,8 @@ function Actions({ repository }: { repository: Repository }) {
         impact={t('repositories.deleteImpact')}
         confirmLabel={t('repositories.delete')}
         pending={remove.isPending}
-        onConfirm={() => remove.mutate(repository.id, { onSuccess: () => navigate('/repositories') })}
+        onConfirm={() => remove.mutate(repository.id, { onSuccess: onDeleted })}
       />
-      <Dialog open={!!secret} onOpenChange={(open) => !open && setSecret(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('repositories.rotated')}</DialogTitle>
-            <DialogDescription>{t('repositories.registeredBody')}</DialogDescription>
-          </DialogHeader>
-          <DialogBody>{secret && <WebhookSecretView webhook={secret} />}</DialogBody>
-        </DialogContent>
-      </Dialog>
     </>
   )
 }
@@ -182,6 +183,7 @@ function Actions({ repository }: { repository: Repository }) {
 function Branches({ repository, branches, writable }: { repository: Repository; branches: Branch[]; writable: boolean }) {
   const { t } = useTranslation()
   const reindex = useReindexBranch()
+  const prune = usePruneBranch()
   return (
     <section aria-labelledby="branches">
       <SectionTitle id="branches" count={branches.length}>
@@ -233,7 +235,7 @@ function Branches({ repository, branches, writable }: { repository: Repository; 
                     <Badge tone={BRANCH_TONE[branch.status] ?? 'neutral'}>{t(`repositories.branchStatus.${branch.status}`, { defaultValue: branch.status })}</Badge>
                   </td>
                   {writable && (
-                    <td className="px-4 py-2 text-right">
+                    <td className="whitespace-nowrap px-4 py-2 text-right">
                       <Button
                         size="sm"
                         variant="ghost"
@@ -241,6 +243,15 @@ function Branches({ repository, branches, writable }: { repository: Repository; 
                         onClick={() => reindex.mutate({ id: repository.id, hash: branch.hash, force: branch.indexed_sha === branch.head_sha })}
                       >
                         {t('repositories.branches.reindex')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={prune.isPending || !repository.project}
+                        title={t('repositories.branches.pruneHint')}
+                        onClick={() => prune.mutate({ id: repository.id, hash: branch.hash })}
+                      >
+                        {t('repositories.branches.prune')}
                       </Button>
                     </td>
                   )}

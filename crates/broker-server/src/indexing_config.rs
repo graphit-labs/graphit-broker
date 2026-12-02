@@ -18,6 +18,9 @@ pub(crate) struct Indexing {
     #[serde(default)]
     retry: Retry,
     retain_snapshots: Option<u32>,
+    retire_grace: Option<Budget>,
+    reconcile_interval: Option<Budget>,
+    max_queued_jobs: Option<u64>,
     #[serde(default)]
     webhook: Webhook,
     request_timeout: Option<Budget>,
@@ -48,6 +51,8 @@ struct Webhook {
     body_bytes: Option<NonZeroUsize>,
     debounce: Option<Budget>,
     min_scan_interval: Option<Budget>,
+    rotation_grace: Option<Budget>,
+    bad_signatures_per_minute: Option<u32>,
 }
 fn bot_username() -> String {
     "graphit-indexer".into()
@@ -68,6 +73,11 @@ pub(crate) struct PreparedIndexing {
     pub base_delay: Duration,
     pub max_delay: Duration,
     pub retain_snapshots: u32,
+    pub retire_grace: Duration,
+    pub reconcile_interval: Duration,
+    pub max_queued_jobs: u64,
+    pub rotation_grace: Duration,
+    pub bad_signatures_per_minute: u32,
     pub webhook_body_bytes: NonZeroUsize,
     pub debounce: Duration,
     pub min_scan_interval: Duration,
@@ -98,6 +108,11 @@ impl Indexing {
             base_delay: seconds(self.retry.base_delay, 30),
             max_delay: seconds(self.retry.max_delay, 1800),
             retain_snapshots: self.retain_snapshots.unwrap_or(3),
+            retire_grace: self.retire_grace.map_or(Duration::ZERO, |b| b.0),
+            reconcile_interval: seconds(self.reconcile_interval, 6 * 3600),
+            max_queued_jobs: self.max_queued_jobs.unwrap_or(10_000),
+            rotation_grace: seconds(self.webhook.rotation_grace, 3600),
+            bad_signatures_per_minute: self.webhook.bad_signatures_per_minute.unwrap_or(20),
             webhook_body_bytes: self
                 .webhook
                 .body_bytes
@@ -118,7 +133,10 @@ impl Indexing {
             && prepared.job_timeout >= prepared.lease_ttl
             && (1..=20).contains(&prepared.max_attempts)
             && prepared.base_delay <= prepared.max_delay
-            && (1..=100).contains(&prepared.retain_snapshots);
+            && (1..=100).contains(&prepared.retain_snapshots)
+            && prepared.reconcile_interval >= Duration::from_secs(60)
+            && prepared.max_queued_jobs >= 1
+            && (1..=10_000).contains(&prepared.bad_signatures_per_minute);
         if !valid {
             eprintln!("invalid indexing settings");
             return Err(ServerError::Configuration);

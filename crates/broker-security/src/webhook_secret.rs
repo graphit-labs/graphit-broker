@@ -1,12 +1,17 @@
-//! Repository webhook secrets: generated, encrypted at rest and checked as HMAC-SHA-256.
+//! Repository webhook secrets and Git provider API tokens: generated or entered, encrypted at
+//! rest, and checked the ways Git hosts sign their deliveries.
 //!
 //! The key is HMAC-SHA256(pepper, domain); the AAD binds each ciphertext to the domain and
-//! its repository, so a ciphertext copied to another repository does not decrypt.
+//! its subject (a repository ID for a webhook secret, `api-token:…` for a provider token), so a
+//! ciphertext copied to another row does not decrypt.
 use aes_gcm::{
     Aes256Gcm,
     aead::{Aead, KeyInit as AeadKeyInit, Payload},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::fmt;
@@ -62,6 +67,47 @@ impl WebhookSecret {
         mac.update(body);
         mac.verify_slice(&expected).is_ok()
     }
+    /// Whether `token` is this secret, compared in constant time: GitLab's `X-Gitlab-Token`.
+    pub fn matches_token(&self, token: &str) -> bool {
+        use subtle::ConstantTimeEq;
+        let ours = <Sha256 as sha2::Digest>::digest(self.0.as_bytes());
+        let theirs = <Sha256 as sha2::Digest>::digest(token.trim().as_bytes());
+        bool::from(ours.as_slice().ct_eq(theirs.as_slice()))
+    }
+    /// The signing token GitLab is configured with: `whsec_` and the base64 of the key, which is
+    /// this secret's text, so every provider signs with the same key bytes.
+    pub fn gitlab_signing_token(&self) -> String {
+        format!("whsec_{}", STANDARD.encode(self.0.as_bytes()))
+    }
+    /// Whether `signatures` (`webhook-signature`: space-separated `v1,<base64>`) holds the
+    /// HMAC-SHA-256 of `{id}.{timestamp}.{body}`, as GitLab's signed webhooks (Standard
+    /// Webhooks) send it. The caller checks the timestamp's age.
+    pub fn verifies_standard(
+        &self,
+        id: &str,
+        timestamp: &str,
+        body: &[u8],
+        signatures: &str,
+    ) -> bool {
+        signatures.split_whitespace().any(|entry| {
+            let Some(encoded) = entry.strip_prefix("v1,") else {
+                return false;
+            };
+            let Ok(expected) = STANDARD.decode(encoded) else {
+                return false;
+            };
+            let Ok(mut mac) = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(self.0.as_bytes())
+            else {
+                return false;
+            };
+            mac.update(id.as_bytes());
+            mac.update(b".");
+            mac.update(timestamp.as_bytes());
+            mac.update(b".");
+            mac.update(body);
+            mac.verify_slice(&expected).is_ok()
+        })
+    }
     /// `sha256=<hex>` of `body`, as a sender signs it.
     pub fn sign(&self, body: &[u8]) -> String {
         let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(self.0.as_bytes())
@@ -101,13 +147,30 @@ impl WebhookSecretProtector {
         let mut bytes = Zeroizing::new([0u8; SECRET_BYTES]);
         getrandom::fill(bytes.as_mut()).map_err(|_| WebhookSecretError::Random)?;
         let secret = WebhookSecret(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_ref())));
-        let ciphertext = self.encrypt(repository, &secret)?;
+        let ciphertext = self.encrypt(repository, secret.0.as_bytes())?;
         Ok((secret, ciphertext))
+    }
+    /// Encrypts a provider API token for `subject` (`api-token:repository:<id>` or
+    /// `api-token:host:<host>`).
+    pub fn seal_token(
+        &self,
+        subject: &str,
+        token: &str,
+    ) -> Result<Zeroizing<String>, WebhookSecretError> {
+        self.encrypt(subject, token.as_bytes())
+    }
+    /// The plaintext of a token sealed for `subject`.
+    pub fn open_token(
+        &self,
+        subject: &str,
+        ciphertext: &str,
+    ) -> Result<Zeroizing<String>, WebhookSecretError> {
+        Ok(self.decrypt(subject, ciphertext)?.0)
     }
     fn encrypt(
         &self,
-        repository: &str,
-        secret: &WebhookSecret,
+        subject: &str,
+        plain: &[u8],
     ) -> Result<Zeroizing<String>, WebhookSecretError> {
         let mut nonce = [0u8; 12];
         getrandom::fill(&mut nonce).map_err(|_| WebhookSecretError::Random)?;
@@ -116,8 +179,8 @@ impl WebhookSecretProtector {
             .encrypt(
                 &nonce.into(),
                 Payload {
-                    msg: secret.0.as_bytes(),
-                    aad: &aad(repository),
+                    msg: plain,
+                    aad: &aad(subject),
                 },
             )
             .map_err(|_| WebhookSecretError::Crypto)?;
@@ -197,6 +260,43 @@ mod tests {
         assert!(
             WebhookSecretProtector::new(Zeroizing::new(vec![1; 31].into_boxed_slice())).is_err()
         );
+    }
+
+    #[test]
+    fn tokens_are_sealed_per_subject_and_gitlab_checks_hold() {
+        let protector = protector(7);
+        let sealed = protector
+            .seal_token("api-token:host:gitlab.com", "glpat-x")
+            .unwrap();
+        assert_eq!(
+            protector
+                .open_token("api-token:host:gitlab.com", &sealed)
+                .unwrap()
+                .as_str(),
+            "glpat-x"
+        );
+        assert!(
+            protector
+                .open_token("api-token:host:github.com", &sealed)
+                .is_err()
+        );
+        let secret = WebhookSecret(Zeroizing::new("s3cret".into()));
+        assert!(secret.matches_token(" s3cret"));
+        assert!(!secret.matches_token("s3cret2"));
+        assert!(!secret.matches_token(""));
+        // Standard Webhooks: base64 HMAC of `id.timestamp.body`, keyed with the base64-decoded
+        // signing token, here the secret's own bytes.
+        let token = secret.gitlab_signing_token();
+        assert_eq!(token, "whsec_czNjcmV0");
+        let key = STANDARD.decode(token.trim_start_matches("whsec_")).unwrap();
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&key).unwrap();
+        mac.update(b"msg_1.1700000000.{}");
+        let good = format!("v1,{}", STANDARD.encode(mac.finalize().into_bytes()));
+        assert!(secret.verifies_standard("msg_1", "1700000000", b"{}", &good));
+        assert!(secret.verifies_standard("msg_1", "1700000000", b"{}", &format!("v1,AAAA {good}")));
+        assert!(!secret.verifies_standard("msg_2", "1700000000", b"{}", &good));
+        assert!(!secret.verifies_standard("msg_1", "1700000001", b"{}", &good));
+        assert!(!secret.verifies_standard("msg_1", "1700000000", b"{}", &good[3..]));
     }
 
     #[test]

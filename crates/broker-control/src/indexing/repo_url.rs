@@ -68,15 +68,25 @@ pub fn validate(raw: &str, allowed_hosts: &[String]) -> Result<RepositoryUrl, &'
     })
 }
 
-/// The provider a host implies; phase 1 verifies GitHub and generic webhooks.
+/// The provider a public host implies; self-hosted instances are chosen at registration.
 pub fn provider_for(host: &str) -> &'static str {
-    if host == "github.com" {
-        "github"
-    } else {
-        "generic"
+    match host {
+        "github.com" => "github",
+        "gitlab.com" => "gitlab",
+        "bitbucket.org" => "bitbucket_cloud",
+        "codeberg.org" => "gitea",
+        _ => "generic",
     }
 }
-pub const PROVIDERS: &[&str] = &["github", "generic"];
+/// `gitea` covers Gitea and Forgejo, which send the same webhooks.
+pub const PROVIDERS: &[&str] = &[
+    "github",
+    "gitlab",
+    "bitbucket_cloud",
+    "bitbucket_dc",
+    "gitea",
+    "generic",
+];
 
 #[cfg(test)]
 mod tests {

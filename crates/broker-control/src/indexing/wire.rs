@@ -18,6 +18,10 @@ pub struct WorkerRegistration {
     pub ssh_public_keys: Vec<SshPublicKey>,
     #[serde(default)]
     pub last_error_code: Option<String>,
+    /// Git hosts this worker can reach; it leases only jobs of repositories on them. Empty
+    /// means every host.
+    #[serde(default)]
+    pub hosts: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -55,7 +59,7 @@ pub struct LeasedJob {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct JobLease {
     pub id: String,
-    /// `probe`, `scan` or `index`.
+    /// `probe`, `scan`, `index`, `retire` or `prune`.
     pub kind: String,
     /// The fencing token every heartbeat and completion repeats.
     pub attempt: i64,
@@ -92,7 +96,8 @@ pub struct LeasedProject {
     pub name: String,
     pub is_default_branch: bool,
 }
-/// Where and as what the worker publishes an `index` job.
+/// Where and as what the worker publishes an `index` job; for `retire` and `prune`, which
+/// artifact they change (their `version` is empty).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Publication {
     /// The Broker origin the job token is valid for.
@@ -177,6 +182,12 @@ pub struct IndexResult {
     pub embeddings: Option<String>,
     #[serde(default)]
     pub publications: Vec<PublicationResult>,
+    /// Versions retention unpublished after the publication.
+    #[serde(default)]
+    pub unpublished: Vec<Unpublished>,
+    /// Why retention did not run; the Broker then queues a `prune` job.
+    #[serde(default)]
+    pub prune_error: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PublicationResult {
@@ -187,7 +198,21 @@ pub struct PublicationResult {
     pub version: String,
     #[serde(default)]
     pub sha256: Option<String>,
+    /// `published`, or `latest` when the snapshot already existed and only `latest` moved.
     pub status: String,
+}
+/// `retire` and `prune`: what was taken out of the catalogue.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct RetireResult {
+    #[serde(default)]
+    pub unpublished: Vec<Unpublished>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Unpublished {
+    /// `knowledge` or `ast`.
+    #[serde(rename = "type")]
+    pub artifact_type: String,
+    pub version: String,
 }
 
 /// Error codes that fail a job at once instead of retrying.

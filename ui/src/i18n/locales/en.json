@@ -800,14 +800,30 @@
       "none": "No worker is connected. Deploy a Graphit Code worker with a worker credential; until then jobs wait in the queue.",
       "online": "Online",
       "offline": "Offline",
-      "copyKey": "Copy fingerprint"
+      "copyKey": "Copy fingerprint",
+      "noneTitle": "No worker is connected",
+      "heartbeat": "Last heartbeat",
+      "owner": "Credential",
+      "capacity": "Load",
+      "load": "{{active}} of {{capacity}} jobs",
+      "hosts": "Reaches",
+      "allHosts": "Every allowed host",
+      "started": "Started",
+      "lastLease": "last job",
+      "keys": "SSH keys",
+      "lastError": "Last error",
+      "jobs": "Jobs on {{worker}}",
+      "leaseExpires": "Lease expires"
     },
     "webhook": {
       "url": "Webhook URL",
       "secret": "Webhook secret",
       "secretHint": "The sender signs each delivery with HMAC-SHA256 in {{header}}.",
       "copyUrl": "Copy webhook URL",
-      "copySecret": "Copy secret"
+      "copySecret": "Copy secret",
+      "signingToken": "Signing token",
+      "signingTokenHint": "For a GitLab signed webhook: paste this as its signing token.",
+      "copySigningToken": "Copy signing token"
     },
     "confirm": {
       "title": "Project",
@@ -830,7 +846,9 @@
       "default": "default",
       "reindex": "Reindex",
       "copyRef": "Copy Hub reference",
-      "updating": "updating"
+      "updating": "updating",
+      "prune": "Apply retention",
+      "pruneHint": "Remove this branch's snapshots beyond the retention policy"
     },
     "branchStatus": {
       "indexed": "Indexed",
@@ -850,7 +868,9 @@
     "jobKind": {
       "probe": "Probe",
       "scan": "Scan",
-      "index": "Index"
+      "index": "Index",
+      "retire": "Retire",
+      "prune": "Retention"
     },
     "jobState": {
       "queued": "Queued",
@@ -859,6 +879,117 @@
       "failed": "Failed",
       "cancelled": "Cancelled",
       "superseded": "Superseded"
+    },
+    "registeredManaged": "The Broker created the webhook on the Git host. Open the repository to confirm its project.",
+    "registeredFailed": "The Broker couldn't create the webhook. Retry, or add it on the Git host by hand: the secret is shown only once.",
+    "providerLabel": "Provider",
+    "providerAuto": "Detect from the host",
+    "provider": {
+      "github": "GitHub",
+      "gitlab": "GitLab",
+      "bitbucket_cloud": "Bitbucket Cloud",
+      "bitbucket_dc": "Bitbucket Data Center",
+      "gitea": "Gitea / Forgejo",
+      "generic": "Generic"
+    },
+    "apiUrl": "API URL",
+    "apiUrlHint": "Only for self-hosted instances, such as https://gitlab.example.com/api/v4. Leave empty to derive it from the host.",
+    "apiToken": "API token",
+    "apiTokenHint": "Optional. A provider token for this repository only, so the Broker creates its webhook; otherwise the host's default token applies. It is never shown again.",
+    "hook": {
+      "title": "Webhook",
+      "state": {
+        "active": "Active",
+        "failed": "Failed",
+        "manual": "Manual"
+      },
+      "stateBody": {
+        "active": "The Broker created it through the provider API and keeps it up to date.",
+        "failed": "The Broker couldn't create it through the provider API.",
+        "manual": "Set up by hand on the Git host."
+      },
+      "failedShort": "Webhook failed",
+      "created": "The Broker created the webhook on {{host}}.",
+      "retry": "Retry",
+      "create": "Create webhook",
+      "hookId": "Hook ID",
+      "token": "API token",
+      "tokenSource": {
+        "repository": "This repository's own token",
+        "host": "The host's default token",
+        "none": "None: the webhook must be set up by hand"
+      },
+      "header": "Signature header",
+      "previousSecret": "After the last rotation the previous secret still verifies deliveries; it expires",
+      "rotatedManaged": "The Broker updated the hook on the Git host with this secret; there is nothing to change there.",
+      "grace": "The previous secret keeps working for a grace period, so deliveries already on their way still verify.",
+      "setToken": "Set API token",
+      "replaceToken": "Replace API token",
+      "removeToken": "Remove API token",
+      "removeTokenTitle": "Remove this repository's API token?",
+      "removeTokenImpact": "The Broker falls back to the default token for {{host}}, if there is one.",
+      "tokenTitle": "API token for {{name}}",
+      "tokenBody": "Used only for this repository, instead of the host's default token. It is never shown again.",
+      "deleteFailed": "The webhook is still on the Git host. Remove it there by hand."
+    },
+    "settings": {
+      "title": "Settings",
+      "edit": "Edit",
+      "editTitle": "Edit {{name}}",
+      "editBody": "Changing the branch filters queues a scan.",
+      "save": "Save",
+      "indexing": "Enabled",
+      "on": "Yes",
+      "off": "No",
+      "include": "Branches to index",
+      "includeHint": "One pattern per line, such as release/*. Leave empty to index every branch.",
+      "exclude": "Branches to skip",
+      "excludeHint": "One pattern per line. Skipped even when they match the list above.",
+      "max": "Maximum branches",
+      "maxHint": "Branches past this limit aren't indexed.",
+      "allBranches": "Every branch",
+      "none": "None",
+      "apiFromHost": "Derived from the host",
+      "apiUrlHint": "Only for self-hosted instances. Leave empty to derive it from the host.",
+      "enabled": "Index this repository",
+      "enabledHelp": "When off, webhooks and scans are ignored; snapshots already in the Hub stay."
+    },
+    "queue": {
+      "title": "Queue",
+      "queued": "Queued",
+      "leased": "Running",
+      "failed": "Failed in 24 h",
+      "limit": "Queue limit"
+    },
+    "tokens": {
+      "title": "API tokens",
+      "body": "Default provider tokens per Git host. The Broker uses them to create and remove webhooks; a repository's own token takes precedence. Tokens are write-only.",
+      "add": "Add token",
+      "replace": "Replace",
+      "replaceTitle": "Replace the token for {{host}}",
+      "remove": "Remove",
+      "removeTitle": "Remove the token for {{host}}?",
+      "removeImpact": "The Broker can no longer manage webhooks on this host for repositories without their own token. Webhooks already created stay.",
+      "dialogBody": "Give the token only the permission below for its provider. It is never shown again.",
+      "host": "Host",
+      "token": "Token",
+      "tokenHint": "Write-only: the Broker never shows it again.",
+      "save": "Save token",
+      "defaultApi": "Default API for the host",
+      "updated": "Set by {{who}}, updated",
+      "empty": {
+        "title": "No host token",
+        "body": "Without a token, webhooks are set up by hand on the Git host."
+      },
+      "permissionsTitle": "Minimal permissions",
+      "permission": {
+        "github": "A fine-grained token with the repository permission \"Webhooks: write\" (classic token: admin:repo_hook).",
+        "gitlab": "A token with the api scope, from an account with the Maintainer role on the project.",
+        "bitbucket_cloud": "A repository or workspace access token with the Webhooks permission, or an Atlassian API token entered as email:token with the read:webhook:bitbucket, write:webhook:bitbucket and delete:webhook:bitbucket scopes.",
+        "bitbucket_dc": "An HTTP access token with Repository admin permission.",
+        "gitea": "A token with the write:repository scope, from a repository admin.",
+        "generic": "No provider API: add the webhook on the Git host by hand."
+      }
     }
   }
 }

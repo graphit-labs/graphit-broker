@@ -1,24 +1,27 @@
 import { useId, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useParams } from 'react-router'
-import { AlertTriangle, GitBranch, KeyRound, Plus, Server } from 'lucide-react'
-import { useRegisterRepository, useRepositories, useWorkers } from '@/api/queries'
-import type { Repository, WebhookSecret } from '@/api/schemas'
+import { Link, useParams, useSearchParams } from 'react-router'
+import { AlertTriangle, CheckCircle2, GitBranch, KeyRound, Plus, RefreshCw, Server } from 'lucide-react'
+import { useInstallWebhook, useRegisterRepository, useRepositories, useWorkers } from '@/api/queries'
+import { PROVIDERS, type Repository, type RepositoryInput, type Webhook, type WebhookSecret } from '@/api/schemas'
 import { useSession } from '@/app/session'
 import { Page, PageHeader, SectionTitle } from '@/components/page'
-import { Badge, StatusDot } from '@/components/ui/badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { CopyButton } from '@/components/ui/copy-button'
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/ui/label'
-import { RelativeTime } from '@/components/ui/relative-time'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { SkeletonList } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { errorMessage, fieldError } from '@/lib/errors'
+import { ApiTokensView } from './ApiTokens'
 import { RepositoryDetail } from './RepositoryDetail'
 import { STATUS_TONE } from './status'
+import { WebhookSecretView } from './WebhookPanel'
+import { WorkersView } from './Workers'
 
 /** Repositories the Broker indexes: register, follow their workers' keys and open one. */
 export function RepositoriesPage() {
@@ -26,10 +29,14 @@ export function RepositoriesPage() {
   return id ? <RepositoryDetail id={id} /> : <RepositoryList />
 }
 
+const VIEWS = ['repositories', 'workers', 'tokens'] as const
+type View = (typeof VIEWS)[number]
+
 function RepositoryList() {
   const { t } = useTranslation()
   const { can } = useSession()
-  const repositories = useRepositories()
+  const [params, setParams] = useSearchParams()
+  const view: View = VIEWS.find((v) => v === params.get('view')) ?? 'repositories'
   const [registering, setRegistering] = useState(false)
   return (
     <Page>
@@ -45,42 +52,70 @@ function RepositoryList() {
           )
         }
       />
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:items-start">
-        <section aria-labelledby="repository-list">
-          <SectionTitle id="repository-list" count={repositories.data?.repositories.length}>
+      <Tabs value={view} onValueChange={(v) => setParams(v === 'repositories' ? {} : { view: v }, { replace: true })} className="mb-4">
+        <TabsList>
+          <TabsTrigger value="repositories">
+            <GitBranch />
             {t('repositories.list')}
-          </SectionTitle>
-          {repositories.isError ? (
-            <ErrorState
-              title={t('repositories.error')}
-              message={errorMessage(repositories.error, t)}
-              onRetry={() => void repositories.refetch()}
-              retrying={repositories.isFetching}
-            />
-          ) : repositories.isPending ? (
-            <Card className="p-4">
-              <SkeletonList rows={3} label={t('common.loading')} />
-            </Card>
-          ) : repositories.data.repositories.length === 0 ? (
-            <Card>
-              <EmptyState icon={<GitBranch />} title={t('repositories.empty.title')}>
-                {t('repositories.empty.body')}
-              </EmptyState>
-            </Card>
-          ) : (
-            <ul className="grid gap-3">
-              {repositories.data.repositories.map((repository) => (
-                <li key={repository.id}>
-                  <RepositoryCard repository={repository} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-        <WorkersPanel />
-      </div>
+          </TabsTrigger>
+          <TabsTrigger value="workers">
+            <Server />
+            {t('repositories.workers.title')}
+          </TabsTrigger>
+          <TabsTrigger value="tokens">
+            <KeyRound />
+            {t('repositories.tokens.title')}
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+      {view === 'workers' ? <WorkersView /> : view === 'tokens' ? <ApiTokensView /> : <RepositoryListView />}
       <RegisterDialog open={registering} onOpenChange={setRegistering} />
     </Page>
+  )
+}
+
+function RepositoryListView() {
+  const { t } = useTranslation()
+  const repositories = useRepositories()
+  const workers = useWorkers()
+  return (
+    <section aria-labelledby="repository-list" className="grid gap-3">
+      <SectionTitle id="repository-list" count={repositories.data?.repositories.length}>
+        {t('repositories.list')}
+      </SectionTitle>
+      {workers.data?.workers.length === 0 && (
+        <p className="flex gap-2 rounded-lg bg-warning-soft px-3 py-2 text-sm">
+          <Server aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+          {t('repositories.workers.none')}
+        </p>
+      )}
+      {repositories.isError ? (
+        <ErrorState
+          title={t('repositories.error')}
+          message={errorMessage(repositories.error, t)}
+          onRetry={() => void repositories.refetch()}
+          retrying={repositories.isFetching}
+        />
+      ) : repositories.isPending ? (
+        <Card className="p-4">
+          <SkeletonList rows={3} label={t('common.loading')} />
+        </Card>
+      ) : repositories.data.repositories.length === 0 ? (
+        <Card>
+          <EmptyState icon={<GitBranch />} title={t('repositories.empty.title')}>
+            {t('repositories.empty.body')}
+          </EmptyState>
+        </Card>
+      ) : (
+        <ul className="grid gap-3">
+          {repositories.data.repositories.map((repository) => (
+            <li key={repository.id}>
+              <RepositoryCard repository={repository} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }
 
@@ -98,6 +133,7 @@ function RepositoryCard({ repository }: { repository: Repository }) {
           </h3>
           <p className="truncate font-mono text-xs text-fg-muted">{repository.url}</p>
         </div>
+        {repository.webhook.state === 'failed' && <Badge tone="danger">{t('repositories.hook.failedShort')}</Badge>}
         <Badge tone={STATUS_TONE[repository.status]}>{t(`repositories.status.${repository.status}`)}</Badge>
       </div>
       {repository.project && (
@@ -110,119 +146,90 @@ function RepositoryCard({ repository }: { repository: Repository }) {
   )
 }
 
-/** The workers that index, and the public keys a Git host must authorize for them. */
-function WorkersPanel() {
-  const { t } = useTranslation()
-  const workers = useWorkers()
-  return (
-    <section aria-labelledby="workers" className="lg:sticky lg:top-5">
-      <SectionTitle id="workers" count={workers.data?.workers.length}>
-        {t('repositories.workers.title')}
-      </SectionTitle>
-      <Card className="grid gap-3 p-4">
-        <p className="text-sm text-fg-muted">{t('repositories.workers.body')}</p>
-        {workers.isPending ? (
-          <SkeletonList rows={2} label={t('common.loading')} />
-        ) : workers.isError ? (
-          <p role="alert" className="text-sm text-danger">
-            {errorMessage(workers.error, t)}
-          </p>
-        ) : workers.data.workers.length === 0 ? (
-          <p className="flex gap-2 rounded-lg bg-warning-soft px-3 py-2 text-sm">
-            <Server aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
-            {t('repositories.workers.none')}
-          </p>
-        ) : (
-          <ul className="grid gap-3" aria-label={t('repositories.workers.title')}>
-            {workers.data.workers.map((worker) => (
-              <li key={worker.worker_id} className="grid gap-1 border-t pt-3 first:border-t-0 first:pt-0">
-                <div className="flex items-center gap-2 text-sm">
-                  <StatusDot tone={worker.online ? 'success' : 'neutral'} />
-                  <span className="font-medium">{worker.hostname}</span>
-                  <span className="text-fg-subtle">{worker.code_version}</span>
-                </div>
-                <p className="text-xs text-fg-muted">
-                  {worker.online ? t('repositories.workers.online') : t('repositories.workers.offline')} ·{' '}
-                  <RelativeTime value={worker.heartbeat_at} />
-                </p>
-                {worker.ssh_public_keys.map((key) => (
-                  <p key={key.fingerprint} className="flex min-w-0 items-center gap-1 text-xs">
-                    <KeyRound aria-hidden className="size-3.5 shrink-0 text-fg-subtle" />
-                    <span className="text-fg-muted">{key.type}</span>
-                    <code className="truncate">{key.fingerprint}</code>
-                    <CopyButton value={key.fingerprint} label={t('repositories.workers.copyKey')} />
-                  </p>
-                ))}
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
-    </section>
-  )
-}
-
-/** The webhook URL and its secret, shown once, with the header the sender signs with. */
-export function WebhookSecretView({ webhook }: { webhook: WebhookSecret }) {
-  const { t } = useTranslation()
-  return (
-    <div className="grid gap-3">
-      <Field id="webhook-url" label={t('repositories.webhook.url')}>
-        <div className="flex items-start gap-1 rounded-md border bg-surface-2 p-2">
-          <code id="webhook-url" className="min-w-0 flex-1 break-all text-sm">
-            {webhook.url}
-          </code>
-          <CopyButton value={webhook.url} label={t('repositories.webhook.copyUrl')} />
-        </div>
-      </Field>
-      <Field id="webhook-secret" label={t('repositories.webhook.secret')} hint={t('repositories.webhook.secretHint', { header: webhook.signature_header })}>
-        <div className="flex items-start gap-1 rounded-md border bg-surface-2 p-2">
-          <code id="webhook-secret" className="min-w-0 flex-1 break-all text-sm" aria-label={t('repositories.webhook.secret')}>
-            {webhook.secret}
-          </code>
-          <CopyButton value={webhook.secret} label={t('repositories.webhook.copySecret')} />
-        </div>
-      </Field>
-    </div>
-  )
-}
+const AUTO = 'auto'
 
 function RegisterDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useTranslation()
   const uid = useId()
   const register = useRegisterRepository()
+  const install = useInstallWebhook()
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
-  const [done, setDone] = useState<{ id: string; webhook: WebhookSecret } | null>(null)
+  const [provider, setProvider] = useState(AUTO)
+  const [apiUrl, setApiUrl] = useState('')
+  const [apiToken, setApiToken] = useState('')
+  const [done, setDone] = useState<{ repository: Repository; secret: WebhookSecret; hook: Webhook } | null>(null)
   const close = (next: boolean) => {
     if (next) return onOpenChange(true)
     register.reset()
+    install.reset()
     setDone(null)
     setName('')
     setUrl('')
+    setProvider(AUTO)
+    setApiUrl('')
+    setApiToken('')
     onOpenChange(false)
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    register.mutate({ name, url }, { onSuccess: (result) => setDone({ id: result.repository.id, webhook: result.webhook }) })
+    const input: RepositoryInput = { name, url }
+    if (provider !== AUTO) input.provider = provider
+    if (apiUrl.trim()) input.api_url = apiUrl.trim()
+    if (apiToken) input.api_token = apiToken
+    register.mutate(input, { onSuccess: (result) => setDone({ repository: result.repository, secret: result.webhook, hook: result.repository.webhook }) })
+  }
+  const retry = () => {
+    if (done) install.mutate(done.repository.id, { onSuccess: (result) => setDone({ ...done, hook: result.webhook }) })
   }
   const urlError = fieldError(register.error, 'url', t)
   const nameError = fieldError(register.error, 'name', t)
+  const apiUrlError = fieldError(register.error, 'api_url', t)
+  const tokenError = fieldError(register.error, 'api_token', t)
+  const description = !done
+    ? t('repositories.registerBody')
+    : done.hook.state === 'active'
+      ? t('repositories.registeredManaged')
+      : done.hook.state === 'failed'
+        ? t('repositories.registeredFailed')
+        : t('repositories.registeredBody')
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{done ? t('repositories.registered') : t('repositories.register')}</DialogTitle>
-          <DialogDescription>{done ? t('repositories.registeredBody') : t('repositories.registerBody')}</DialogDescription>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         {done ? (
           <>
-            <DialogBody>
-              <WebhookSecretView webhook={done.webhook} />
+            <DialogBody className="grid gap-4">
+              {done.hook.state === 'active' ? (
+                <p className="flex gap-2 rounded-lg bg-success-soft px-3 py-2 text-sm">
+                  <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
+                  {t('repositories.hook.created', { host: done.repository.host })}
+                </p>
+              ) : (
+                <>
+                  {done.hook.state === 'failed' && (
+                    <div role="alert" className="grid gap-2 rounded-lg bg-danger-soft px-3 py-2 text-sm">
+                      <p className="flex gap-2">
+                        <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-danger" />
+                        {done.hook.error ?? t('repositories.hook.failedShort')}
+                      </p>
+                      {install.isError && <p className="text-danger">{errorMessage(install.error, t)}</p>}
+                      <Button size="sm" variant="secondary" className="justify-self-start" disabled={install.isPending} onClick={retry}>
+                        <RefreshCw aria-hidden />
+                        {t('repositories.hook.retry')}
+                      </Button>
+                    </div>
+                  )}
+                  <WebhookSecretView webhook={done.secret} />
+                </>
+              )}
             </DialogBody>
             <DialogFooter>
               <Button variant="primary" asChild>
-                <Link to={`/repositories/${done.id}`} onClick={() => close(false)}>
+                <Link to={`/repositories/${done.repository.id}`} onClick={() => close(false)}>
                   {t('repositories.open')}
                 </Link>
               </Button>
@@ -245,7 +252,35 @@ function RegisterDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
                   required
                 />
               </Field>
-              {register.isError && !urlError && !nameError && (
+              <Field id={`${uid}-provider`} label={t('repositories.providerLabel')}>
+                <Select value={provider} onValueChange={setProvider}>
+                  <SelectTrigger id={`${uid}-provider`}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={AUTO}>{t('repositories.providerAuto')}</SelectItem>
+                    {PROVIDERS.map((p) => (
+                      <SelectItem key={p} value={p}>
+                        {t(`repositories.provider.${p}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field id={`${uid}-api-url`} label={t('repositories.apiUrl')} hint={t('repositories.apiUrlHint')} error={apiUrlError}>
+                <Input
+                  id={`${uid}-api-url`}
+                  value={apiUrl}
+                  onChange={(e) => setApiUrl(e.target.value)}
+                  className="font-mono"
+                  spellCheck={false}
+                  placeholder="https://gitlab.example.com/api/v4"
+                />
+              </Field>
+              <Field id={`${uid}-api-token`} label={t('repositories.apiToken')} hint={t('repositories.apiTokenHint')} error={tokenError}>
+                <Input id={`${uid}-api-token`} type="password" autoComplete="off" value={apiToken} onChange={(e) => setApiToken(e.target.value)} />
+              </Field>
+              {register.isError && !urlError && !nameError && !apiUrlError && !tokenError && (
                 <p role="alert" className="flex gap-2 text-sm text-danger">
                   <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />
                   {errorMessage(register.error, t)}

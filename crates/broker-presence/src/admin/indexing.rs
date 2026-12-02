@@ -11,7 +11,7 @@ use axum::{
 };
 use broker_control::{
     Error, Indexing, SystemAction,
-    indexing::{ProjectConfirmation, RepositoryInput},
+    indexing::{ApiTokenInput, ProjectConfirmation, RepositoryInput, RepositoryUpdate},
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -24,7 +24,26 @@ pub(super) fn routes(router: Router<Arc<AdminState>>) -> Router<Arc<AdminState>>
         )
         .route(
             "/admin/api/v1/repositories/{id}",
-            get(repository).delete(delete_repository),
+            get(repository)
+                .put(update_repository)
+                .delete(delete_repository),
+        )
+        .route(
+            "/admin/api/v1/repositories/{id}/webhook",
+            post(install_webhook),
+        )
+        .route(
+            "/admin/api/v1/repositories/{id}/api-token",
+            put(set_repository_token).delete(clear_repository_token),
+        )
+        .route(
+            "/admin/api/v1/repositories/{id}/branches/{hash}/prune",
+            post(prune),
+        )
+        .route("/admin/api/v1/indexing/api-tokens", get(api_tokens))
+        .route(
+            "/admin/api/v1/indexing/api-tokens/{host}",
+            put(set_api_token).delete(delete_api_token),
         )
         .route("/admin/api/v1/repositories/{id}/probe", post(probe))
         .route("/admin/api/v1/repositories/{id}/project", put(confirm))
@@ -121,7 +140,169 @@ async fn delete_repository(
         state
             .writer(&headers, SystemAction::RepositoriesWrite)
             .await?;
-        state.indexing()?.delete_repository(&id).await?;
+        let (webhook, error) = state.indexing()?.delete_repository(&id).await?;
+        json(
+            &state,
+            StatusCode::OK,
+            &serde_json::json!({ "webhook": { "state": webhook, "error": error } }),
+        )
+    })
+    .await
+}
+async fn update_repository(
+    State(state): State<Arc<AdminState>>,
+    id: Result<Path<String>, PathRejection>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    respond(&state, &headers, async {
+        let id = path(id, invalid)?;
+        let session = state
+            .writer(&headers, SystemAction::RepositoriesWrite)
+            .await?;
+        let input: RepositoryUpdate = body(request, invalid).await?;
+        let repository = state
+            .indexing()?
+            .update_repository(&id, &input, &session.subject)
+            .await?;
+        json(
+            &state,
+            StatusCode::OK,
+            &serde_json::json!({ "repository": repository }),
+        )
+    })
+    .await
+}
+async fn install_webhook(
+    State(state): State<Arc<AdminState>>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+) -> Response {
+    respond(&state, &headers, async {
+        let id = path(id, invalid)?;
+        state
+            .writer(&headers, SystemAction::RepositoriesWrite)
+            .await?;
+        let indexing = state.indexing()?;
+        indexing.repository(&id).await?;
+        let webhook = indexing.install_webhook(&id).await?;
+        json(
+            &state,
+            StatusCode::OK,
+            &serde_json::json!({ "webhook": webhook }),
+        )
+    })
+    .await
+}
+async fn set_repository_token(
+    State(state): State<Arc<AdminState>>,
+    id: Result<Path<String>, PathRejection>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    respond(&state, &headers, async {
+        let id = path(id, invalid)?;
+        state
+            .writer(&headers, SystemAction::RepositoriesWrite)
+            .await?;
+        let input: ApiTokenInput = body(request, invalid).await?;
+        if input.api_url.is_some() {
+            return Err(invalid());
+        }
+        state
+            .indexing()?
+            .set_repository_token(&id, Some(&input.token))
+            .await?;
+        Ok(ok(StatusCode::NO_CONTENT, Vec::new()))
+    })
+    .await
+}
+async fn clear_repository_token(
+    State(state): State<Arc<AdminState>>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+) -> Response {
+    respond(&state, &headers, async {
+        let id = path(id, invalid)?;
+        state
+            .writer(&headers, SystemAction::RepositoriesWrite)
+            .await?;
+        state.indexing()?.set_repository_token(&id, None).await?;
+        Ok(ok(StatusCode::NO_CONTENT, Vec::new()))
+    })
+    .await
+}
+async fn prune(
+    State(state): State<Arc<AdminState>>,
+    ids: Result<Path<(String, String)>, PathRejection>,
+    headers: HeaderMap,
+) -> Response {
+    respond(&state, &headers, async {
+        let (id, hash) = path(ids, invalid)?;
+        let session = state
+            .writer(&headers, SystemAction::RepositoriesWrite)
+            .await?;
+        let job = state
+            .indexing()?
+            .prune(&id, &hash, &session.subject)
+            .await?;
+        json(
+            &state,
+            StatusCode::ACCEPTED,
+            &serde_json::json!({ "job": job }),
+        )
+    })
+    .await
+}
+async fn api_tokens(State(state): State<Arc<AdminState>>, headers: HeaderMap) -> Response {
+    respond(&state, &headers, async {
+        state
+            .allowed(&headers, SystemAction::RepositoriesRead)
+            .await?;
+        let indexing = state.indexing()?;
+        let tokens = indexing.api_tokens().await?;
+        json(
+            &state,
+            StatusCode::OK,
+            &serde_json::json!({
+                "tokens": tokens,
+                "allowed_hosts": indexing.config().allowed_hosts,
+            }),
+        )
+    })
+    .await
+}
+async fn set_api_token(
+    State(state): State<Arc<AdminState>>,
+    host: Result<Path<String>, PathRejection>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    respond(&state, &headers, async {
+        let host = path(host, invalid)?;
+        let session = state
+            .writer(&headers, SystemAction::RepositoriesWrite)
+            .await?;
+        let input: ApiTokenInput = body(request, invalid).await?;
+        state
+            .indexing()?
+            .set_api_token(&host, &input, &session.subject)
+            .await?;
+        Ok(ok(StatusCode::NO_CONTENT, Vec::new()))
+    })
+    .await
+}
+async fn delete_api_token(
+    State(state): State<Arc<AdminState>>,
+    host: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+) -> Response {
+    respond(&state, &headers, async {
+        let host = path(host, invalid)?;
+        state
+            .writer(&headers, SystemAction::RepositoriesWrite)
+            .await?;
+        state.indexing()?.delete_api_token(&host).await?;
         Ok(ok(StatusCode::NO_CONTENT, Vec::new()))
     })
     .await
@@ -326,11 +507,11 @@ async fn workers(State(state): State<Arc<AdminState>>, headers: HeaderMap) -> Re
         state
             .allowed(&headers, SystemAction::RepositoriesRead)
             .await?;
-        let workers = state.indexing()?.workers().await?;
+        let (workers, queue) = state.indexing()?.workers().await?;
         json(
             &state,
             StatusCode::OK,
-            &serde_json::json!({ "workers": workers }),
+            &serde_json::json!({ "workers": workers, "queue": queue }),
         )
     })
     .await

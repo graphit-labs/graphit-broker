@@ -180,7 +180,15 @@ indexing:
   lease_ttl: 2m
   retry: {max_attempts: 5, base_delay: 30s, max_delay: 30m}
   retain_snapshots: 3
-  webhook: {body_bytes: 10485760, debounce: 10s, min_scan_interval: 30s}
+  retire_grace: 1h            # default 0: retire at once
+  reconcile_interval: 6h
+  max_queued_jobs: 10000
+  webhook:
+    body_bytes: 10485760
+    debounce: 10s
+    min_scan_interval: 30s
+    rotation_grace: 1h
+    bad_signatures_per_minute: 20
 ```
 
 The `*_bytes` keys are hard size caps on request bodies, identity documents, grant lists and
@@ -420,15 +428,21 @@ Repository indexing: registration in the console, webhooks and the worker job AP
 | `lease_ttl` | `2m` | How long a lease lasts without a heartbeat (at least `10s`) |
 | `retry.max_attempts` | `5` | Attempts before a job fails (1–20) |
 | `retry.base_delay`, `retry.max_delay` | `30s`, `30m` | Exponential backoff with jitter between attempts |
-| `retain_snapshots` | `3` | Snapshots per branch to keep in the catalogue, sent to workers (1–100). Workers do not prune older snapshots yet |
+| `retain_snapshots` | `3` | Snapshots per branch and type the catalogue keeps besides `latest` (1–100); workers unpublish older ones |
+| `retire_grace` | `0` | How long a deleted or unmarked branch keeps its snapshots before a `retire` job unpublishes them |
+| `reconcile_interval` | `6h` | Every pinned repository is scanned at least this often (at least `1m`) |
+| `max_queued_jobs` | `10000` | Jobs that may wait at once; more are refused with `queue_full` |
 | `webhook.body_bytes` | `10485760` | Webhook body cap |
 | `webhook.debounce` | `10s` | Delay before a webhook's scan starts |
 | `webhook.min_scan_interval` | `30s` | Least time between two scans of one repository |
+| `webhook.rotation_grace` | `1h` | How long the previous secret still verifies after a rotation |
+| `webhook.bad_signatures_per_minute` | `20` | Bad signatures per repository per minute (three times this per address) before `429 rate_limited` |
 | `request_timeout` | `10s` | Worker API requests, besides a lease's long poll |
 
 Job tokens are issued for `auth.audience` with every scope `storage.required_scopes`,
 `services.embeddings.required_scopes` and `services.rerank.required_scopes` name, so they pass
-those routes. Webhook secrets are encrypted under `auth.pepper`.
+those routes. Webhook secrets and provider API tokens are encrypted under `auth.pepper`.
+Provider API tokens are set in the console, not in this file.
 
 ### `upstream` (embeddings and rerank)
 
