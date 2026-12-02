@@ -755,7 +755,7 @@ fn timestamp_conversion_rejects_invalid_range_and_orders_numerically() {
     assert!(TimestampMicros::new(2).unwrap() > TimestampMicros::new(1).unwrap());
 }
 
-const TYPED_SCHEMA_ORACLE: usize = 217;
+const TYPED_SCHEMA_ORACLE: usize = 229;
 
 #[test]
 fn typed_schema_projects_every_declared_column_and_constraint() {
@@ -776,7 +776,7 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .filter(|table| table.primary_key().inline())
             .count(),
-        20
+        21
     );
     assert_eq!(
         definitions
