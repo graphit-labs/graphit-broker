@@ -27,7 +27,8 @@ Broker its own login that owns its schema (it does not need superuser). Size
 always uses TLS and verifies the server name against `database.ca_file`. Sessions run at READ
 COMMITTED with `utf8mb4_bin` and UTC. Give the Broker its own database and a login that can
 create tables there. MySQL DDL is not transactional, so each migration is small and
-idempotent; a crash between a migration and its record re-runs it harmlessly.
+idempotent; a crash between a migration and its record re-runs it harmlessly. Repository
+indexing claims jobs with `FOR UPDATE SKIP LOCKED`, so MariaDB must be 10.6 or newer.
 
 **SQLite.** `database.path` must be a file on local disk with working file locks; network
 filesystems are not supported, and only one Broker process may use a file. The Broker creates

@@ -181,6 +181,7 @@ indexing:
   retry: {max_attempts: 5, base_delay: 30s, max_delay: 30m}
   retain_snapshots: 3
   retire_grace: 1h            # default 0: retire at once
+  payload_grace: 30d          # unpublished snapshots' files are deleted after this
   reconcile_interval: 6h
   max_queued_jobs: 10000
   webhook:
@@ -423,13 +424,14 @@ Repository indexing: registration in the console, webhooks and the worker job AP
 |---|---|---|
 | `enabled` | `true` | |
 | `bot.username` | `graphit-indexer` | The local service identity that publishes; created at startup |
-| `allowed_hosts` | `github.com`, `gitlab.com`, `bitbucket.org` | Hosts a repository's SSH URL may name |
+| `allowed_hosts` | `github.com`, `gitlab.com`, `bitbucket.org` | Hosts a repository's SSH or HTTPS URL may name |
 | `job_timeout` | `1h` | A job's deadline; its token expires then |
 | `lease_ttl` | `2m` | How long a lease lasts without a heartbeat (at least `10s`) |
 | `retry.max_attempts` | `5` | Attempts before a job fails (1–20) |
 | `retry.base_delay`, `retry.max_delay` | `30s`, `30m` | Exponential backoff with jitter between attempts |
 | `retain_snapshots` | `3` | Snapshots per branch and type the catalogue keeps besides `latest` (1–100); workers unpublish older ones |
 | `retire_grace` | `0` | How long a deleted or unmarked branch keeps its snapshots before a `retire` job unpublishes them |
+| `payload_grace` | `30d` | How long an unpublished snapshot's files stay in storage (installed contexts read them directly) before a `gc` job deletes them |
 | `reconcile_interval` | `6h` | Every pinned repository is scanned at least this often (at least `1m`) |
 | `max_queued_jobs` | `10000` | Jobs that may wait at once; more are refused with `queue_full` |
 | `webhook.body_bytes` | `10485760` | Webhook body cap |
