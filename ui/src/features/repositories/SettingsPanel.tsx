@@ -32,7 +32,7 @@ function Patterns({ patterns, empty }: { patterns: string[]; empty: string }) {
   )
 }
 
-const OPTIONS = ['scip', 'submodules', 'partial_clone'] as const satisfies readonly (keyof RepositoryOptions)[]
+const OPTIONS = ['submodules', 'partial_clone'] as const satisfies readonly (keyof RepositoryOptions)[]
 
 function OptionRow({ option, on }: { option: (typeof OPTIONS)[number]; on: boolean }) {
   const { t } = useTranslation()

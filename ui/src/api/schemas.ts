@@ -277,8 +277,8 @@ export const webhook = z.object({
 })
 export type Webhook = z.infer<typeof webhook>
 
-/** What workers do beyond parsing: SCIP (sandboxed workers only), submodules, partial clone. */
-export const repositoryOptions = z.object({ scip: z.boolean(), submodules: z.boolean(), partial_clone: z.boolean() })
+/** What workers do beyond a plain checkout: submodules, partial clone. */
+export const repositoryOptions = z.object({ submodules: z.boolean(), partial_clone: z.boolean() })
 export type RepositoryOptions = z.infer<typeof repositoryOptions>
 
 export const repository = z.object({
@@ -333,7 +333,7 @@ export const deletedRepository = z.object({
 
 /** Body of POST repositories. */
 export type RepositoryInput = { name: string; url: string; provider?: string; api_url?: string; api_token?: string; options?: RepositoryOptions }
-/** Body of PUT repositories/{id}: absent members stay; an empty `api_url` clears it. Changing `scip` or `submodules` rebuilds every indexed branch. */
+/** Body of PUT repositories/{id}: absent members stay; an empty `api_url` clears it. Changing `submodules` rebuilds every indexed branch. */
 export type RepositoryUpdate = { name?: string; branches?: BranchFilters; enabled?: boolean; api_url?: string; options?: RepositoryOptions }
 
 export const worker = z.object({
@@ -347,8 +347,6 @@ export const worker = z.object({
   last_error_code: z.string().nullish(),
   /** The Git hosts the worker reaches; empty means every allowed host. */
   hosts: z.array(z.string()),
-  /** The SCIP sandbox (`gvisor` or `rootless`); only such workers index SCIP repositories. */
-  scip_sandbox: z.string().nullish(),
   jobs: z.array(
     z.object({
       id: z.string(),

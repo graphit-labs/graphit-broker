@@ -566,7 +566,7 @@ export const handlers = [
         project: null,
         default_branch: 'main',
         branches: { include: [], exclude: [], max: 100 },
-        options: options ?? { scip: false, submodules: false, partial_clone: false },
+        options: options ?? { submodules: false, partial_clone: false },
         deleting_since: null,
         webhook_url: `https://broker.example.com/v1/indexing/webhooks/${id}`,
         webhook: {
@@ -616,8 +616,8 @@ export const handlers = [
         repository.branches = input.branches
       }
       if (input.options) {
-        // SCIP and submodules change what a snapshot holds: every indexed branch is rebuilt.
-        if (input.options.scip !== repository.options.scip || input.options.submodules !== repository.options.submodules) {
+        // Submodules change what a snapshot holds: every indexed branch is rebuilt.
+        if (input.options.submodules !== repository.options.submodules) {
           for (const branch of db.branches[id] ?? []) if (branch.status === 'indexed') queueJob(id, 'index')
         }
         repository.options = input.options

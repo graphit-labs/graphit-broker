@@ -108,8 +108,6 @@ function WorkerCard({ worker }: { worker: Worker }) {
                 </Badge>
               ))}
         </dd>
-        <dt className="text-fg-muted">{t('repositories.workers.sandbox')}</dt>
-        <dd>{worker.scip_sandbox ? t(`repositories.workers.sandboxes.${worker.scip_sandbox}`, { defaultValue: worker.scip_sandbox }) : t('repositories.workers.noSandbox')}</dd>
         <dt className="text-fg-muted">{t('repositories.workers.started')}</dt>
         <dd>
           <RelativeTime value={worker.started_at} />

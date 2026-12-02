@@ -22,10 +22,6 @@ pub struct WorkerRegistration {
     /// means every host.
     #[serde(default)]
     pub hosts: Vec<String>,
-    /// The SCIP sandbox this worker runs (`gvisor` or `rootless`); absent when it has none.
-    /// Only workers with a sandbox lease `index` jobs of repositories with SCIP on.
-    #[serde(default)]
-    pub scip_sandbox: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -124,8 +120,6 @@ pub struct Publication {
     pub author: String,
     pub retain: u32,
     pub publish: bool,
-    /// Index with SCIP in the worker's sandbox.
-    pub scip: bool,
     /// `branch/default` when the branch is the repository's default branch: index jobs copy
     /// the snapshot there, retire and prune change it too.
     pub alias: Option<String>,

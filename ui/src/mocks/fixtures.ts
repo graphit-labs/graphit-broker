@@ -202,7 +202,7 @@ export const repositories: Repository[] = [
     project: { id: PROJECT.field, name: 'field-app' },
     default_branch: 'main',
     branches: { include: [], exclude: ['dependabot/**'], max: 100 },
-    options: { scip: true, submodules: false, partial_clone: false },
+    options: { submodules: false, partial_clone: false },
     deleting_since: null,
     webhook_url: 'https://broker.example.com/v1/indexing/webhooks/01JREPO0000000000000000001',
     webhook: {
@@ -229,7 +229,7 @@ export const repositories: Repository[] = [
     project: { id: PROJECT.docs, name: 'docs-site' },
     default_branch: 'main',
     branches: { include: ['main', 'release/*'], exclude: [], max: 20 },
-    options: { scip: false, submodules: true, partial_clone: true },
+    options: { submodules: true, partial_clone: true },
     deleting_since: null,
     webhook_url: 'https://broker.example.com/v1/indexing/webhooks/01JREPO0000000000000000002',
     webhook: {
@@ -292,7 +292,6 @@ export const workers: Workers = {
       ssh_public_keys: [{ type: 'ED25519', fingerprint: 'SHA256:q8Yf6m0yXj1JdQyQ5WZ9bY3h0r7kT2oW4uV6nP8sL1c', comment: 'graphit-worker' }],
       last_error_code: null,
       hosts: [],
-      scip_sandbox: 'rootless',
       jobs: [
         {
           id: 'J3',
@@ -320,7 +319,6 @@ export const workers: Workers = {
       ssh_public_keys: [{ type: 'ED25519', fingerprint: 'SHA256:Zx4kP0b9Qe2nH7sV1mR5tY8wU3oL6aF0cD2gJ4iK7lM', comment: 'gitlab-runner-7' }],
       last_error_code: 'host_unreachable',
       hosts: ['gitlab.acme.dev'],
-      scip_sandbox: null,
       jobs: [],
       online: false,
       started_at: '2026-11-25T08:00:00Z',
