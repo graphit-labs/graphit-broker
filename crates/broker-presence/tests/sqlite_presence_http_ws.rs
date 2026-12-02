@@ -187,6 +187,7 @@ async fn serve(
     let runtime = RealtimeHub::new(heartbeat, n(32)).unwrap();
     let app = inventory_router(
         control.clone(),
+        true,
         None,
         InventoryPublishConfig {
             required_scopes: vec!["presence-sdk".into()],
@@ -198,6 +199,7 @@ async fn serve(
     .merge(
         realtime_router(
             control,
+            true,
             None,
             RealtimeHttpConfig {
                 required_scopes: vec!["presence-sdk".into()],

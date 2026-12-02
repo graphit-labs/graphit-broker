@@ -31,14 +31,16 @@ impl Ingress for Route {
     }
 }
 
-/// The inventory route. Callers present Broker JWTs, or local bearers of `local_audience`
-/// when it is set.
+/// The inventory route. Callers present Broker JWTs when `native`, and local bearers of
+/// `local_audience` when it is set.
 pub fn inventory_router(
     control: Arc<Control>,
+    native: bool,
     local_audience: Option<String>,
     config: InventoryPublishConfig,
 ) -> Result<Router, broker_control::Error> {
-    if !crate::http::valid_timeout(config.request_timeout)
+    if (!native && local_audience.is_none())
+        || !crate::http::valid_timeout(config.request_timeout)
         || config.required_scopes.iter().any(|s| s.trim().is_empty())
         || local_audience
             .as_deref()
@@ -49,7 +51,7 @@ pub fn inventory_router(
     let route = Arc::new(Route {
         control,
         accept: Accept {
-            native: local_audience.is_none(),
+            native,
             local: local_audience,
             upstream: false,
             scopes: config.required_scopes.clone(),

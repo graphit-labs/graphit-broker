@@ -379,7 +379,7 @@ required when enabled. Serves `POST /v1/project/access/authorize`.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Serves instance inventory and `/v1/realtime` |
-| `authentication.type` | required | `broker_jwt` (Broker access tokens) or `local_opaque` (local access and service credentials) |
+| `authentication.type` | required | `broker_jwt` (Broker access tokens, and local access tokens and service credentials of `auth.audience`, so a Graphit Code server signed in with a service credential publishes presence) or `local_opaque` (only local bearers of `authentication.audience`) |
 | `authentication.audience` | required for `local_opaque` | The local bearer audience |
 | `heartbeat_timeout`, `broadcast_capacity` | required | Realtime liveness (a connection silent this long is closed; Pings go out every third of it, and each connection's grant is re-checked once per period) and the per-project signal buffer |
 | `publish` | required | `required_scopes`, `body_bytes`, `request_timeout` |

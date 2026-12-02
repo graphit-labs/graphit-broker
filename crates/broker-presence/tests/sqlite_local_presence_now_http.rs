@@ -174,6 +174,7 @@ async fn serve(f: &Fixture, heartbeat: Duration) -> (Server, std::sync::Arc<Real
     let timeout = Duration::from_secs(2);
     let app = inventory_router(
         control.clone(),
+        false,
         local.clone(),
         InventoryPublishConfig {
             required_scopes: scopes(),
@@ -185,6 +186,7 @@ async fn serve(f: &Fixture, heartbeat: Duration) -> (Server, std::sync::Arc<Real
     .merge(
         realtime_router(
             control,
+            false,
             local,
             RealtimeHttpConfig {
                 required_scopes: scopes(),

@@ -55,11 +55,13 @@ struct RouteState {
 /// `local_audience`.
 pub fn realtime_router(
     control: Arc<Control>,
+    native: bool,
     local_audience: Option<String>,
     config: RealtimeHttpConfig,
     hub: Arc<RealtimeHub>,
 ) -> Result<Router, Error> {
-    if !crate::http::valid_timeout(config.operation_timeout)
+    if (!native && local_audience.is_none())
+        || !crate::http::valid_timeout(config.operation_timeout)
         || config.required_scopes.iter().any(|s| s.trim().is_empty())
         || config.command_bytes.get() > isize::MAX as usize
         || config.outbound_bytes.get() > isize::MAX as usize
@@ -72,7 +74,7 @@ pub fn realtime_router(
     let state = Arc::new(RouteState {
         control,
         accept: Accept {
-            native: local_audience.is_none(),
+            native,
             local: local_audience,
             upstream: false,
             scopes: config.required_scopes.clone(),
