@@ -36,7 +36,7 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
-    assert_eq!(actual.len(), 32);
+    assert_eq!(actual.len(), 34);
     // Independent physical inventory for the current Rust schema.
     let fields: &[(&str, &[&str])] = &[
         ("schema_meta", &["id", "format", "epoch"]),
@@ -526,7 +526,7 @@ fn foreign_keys_reject_orphans_and_cascade_all_defined_relations() {
             .count();
         foreign_key_count += count;
     }
-    assert_eq!(foreign_key_count, 16);
+    assert_eq!(foreign_key_count, 18);
 }
 
 #[test]
@@ -774,7 +774,7 @@ fn timestamp_conversion_rejects_invalid_range_and_orders_numerically() {
     assert!(TimestampMicros::new(2).unwrap() > TimestampMicros::new(1).unwrap());
 }
 
-const TYPED_SCHEMA_ORACLE: usize = 229;
+const TYPED_SCHEMA_ORACLE: usize = 244;
 
 #[test]
 fn typed_schema_projects_every_declared_column_and_constraint() {
@@ -802,7 +802,7 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .filter(|table| !table.primary_key().inline())
             .count(),
-        11
+        13
     );
     assert_eq!(
         definitions
@@ -817,14 +817,14 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .map(|table| table.foreign_keys().len())
             .sum::<usize>(),
-        16
+        18
     );
     assert_eq!(
         definitions
             .iter()
             .map(|table| table.indexes().len())
             .sum::<usize>(),
-        3
+        4
     );
     assert_eq!(
         definitions
