@@ -143,8 +143,10 @@ metadata in storage. Anonymous calls are allowed when an anonymous grant exists.
 
 ## Identity
 
-`GET /v1/identity` with a Broker access token, a local access token or a service credential of
-the API audience answers who it names:
+`GET /v1/identity` with a Broker access token, a local access token, a service credential of
+the API audience or an indexing job token answers who it names. A Graphit Code worker signs in
+with its service credential, and each job's installation with its job token (the bot, `kind`
+`service`, until the job ends):
 
 ```json
 {"issuer":"local","subject":"9f…","username":"graphit-server","name":"graphit-server",
