@@ -22,6 +22,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { CopyButton } from '@/components/ui/copy-button'
 import { RelativeTime } from '@/components/ui/relative-time'
 import { SkeletonList } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { ErrorState } from '@/components/ui/states'
 import { useToast } from '@/components/ui/toast'
 import { errorMessage } from '@/lib/errors'
@@ -69,6 +70,14 @@ export function RepositoryDetail({ id }: { id: string }) {
             actions={writable && <Actions repository={detail.data.repository} />}
           />
           <div className="grid gap-8">
+            {detail.data.repository.status === 'deleting' && (
+              <Card role="status" className="flex gap-3 border-danger/40 p-4 text-sm">
+                <Trash2 aria-hidden className="mt-0.5 size-4 shrink-0 text-danger" />
+                <span>
+                  {t('repositories.deleting')} <RelativeTime value={detail.data.repository.deleting_since} className="text-fg-muted" />
+                </span>
+              </Card>
+            )}
             {(detail.data.repository.status === 'awaiting_probe' || detail.data.repository.status === 'awaiting_confirmation') && (
               <Confirmation repository={detail.data.repository} writable={writable} />
             )}
@@ -148,16 +157,24 @@ function Actions({ repository }: { repository: Repository }) {
   const scan = useScanRepository()
   const remove = useDeleteRepository()
   const [deleting, setDeleting] = useState(false)
-  const onDeleted = ({ webhook }: { webhook: { state: string; error?: string | null } }) => {
+  // Retiring needs a pinned project; a repository already retiring is deleted at once.
+  const canRetire = !!repository.project && repository.status !== 'deleting'
+  const [retire, setRetire] = useState(canRetire)
+  const onDeleted = ({ state, webhook }: { state: string; webhook: { state: string; error?: string | null } }) => {
     // The hook on the Git host outlives the repository when the Broker could not remove it.
     if (webhook.state === 'delete_failed') {
       toast({ tone: 'danger', title: t('repositories.hook.deleteFailed'), description: webhook.error ?? undefined, duration: 15_000 })
+    }
+    if (state === 'retiring') {
+      setDeleting(false)
+      toast({ tone: 'success', title: t('repositories.retiring') })
+      return
     }
     navigate('/repositories')
   }
   return (
     <>
-      {repository.project && (
+      {repository.project && repository.status !== 'deleting' && (
         <Button variant="secondary" disabled={scan.isPending} onClick={() => scan.mutate(repository.id)}>
           <RefreshCw aria-hidden />
           {t('repositories.scan')}
@@ -165,16 +182,31 @@ function Actions({ repository }: { repository: Repository }) {
       )}
       <Button variant="secondary" onClick={() => setDeleting(true)}>
         <Trash2 aria-hidden />
-        {t('repositories.delete')}
+        {repository.status === 'deleting' ? t('repositories.deleteNow') : t('repositories.delete')}
       </Button>
       <ConfirmDialog
         open={deleting}
         onOpenChange={setDeleting}
         title={t('repositories.deleteTitle', { name: repository.name })}
-        impact={t('repositories.deleteImpact')}
+        impact={
+          <>
+            {repository.status === 'deleting' ? t('repositories.deleteNowImpact') : t('repositories.deleteImpact')}
+            {canRetire && (
+              <label className="mt-3 flex items-start gap-3 rounded-lg border p-3 text-fg">
+                <Switch checked={retire} onCheckedChange={setRetire} className="mt-0.5" aria-describedby="retire-help" />
+                <span>
+                  <span className="block font-medium">{t('repositories.retire')}</span>
+                  <span id="retire-help" className="block text-sm text-fg-muted">
+                    {t('repositories.retireHelp')}
+                  </span>
+                </span>
+              </label>
+            )}
+          </>
+        }
         confirmLabel={t('repositories.delete')}
         pending={remove.isPending}
-        onConfirm={() => remove.mutate(repository.id, { onSuccess: onDeleted })}
+        onConfirm={() => remove.mutate({ id: repository.id, retire: canRetire && retire }, { onSuccess: onDeleted })}
       />
     </>
   )

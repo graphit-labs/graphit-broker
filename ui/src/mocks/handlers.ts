@@ -547,11 +547,12 @@ export const handlers = [
   http.post(
     `${API}/repositories`,
     admin('repositories.write', async (request) => {
-      const { name = '', url = '', provider, api_url, api_token } = await body<Partial<RepositoryInput>>(request)
-      if (!/^(ssh:\/\/)?[\w.-]+@[\w.-]+[:/]/.test(url)) return fieldFail('invalid_repository', 'This is not a valid SSH repository URL', 'url', 'unsupported_scheme')
+      const { name = '', url = '', provider, api_url, api_token, options } = await body<Partial<RepositoryInput>>(request)
+      if (!/^((ssh:\/\/)?[\w.-]+@[\w.-]+[:/]|https:\/\/[\w.-]+(:\d+)?\/)/.test(url))
+        return fieldFail('invalid_repository', 'This is not a valid SSH or HTTPS repository URL', 'url', 'unsupported_scheme')
       if (db.repositories.some((r) => r.url === url)) return fieldFail('invalid_repository', 'This repository is already registered', 'url', 'taken')
       const id = `01JREPO${String(db.repositories.length + 1).padStart(19, '0')}`
-      const host = url.replace(/^ssh:\/\//, '').split('@')[1].split(/[:/]/)[0]
+      const host = url.startsWith('https://') ? url.slice(8).split(/[:/]/)[0] : url.replace(/^ssh:\/\//, '').split('@')[1].split(/[:/]/)[0]
       const detected = provider ?? (host === 'github.com' ? 'github' : host === 'gitlab.com' ? 'gitlab' : host === 'bitbucket.org' ? 'bitbucket_cloud' : 'generic')
       const token = api_token ? 'repository' : db.apiTokens.some((t) => t.host === host) ? 'host' : 'none'
       const managed = detected !== 'generic' && token !== 'none'
@@ -565,6 +566,8 @@ export const handlers = [
         project: null,
         default_branch: 'main',
         branches: { include: [], exclude: [], max: 100 },
+        options: options ?? { scip: false, submodules: false, partial_clone: false },
+        deleting_since: null,
         webhook_url: `https://broker.example.com/v1/indexing/webhooks/${id}`,
         webhook: {
           state: managed ? 'active' : 'manual',
@@ -612,6 +615,13 @@ export const handlers = [
         if (JSON.stringify(input.branches) !== JSON.stringify(repository.branches)) queueJob(id, 'scan')
         repository.branches = input.branches
       }
+      if (input.options) {
+        // SCIP and submodules change what a snapshot holds: every indexed branch is rebuilt.
+        if (input.options.scip !== repository.options.scip || input.options.submodules !== repository.options.submodules) {
+          for (const branch of db.branches[id] ?? []) if (branch.status === 'indexed') queueJob(id, 'index')
+        }
+        repository.options = input.options
+      }
       if (input.enabled !== undefined) repository.status = input.enabled ? (repository.project ? 'active' : 'awaiting_confirmation') : 'disabled'
       if (input.api_url !== undefined) {
         repository.webhook.api_url_override = input.api_url || null
@@ -623,17 +633,26 @@ export const handlers = [
   ),
   http.delete(
     `${API}/repositories/:id`,
-    admin('repositories.write', (_request, { id }) => {
+    admin('repositories.write', (request, { id }) => {
       const repository = db.repositories.find((r) => r.id === id)
       if (!repository) return fail(404, 'repository_not_found', 'no such repository')
-      db.repositories = db.repositories.filter((r) => r.id !== id)
       const webhook =
         repository.webhook.state !== 'active'
           ? { state: 'manual', error: null }
           : repository.provider === 'gitlab'
             ? { state: 'delete_failed', error: 'GitLab answered 403: the token cannot delete hooks' }
             : { state: 'deleted', error: null }
-      return HttpResponse.json({ webhook })
+      const retire = new URL(request.url).searchParams.get('retire') === 'true'
+      const published = (db.branches[id] ?? []).filter((b) => b.ast_version || b.knowledge_version)
+      if (retire && repository.project && repository.status !== 'deleting' && published.length > 0) {
+        // Every branch is retired first; the repository goes once their payloads are purged.
+        Object.assign(repository, { status: 'deleting', deleting_since: new Date().toISOString() })
+        repository.webhook = { ...repository.webhook, state: 'manual', hook_id: null }
+        for (const _ of published) queueJob(id, 'retire')
+        return HttpResponse.json({ state: 'retiring', webhook }, { status: 202 })
+      }
+      db.repositories = db.repositories.filter((r) => r.id !== id)
+      return HttpResponse.json({ state: 'deleted', webhook })
     }),
   ),
   http.post(

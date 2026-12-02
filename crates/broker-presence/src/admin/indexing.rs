@@ -133,18 +133,36 @@ async fn repository(
 async fn delete_repository(
     State(state): State<Arc<AdminState>>,
     id: Result<Path<String>, PathRejection>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     respond(&state, &headers, async {
         let id = path(id, invalid)?;
-        state
+        // `?retire=true`: retire every branch first; the repository goes once their
+        // payloads are purged.
+        let mut retire = false;
+        for (key, value) in form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()) {
+            match (key.as_ref(), value.as_ref()) {
+                ("retire", "true") => retire = true,
+                ("retire", "false") => retire = false,
+                _ => return Err(invalid()),
+            }
+        }
+        let session = state
             .writer(&headers, SystemAction::RepositoriesWrite)
             .await?;
-        let (webhook, error) = state.indexing()?.delete_repository(&id).await?;
+        let (outcome, webhook, error) = state
+            .indexing()?
+            .delete_repository(&id, retire, &session.subject)
+            .await?;
         json(
             &state,
-            StatusCode::OK,
-            &serde_json::json!({ "webhook": { "state": webhook, "error": error } }),
+            if outcome == "retiring" {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            },
+            &serde_json::json!({ "state": outcome, "webhook": { "state": webhook, "error": error } }),
         )
     })
     .await

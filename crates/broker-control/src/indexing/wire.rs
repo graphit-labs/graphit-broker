@@ -22,6 +22,10 @@ pub struct WorkerRegistration {
     /// means every host.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// The SCIP sandbox this worker runs (`gvisor` or `rootless`); absent when it has none.
+    /// Only workers with a sandbox lease `index` jobs of repositories with SCIP on.
+    #[serde(default)]
+    pub scip_sandbox: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -55,11 +59,15 @@ pub struct LeasedJob {
     pub publication: Option<Publication>,
     /// The job token: absent for `probe` and `scan`.
     pub token: Option<String>,
+    /// `gc` only: unpublished snapshots whose payloads the worker deletes, unless a catalogue
+    /// lists them again.
+    #[serde(default)]
+    pub purge: Vec<Snapshot>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct JobLease {
     pub id: String,
-    /// `probe`, `scan`, `index`, `retire` or `prune`.
+    /// `probe`, `scan`, `index`, `retire`, `prune` or `gc`.
     pub kind: String,
     /// The fencing token every heartbeat and completion repeats.
     pub attempt: i64,
@@ -76,6 +84,10 @@ pub struct LeasedRepository {
     pub provider: String,
     pub default_branch: Option<String>,
     pub branches: BranchFilters,
+    /// Check out submodules on the repository's own host, with the same credentials.
+    pub submodules: bool,
+    /// Fetch without blobs (`--filter=blob:none`); checkouts fetch the blobs they need.
+    pub partial_clone: bool,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -112,7 +124,11 @@ pub struct Publication {
     pub author: String,
     pub retain: u32,
     pub publish: bool,
+    /// Index with SCIP in the worker's sandbox.
     pub scip: bool,
+    /// `branch/default` when the branch is the repository's default branch: index jobs copy
+    /// the snapshot there, retire and prune change it too.
+    pub alias: Option<String>,
 }
 
 /// `POST /v1/indexing/jobs/{id}/heartbeat`.
@@ -212,7 +228,26 @@ pub struct Unpublished {
     /// `knowledge` or `ast`.
     #[serde(rename = "type")]
     pub artifact_type: String,
+    /// `branch/<branch>` or the alias.
+    pub id: String,
     pub version: String,
+}
+/// One snapshot of a branch artifact: what a `gc` job purges.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct Snapshot {
+    /// `knowledge` or `ast`.
+    #[serde(rename = "type")]
+    pub artifact_type: String,
+    pub id: String,
+    pub version: String,
+}
+/// `gc`: payloads deleted, and snapshots a catalogue lists again (they are kept).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct GcResult {
+    #[serde(default)]
+    pub purged: Vec<Snapshot>,
+    #[serde(default)]
+    pub kept: Vec<Snapshot>,
 }
 
 /// Error codes that fail a job at once instead of retrying.
@@ -225,4 +260,5 @@ pub const PERMANENT_ERRORS: &[&str] = &[
     "invalid_url",
     "marker_invalid",
     "unsupported_kind",
+    "tls_failed",
 ];

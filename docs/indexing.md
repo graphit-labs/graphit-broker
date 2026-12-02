@@ -11,10 +11,10 @@ The Broker only coordinates:
 - With a provider API token, it creates and deletes the repository's webhook on the Git host.
 - It issues a short-lived token to the bot for each job.
 
-**The Broker never runs Git.** It holds no SSH key and never fetches. Its only calls to a Git
-host are to the provider's REST API, to manage the webhook, and only when you give it a token. Workers
-fetch with their own SSH key, index with the Graphit Code daemon's pipeline, and publish with
-the job token. See the Graphit Code guide *Repository indexing workers* for the worker side.
+**The Broker never runs Git.** It holds no SSH key or Git token and never fetches. Its only
+calls to a Git host are to the provider's REST API, to manage the webhook, and only when you
+give it a token. Workers fetch with their own SSH key or HTTPS token, index with the Graphit
+Code daemon's pipeline, and publish with the job token. See the Graphit Code guide *Repository indexing workers* for the worker side.
 
 ## How it works
 
@@ -24,12 +24,12 @@ Git host ──webhook──> Broker  POST /v1/indexing/webhooks/{repository}
    │                    ▼
    │                  SQL: indexing_jobs ◄── lease / heartbeat / complete ── Code worker
    │                                                                          │
-   └──────────── git fetch over SSH (the worker's key, strict known_hosts) ───┘
+   └──── git fetch over SSH (strict known_hosts) or HTTPS (the worker's token) ┘
                                                                               │ index AST and
 Broker /v1/s3/credentials, /v1/embeddings ◄── job token (the bot) ────────────┘ Knowledge, publish
 ```
 
-1. **Register** the repository: an SSH URL on an allowed host. The Broker generates a webhook
+1. **Register** the repository: an SSH or HTTPS URL on an allowed host. The Broker generates a webhook
    secret, creates the webhook through the provider API when it has a token (otherwise you add
    it by hand), and queues a `probe` job.
 2. A worker **probes** it: it reads the default branch's `.graphit/project.json` and reports
@@ -47,6 +47,8 @@ Broker /v1/s3/credentials, /v1/embeddings ◄── job token (the bot) ──�
    excluded, is **retired**: a `retire` job unpublishes every snapshot of its two artifacts.
 8. After each publication the worker applies **retention**; if that fails, a `prune` job runs it
    again.
+9. Snapshots taken out of the catalogue keep their files for `payload_grace` (30 days), since
+   installed contexts read them directly; then a `gc` job **deletes their payloads**.
 
 ## The marker
 
@@ -72,9 +74,18 @@ false` and names the repository's pinned project ID. A branch with another ID sh
 - **Reset to an older commit.** When the branch's new head is a snapshot the catalogue still
   holds, the worker only moves `latest` back to it (Graphit Code's `graphit hub set-latest`),
   without indexing again.
+- **`branch/default`.** The default branch's snapshots are also published as `branch/default`
+  (a server-side copy in the Hub's storage), so `branch/default@latest` follows the default
+  branch whatever it is called. Retention, retirement and payload collection apply to it with
+  the default branch.
 - **Retention.** Each artifact keeps the newest `retain_snapshots` (3) snapshots plus `latest`;
-  older ones are unpublished from the catalogue. Payloads stay in storage, because installed
-  contexts read them directly.
+  older ones are unpublished from the catalogue. Their payloads stay in storage for
+  `payload_grace`, because installed contexts read them directly.
+- **Payload collection.** The Broker records each snapshot a job unpublished (retention,
+  `prune`, `retire`) with the time. Once `payload_grace` has passed, the coordinator queues a
+  `gc` job for the branch: the worker deletes every object under those versions' prefixes,
+  except a version its catalogue lists again (a reset republished it), which is kept and
+  forgotten. Republishing a recorded snapshot also forgets it.
 - **Retirement.** A deleted branch, or one that lost its marker, has every snapshot unpublished
   after `retire_grace` (0 by default). If the branch is indexed again before that, the retirement
   is dropped.
@@ -83,8 +94,10 @@ false` and names the repository's pinned project ID. A branch with another ID sh
   branch cannot rename the project.
 - **Indexer upgrades.** Each branch records the Graphit Code version that indexed it. When a
   worker newer than every recently seen one registers, every repository is rescanned, and
-  branches indexed by an older version are indexed again. During a rolling upgrade, older
-  workers may index a branch that is rebuilt again later.
+  branches indexed by an older version are indexed again. **Rolling upgrades are fenced:** an
+  `index` job records the newest indexer version online when it is queued, and an older worker
+  leases it only if no worker that new is online any more. Older workers keep running probes,
+  scans, retirements, retention and payload collection.
 - Install a branch in Graphit Code as `branch/main@latest`.
 
 ## Setting up
@@ -106,6 +119,34 @@ false` and names the repository's pinned project ID. A branch with another ID sh
 **Host routing.** A worker that sets Graphit Code's `indexing.allowed_hosts` declares the Git
 hosts it can reach, and the Broker leases it only jobs of repositories on those hosts. A worker
 without the setting gets jobs for every host. A host no worker declares waits in the queue.
+
+**HTTPS remotes.** Register `https://host[:port]/path` (no credentials, query or fragment in
+the URL; plain HTTP is refused). Workers fetch it with their own token
+(`indexing.https.token_file`), sent only to the hosts they list; the Broker never sees it.
+
+## Repository options
+
+Each repository has three options, off by default (console: the repository's **Settings**;
+API: `options` in the registration or update body). Turning SCIP or submodules on or off
+queues a forced rebuild of every indexed branch, since snapshots change.
+
+| Option | Effect |
+|---|---|
+| `scip` | Index with the Graphit SCIP images for compiler-accurate symbols. They build the repository's code, so only workers that declare a **sandbox** (gVisor, or a rootless Docker daemon, either enforcing cgroup limits) lease its `index` jobs; with none online they wait in the queue. See the Graphit Code guide, *SCIP in a sandbox* |
+| `submodules` | Check out the submodules the commit pins, recursively, when they live on the repository's own transport and host (relative URLs resolve there), with the worker's credentials. Others are skipped and listed in the job log |
+| `partial_clone` | Workers keep a blob-less partial clone (`--filter=blob:none`) and fetch file contents on demand. For very large repositories; the Git host must allow filters |
+
+## Deleting a repository
+
+- **Delete** removes the repository, its jobs, branches and managed grant at once, and its
+  managed webhook. Snapshots stay in the Hub.
+- **Delete and retire every branch** (`DELETE …/repositories/{id}?retire=true`, the console's
+  default once a project is pinned) first stops the repository: its webhook is removed, queued
+  jobs are dropped, and it shows as `deleting` (no scans, webhooks or reconciles). A `retire`
+  job unpublishes every indexed branch (and `branch/default`); the payloads are purged after
+  `payload_grace`; then the coordinator removes the repository and its managed grant. A
+  repository with nothing published goes at once. Deleting a `deleting` repository again
+  removes it at once, leaving what is still in the Hub.
 
 ## Automatic webhooks
 
@@ -186,19 +227,25 @@ curl -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
 | `probe` | Repository | Reads the default branch and its marker |
 | `scan` | Repository | Fetches every branch; reports each head and marker |
 | `index` | Branch | Indexes one commit and publishes it, or moves `latest` to a snapshot already published; then applies retention |
-| `retire` | Branch | Unpublishes every snapshot of both artifacts |
+| `retire` | Branch | Unpublishes every snapshot of both artifacts (and of `branch/default` for the default branch) |
 | `prune` | Branch | Applies retention again (after a failure, or *Apply retention* in the console) |
+| `gc` | Branch | Deletes the payloads of snapshots unpublished more than `payload_grace` ago |
 
 - **Coalescing:** one queued scan per repository and one queued index job per branch; a newer
   commit replaces the queued one's.
 - **One writer:** at most one running scan per repository and one running job per branch.
+- **Leasing** filters in SQL: the worker's kinds, its declared hosts, the SCIP sandbox, branches
+  and repositories with no running job, and the indexer fence. A long queue of jobs other
+  workers must take never hides a job this worker can take. Claims lock the job row with
+  `FOR UPDATE SKIP LOCKED` on PostgreSQL, MySQL 8 and MariaDB 10.6+, so workers racing for the
+  same job never wait on each other; SQLite serialises writes and needs no lock.
 - **Leases:** a worker holds a job for `lease_ttl` and renews it with heartbeats. A lease
   that expires (a dead worker) is requeued by the reaper on any Broker replica, and its token is
   revoked.
 - **Retries:** a failed job is retried with exponential backoff and jitter (from
   `retry.base_delay` to `retry.max_delay`), up to `retry.max_attempts`. These errors fail at
   once: `host_key_unknown`, `host_key_changed`, `git_auth_failed`, `ssh_key_permissions`,
-  `repository_not_found`, `invalid_url`.
+  `tls_failed`, `repository_not_found`, `invalid_url`.
 - **Superseded:** an index job whose branch moved on completes as `superseded`; a new scan
   picks up the new head.
 - **Re-run:** scan a repository, or reindex a branch from the console. Reindexing the commit
@@ -208,7 +255,7 @@ curl -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
   coalesces into a queued one is always accepted. Branches a full queue skipped are picked up
   by the next scan.
 - **Workers panel.** The console lists each worker's health, version, SSH key fingerprints,
-  reachable hosts and the jobs it holds, with the queue's counters.
+  reachable hosts, SCIP sandbox and the jobs it holds, with the queue's counters.
 
 ## Identities
 
@@ -216,7 +263,7 @@ curl -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
 |---|---|---|
 | Worker | A service identity with a `gb_sc_` token and `indexing:work` on `*` | Register, lease, heartbeat and complete jobs. Nothing else |
 | Bot | The service identity `indexing.bot.username` (default `graphit-indexer`), created at startup. It never has a long-lived credential, and administrators cannot change or delete it | Publish, through job tokens and its managed grants |
-| Job token | A `gb_ij_` token of the bot, issued when an `index`, `retire` or `prune` job is leased; it expires at the job deadline and is revoked when the job ends or its lease is lost | Storage credentials (`/v1/s3/credentials`), embeddings and rerank. No other route accepts it |
+| Job token | A `gb_ij_` token of the bot, issued when an `index`, `retire`, `prune` or `gc` job is leased; it expires at the job deadline and is revoked when the job ends or its lease is lost | Storage credentials (`/v1/s3/credentials`), embeddings and rerank. No other route accepts it |
 
 **Managed grant.** Confirming a project creates the grant `indexing-<repository>` for the bot:
 capabilities `hub`, `s3`, `embeddings` and `rerank`, the pinned project only, storage
@@ -242,13 +289,23 @@ result says `"embeddings":"none"`. Job daemons do not publish inventory or Now p
   host, and enter the API tokens again.
 - The Broker's provider API calls go only to the API URL derived from an allowed host, or to
   one an administrator set; they follow no redirects.
-- Repository URLs must be SSH (`ssh://user@host[:port]/path` or `user@host:path`) on a host in
-  `indexing.allowed_hosts`. `file://`, `ext::`, HTTP(S), local paths, a leading `-`, control
-  characters and embedded passwords are refused. Workers check the URL again.
-- A leaked job token gives Hub writes for one project until its job ends.
-- Workers never run repository code: no hooks, no LFS filters, no submodules, no SCIP. A job
-  honours only a safe list of the repository's project settings; SCIP parsers and any Docker
-  image a repository names are ignored.
+- Repository URLs must be SSH (`ssh://user@host[:port]/path` or `user@host:path`) or HTTPS
+  (`https://host[:port]/path`) on a host in `indexing.allowed_hosts`. `file://`, `ext::`, plain
+  HTTP, local paths, a leading `-`, control characters, credentials in the URL, queries and
+  fragments are refused. Workers check the URL again.
+- A leaked job token gives Hub writes for one project until its job ends. A `gc` job's token
+  can also delete that project's payloads; workers purge only versions the Broker recorded as
+  unpublished for the job's branch, and keep any a catalogue lists.
+- Without SCIP, workers never run repository code: no hooks, no LFS filters, no SCIP, and
+  submodules only as plain checkouts. A job honours only a safe list of the repository's project
+  settings; SCIP parsers and any Docker image a repository names are ignored.
+- **SCIP runs repository code**, so it is opt-in per repository and leased only to workers with
+  a sandbox (gVisor or a rootless Docker daemon), which run the Graphit SCIP images with no
+  network, no capabilities, a read-only root, an unprivileged user, resource and time limits,
+  and only the checkout (read-only) and an output directory from the host. A worker whose
+  sandbox disappeared fails the job (`scip_sandbox_unavailable`) rather than run it
+  unconfined. The Graphit Code guide, *SCIP in a sandbox*, has the details and the residual
+  risks.
 
 ## API
 

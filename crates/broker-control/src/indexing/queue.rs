@@ -3,9 +3,10 @@
 use super::{
     Indexing, branch_artifact_id, new_id, sha12, sha256_hex, tokens,
     wire::{
-        BranchFilters, CompleteRequest, HeartbeatRequest, HeartbeatResponse, IndexResult, JobLease,
-        LeaseRequest, LeasedJob, LeasedProject, LeasedRepository, PERMANENT_ERRORS, ProbeResult,
-        Publication, RetireResult, ScanResult, ScannedBranch, WorkerRegistration,
+        BranchFilters, CompleteRequest, GcResult, HeartbeatRequest, HeartbeatResponse, IndexResult,
+        JobLease, LeaseRequest, LeasedJob, LeasedProject, LeasedRepository, PERMANENT_ERRORS,
+        ProbeResult, Publication, RetireResult, ScanResult, ScannedBranch, Snapshot, Unpublished,
+        WorkerRegistration,
     },
 };
 use crate::{
@@ -19,9 +20,13 @@ use backon::{BackoffBuilder, ExponentialBuilder};
 use std::time::{Duration, Instant};
 
 /// Every job kind; workers run them all.
-pub(crate) const KINDS: &[&str] = &["probe", "scan", "index", "retire", "prune"];
+pub(crate) const KINDS: &[&str] = &["probe", "scan", "index", "retire", "prune", "gc"];
 /// Kinds that change one branch's Hub artifacts and carry a job token.
-const BRANCH_KINDS: &[&str] = &["index", "retire", "prune"];
+const BRANCH_KINDS: &[&str] = &["index", "retire", "prune", "gc"];
+/// The Hub artifact that follows the repository's default branch.
+pub(crate) const DEFAULT_ALIAS: &str = "branch/default";
+/// Snapshots one `gc` job purges at most.
+const PURGE_BATCH: i64 = 200;
 pub(crate) const MAX_WAIT: Duration = Duration::from_millis(25_000);
 /// Other replicas enqueue without waking this one; re-check this often.
 const RECHECK: Duration = Duration::from_secs(5);
@@ -56,11 +61,13 @@ fn running_key(repository: &str, kind: &str, branch_hash: Option<&str>) -> Strin
 static INSERT_JOB: Sql = Sql::with_mysql(
     "INSERT INTO indexing_jobs(id,repository_id,kind,branch,branch_hash,commit_sha,force_rebuild,\
      state,priority,run_after,attempts,max_attempts,pending_key,trigger_source,requested_by,\
-     created_at) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,0,$10,$11,$12,$13,$14) \
+     created_at,lock_key,min_indexer_key) \
+     VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,0,$10,$11,$12,$13,$14,$15,$16) \
      ON CONFLICT DO NOTHING",
     "INSERT INTO indexing_jobs(id,repository_id,kind,branch,branch_hash,commit_sha,force_rebuild,\
      state,priority,run_after,attempts,max_attempts,pending_key,trigger_source,requested_by,\
-     created_at) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,0,$10,$11,$12,$13,$14) \
+     created_at,lock_key,min_indexer_key) \
+     VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,0,$10,$11,$12,$13,$14,$15,$16) \
      ON DUPLICATE KEY UPDATE id=id",
 );
 static PENDING: Sql = Sql::new("SELECT id FROM indexing_jobs WHERE pending_key=$1");
@@ -70,10 +77,15 @@ static DROP_PENDING: Sql = Sql::new(
     "UPDATE indexing_jobs SET state='cancelled',pending_key=NULL,finished_at=$2 \
      WHERE pending_key=$1 AND state='queued'",
 );
-/// A newer commit or a forced rebuild replaces what a queued index job will build.
+/// A newer commit or a forced rebuild replaces what a queued index job will build, and the
+/// newest indexer online fences it again.
 static REFRESH_PENDING: Sql = Sql::new(
-    "UPDATE indexing_jobs SET commit_sha=$2,force_rebuild=$3 WHERE id=$1 AND state='queued'",
+    "UPDATE indexing_jobs SET commit_sha=$2,force_rebuild=$3,min_indexer_key=$4 \
+     WHERE id=$1 AND state='queued'",
 );
+/// The newest indexer among workers seen since `$1`.
+static NEWEST_INDEXER: Sql =
+    Sql::new("SELECT MAX(version_key) FROM indexing_workers WHERE heartbeat_at>=$1");
 
 impl Indexing {
     /// Queues `job` unless an equivalent job is already queued; returns the queued job.
@@ -96,6 +108,18 @@ impl Indexing {
             }
         }
         let id = new_id()?;
+        // Index jobs are fenced to the newest indexer online, so an older worker does not
+        // build a snapshot a newer one would rebuild (rolling upgrades).
+        let min_indexer = if job.kind == "index" {
+            let since = now()?.saturating_sub(micros(self.online_window()));
+            tx.one(&NEWEST_INDEXER, &[since.into()])
+                .await?
+                .and_then(|row| row.opt_int(0).ok().flatten())
+                .filter(|key| *key > 0)
+        } else {
+            None
+        };
+        let lock = running_key(job.repository, job.kind, hash.as_deref());
         tx.exec(
             &INSERT_JOB,
             &[
@@ -113,6 +137,8 @@ impl Indexing {
                 job.trigger.into(),
                 job.requested_by.into(),
                 now()?.into(),
+                lock.into(),
+                min_indexer.into(),
             ],
         )
         .await?;
@@ -124,7 +150,12 @@ impl Indexing {
         if queued != id && job.kind == "index" {
             tx.exec(
                 &REFRESH_PENDING,
-                &[queued.as_str().into(), job.commit.into(), job.force.into()],
+                &[
+                    queued.as_str().into(),
+                    job.commit.into(),
+                    job.force.into(),
+                    min_indexer.into(),
+                ],
             )
             .await?;
         }
@@ -187,16 +218,20 @@ static WORKER_OWNER: Sql =
     Sql::new("SELECT owner_subject FROM indexing_workers WHERE worker_id=$1");
 static INSERT_WORKER: Sql = Sql::new(
     "INSERT INTO indexing_workers(worker_id,owner_subject,hostname,code_version,capacity,\
-     active_jobs,ssh_public_keys_json,last_error_code,hosts_json,started_at,heartbeat_at) \
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)",
+     active_jobs,ssh_public_keys_json,last_error_code,scip_sandbox,version_key,started_at,\
+     heartbeat_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)",
 );
 static UPDATE_WORKER: Sql = Sql::new(
     "UPDATE indexing_workers SET hostname=$2,code_version=$3,capacity=$4,active_jobs=$5,\
-     ssh_public_keys_json=$6,last_error_code=$7,hosts_json=$8,heartbeat_at=$9 WHERE worker_id=$1",
+     ssh_public_keys_json=$6,last_error_code=$7,scip_sandbox=$8,version_key=$9,heartbeat_at=$10 \
+     WHERE worker_id=$1",
 );
+static CLEAR_HOSTS: Sql = Sql::new("DELETE FROM indexing_worker_hosts WHERE worker_id=$1");
+static ADD_HOST: Sql = Sql::new("INSERT INTO indexing_worker_hosts(worker_id,host) VALUES($1,$2)");
 static TOUCH_WORKER: Sql =
     Sql::new("UPDATE indexing_workers SET last_lease_at=$2,heartbeat_at=$2 WHERE worker_id=$1");
-static WORKER_HOSTS: Sql = Sql::new("SELECT hosts_json FROM indexing_workers WHERE worker_id=$1");
+static WORKER_LEASE: Sql =
+    Sql::new("SELECT scip_sandbox,version_key FROM indexing_workers WHERE worker_id=$1");
 static WORKER_VERSION: Sql =
     Sql::new("SELECT code_version FROM indexing_workers WHERE worker_id=$1");
 static RECENT_VERSIONS: Sql =
@@ -212,6 +247,20 @@ pub(crate) fn newest_version<'a>(versions: impl IntoIterator<Item = &'a str>) ->
         .max()
         .map(|v| v.to_string())
 }
+/// A version as one ordered integer for SQL comparisons: `major.minor.patch`, with a
+/// pre-release just below its release. Versions that do not parse as semver are 0, the
+/// oldest.
+pub(crate) fn version_key(version: &str) -> i64 {
+    let Ok(version) = semver::Version::parse(version) else {
+        return 0;
+    };
+    let part = |n: u64| i64::try_from(n.min(99_999)).unwrap_or(99_999);
+    let release =
+        (part(version.major) * 100_000 + part(version.minor)) * 100_000 + part(version.patch);
+    release * 2 + i64::from(version.pre.is_empty())
+}
+/// SCIP sandboxes a worker may declare.
+pub(crate) const SANDBOXES: &[&str] = &["gvisor", "rootless"];
 /// Whether `indexed` was built by an indexer older than `newest`. Unknown or unparsable
 /// versions never ask for a rebuild.
 pub(crate) fn outdated(indexed: Option<&str>, newest: Option<&str>) -> bool {
@@ -271,6 +320,10 @@ impl Indexing {
                 .last_error_code
                 .as_deref()
                 .is_some_and(|code| !text_ok(code, 64))
+            || input
+                .scip_sandbox
+                .as_deref()
+                .is_some_and(|sandbox| !SANDBOXES.contains(&sandbox))
             || input.hosts.len() > 64
             || input.hosts.iter().any(|host| {
                 host.is_empty()
@@ -283,12 +336,11 @@ impl Indexing {
             return Err(invalid_request());
         }
         let keys = serde_json::to_string(&input.ssh_public_keys).map_err(crate::db::corrupt)?;
-        let hosts: Vec<String> = input
+        let hosts: std::collections::BTreeSet<String> = input
             .hosts
             .iter()
             .map(|host| host.to_ascii_lowercase())
             .collect();
-        let hosts = serde_json::to_string(&hosts).map_err(crate::db::corrupt)?;
         let now = now()?;
         let mut tx = self.control.db().write(self.control.deadline()).await?;
         // A worker newer than every recent one asks for a reconcile of every repository, so
@@ -309,7 +361,8 @@ impl Indexing {
             i64::from(input.active_jobs).into(),
             keys.into(),
             input.last_error_code.as_deref().into(),
-            hosts.into(),
+            input.scip_sandbox.as_deref().into(),
+            version_key(&input.code_version).into(),
             now.into(),
         ];
         match tx.one(&WORKER_OWNER, &[worker.into()]).await? {
@@ -325,6 +378,11 @@ impl Indexing {
                 values.extend(rest);
                 tx.exec(&INSERT_WORKER, &values).await?;
             }
+        }
+        tx.exec(&CLEAR_HOSTS, &[worker.into()]).await?;
+        for host in &hosts {
+            tx.exec(&ADD_HOST, &[worker.into(), host.as_str().into()])
+                .await?;
         }
         let mut queued = false;
         if upgrade {
@@ -375,11 +433,33 @@ impl Indexing {
 
 // ---- leasing ----
 
+/// The runnable jobs this worker can take, in queue order. Every filter is SQL, so a long
+/// queue of jobs for other hosts, busy branches, SCIP repositories or newer indexers never
+/// hides the jobs behind them:
+///
+/// - `$2..$7`: the worker's kinds (the list repeats its first kind to fill six places);
+/// - `$8`: the worker; with declared hosts it takes only repositories on them;
+/// - `$9`: 1 when the worker has a SCIP sandbox; `index` jobs of SCIP repositories need one;
+/// - the job's branch or repository has no leased job (its lock key is free);
+/// - `$10`, `$11`: the worker's indexer key and the online window. A job fenced to a newer
+///   indexer waits for one, unless no worker that new is online.
 static CANDIDATES: Sql = Sql::new(
-    "SELECT j.id,j.kind,r.host FROM indexing_jobs j \
-     JOIN indexing_repositories r ON r.id=j.repository_id \
-     WHERE j.state='queued' AND j.run_after<=$1 ORDER BY j.priority,j.run_after LIMIT 100",
+    "SELECT j.id FROM indexing_jobs j JOIN indexing_repositories r ON r.id=j.repository_id \
+     WHERE j.state='queued' AND j.run_after<=$1 AND j.kind IN ($2,$3,$4,$5,$6,$7) \
+     AND (NOT EXISTS (SELECT 1 FROM indexing_worker_hosts h WHERE h.worker_id=$8) \
+       OR EXISTS (SELECT 1 FROM indexing_worker_hosts h WHERE h.worker_id=$8 AND h.host=r.host)) \
+     AND (j.kind<>'index' OR r.scip_enabled=0 OR $9=1) \
+     AND NOT EXISTS (SELECT 1 FROM indexing_jobs b WHERE b.running_key=j.lock_key) \
+     AND (j.min_indexer_key IS NULL OR j.min_indexer_key<=$10 \
+       OR NOT EXISTS (SELECT 1 FROM indexing_workers w WHERE w.heartbeat_at>=$11 \
+         AND w.version_key>=j.min_indexer_key)) \
+     ORDER BY j.priority,j.run_after,j.id LIMIT 8",
 );
+/// Locks one queued job for its claim. A job another worker is claiming right now is
+/// skipped instead of waited for (PostgreSQL, MySQL 8 and MariaDB 10.6+); SQLite has one
+/// writer and drops the clause.
+static CLAIMABLE: Sql =
+    Sql::new("SELECT id FROM indexing_jobs WHERE id=$1 AND state='queued' FOR UPDATE SKIP LOCKED");
 static CLAIM: Sql = Sql::new(
     "UPDATE indexing_jobs SET state='leased',lease_owner=$2,lease_expires_at=$3,heartbeat_at=$4,\
      attempts=attempts+1,pending_key=NULL,running_key=$5,started_at=$4,deadline_at=$6,\
@@ -402,11 +482,25 @@ static EXPIRED: Sql = Sql::new(job_select!(
 ));
 static REPOSITORY: Sql = Sql::new(
     "SELECT url,provider,default_branch,branch_include_json,branch_exclude_json,max_branches,\
-     project_id,project_name FROM indexing_repositories WHERE id=$1",
+     project_id,project_name,scip_enabled,submodules,partial_clone FROM indexing_repositories \
+     WHERE id=$1",
+);
+static PURGE: Sql = Sql::new(
+    "SELECT artifact_type,artifact_id,version FROM indexing_unpublished \
+     WHERE repository_id=$1 AND branch_hash=$2 AND unpublished_at<=$3 \
+     ORDER BY unpublished_at,artifact_id,artifact_type,version LIMIT $4",
 );
 static BRANCH_VERSION: Sql =
     Sql::new("SELECT ast_version FROM indexing_branches WHERE repository_id=$1 AND branch_hash=$2");
 static SCAN_STARTED: Sql = Sql::new("UPDATE indexing_repositories SET last_scan_at=$2 WHERE id=$1");
+
+/// What a lease needs to know about the polling worker.
+struct WorkerProfile<'a> {
+    id: &'a str,
+    kinds: &'a [&'a str],
+    sandbox: bool,
+    indexer: i64,
+}
 
 /// One `indexing_jobs` row.
 pub(crate) struct JobRow {
@@ -486,12 +580,15 @@ impl Indexing {
             &[request.worker_id.as_str().into(), now()?.into()],
         )
         .await?;
-        let hosts: Vec<String> = match tx
-            .one(&WORKER_HOSTS, &[request.worker_id.as_str().into()])
+        let worker = tx
+            .one(&WORKER_LEASE, &[request.worker_id.as_str().into()])
             .await?
-        {
-            Some(row) => serde_json::from_str(row.text(0)?).map_err(crate::db::corrupt)?,
-            None => Vec::new(),
+            .ok_or_else(|| crate::db::corrupt(()))?;
+        let profile = WorkerProfile {
+            id: &request.worker_id,
+            kinds: &kinds,
+            sandbox: worker.opt_text(0)?.is_some(),
+            indexer: worker.int(1)?,
         };
         tx.commit().await?;
         let end = Instant::now() + Duration::from_millis(request.wait_ms).min(MAX_WAIT);
@@ -499,7 +596,7 @@ impl Indexing {
             let notified = self.wake.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if let Some(job) = self.try_lease(&request.worker_id, &kinds, &hosts).await? {
+            if let Some(job) = self.try_lease(&profile).await? {
                 return Ok(LeaseOutcome::Job(Box::new(job)));
             }
             let left = end.saturating_duration_since(Instant::now());
@@ -510,24 +607,22 @@ impl Indexing {
         }
     }
 
-    /// Leases the first runnable job of `kinds` on one of `hosts` (any host when empty).
-    async fn try_lease(
-        &self,
-        worker: &str,
-        kinds: &[&str],
-        hosts: &[String],
-    ) -> Result<Option<LeasedJob>, Error> {
+    /// Leases the first runnable job this worker can take.
+    async fn try_lease(&self, worker: &WorkerProfile<'_>) -> Result<Option<LeasedJob>, Error> {
+        let now = now()?;
+        let mut params: Vec<Value> = vec![now.into()];
+        params.extend((0..6).map(|i| (*worker.kinds.get(i).unwrap_or(&worker.kinds[0])).into()));
+        params.extend([
+            worker.id.into(),
+            worker.sandbox.into(),
+            worker.indexer.into(),
+            now.saturating_sub(micros(self.online_window())).into(),
+        ]);
         let mut tx = self.control.db().read(self.control.deadline()).await?;
-        let candidates = tx.all(&CANDIDATES, &[now()?.into()]).await?;
+        let candidates = tx.all(&CANDIDATES, &params).await?;
         tx.commit().await?;
         for row in candidates {
-            let host = row.text(2)?;
-            if !kinds.contains(&row.text(1)?)
-                || (!hosts.is_empty() && !hosts.iter().any(|h| h == host))
-            {
-                continue;
-            }
-            match self.claim(worker, row.text(0)?).await {
+            match self.claim(worker.id, row.text(0)?).await {
                 Ok(Some(job)) => return Ok(Some(job)),
                 Ok(None) => {}
                 // The branch or repository is busy: its running key is taken.
@@ -541,7 +636,10 @@ impl Indexing {
     /// Claims one queued job; `None` when another worker won it first.
     async fn claim(&self, worker: &str, id: &str) -> Result<Option<LeasedJob>, Error> {
         let mut tx = self.control.db().write(self.control.deadline()).await?;
-        let Some(job) = job(&mut tx, id, true).await? else {
+        if tx.one(&CLAIMABLE, &[id.into()]).await?.is_none() {
+            return Ok(None);
+        }
+        let Some(job) = job(&mut tx, id, false).await? else {
             return Ok(None);
         };
         if job.state != "queued" {
@@ -583,6 +681,9 @@ impl Indexing {
         };
         let project_id = repository.opt_text(6)?.map(str::to_owned);
         let project_name = repository.opt_text(7)?.map(str::to_owned);
+        let scip = repository.bool(8)?;
+        let submodules = repository.bool(9)?;
+        let partial_clone = repository.bool(10)?;
         if job.kind == "scan" {
             tx.exec(&SCAN_STARTED, &[job.repository.as_str().into(), now.into()])
                 .await?;
@@ -602,12 +703,15 @@ impl Indexing {
                 provider,
                 default_branch: default_branch.clone(),
                 branches,
+                submodules,
+                partial_clone,
             },
             branch: job.branch.clone(),
             commit: job.commit.clone(),
             project: None,
             publication: None,
             token: None,
+            purge: Vec::new(),
         };
         if BRANCH_KINDS.contains(&job.kind.as_str()) {
             let (Some(project_id), Some(project_name), Some(branch)) =
@@ -640,6 +744,28 @@ impl Indexing {
                 ("index", None) => return Err(crate::db::corrupt(())),
                 _ => (String::new(), String::new(), Vec::new()),
             };
+            if job.kind == "gc" {
+                let due = now.saturating_sub(micros(self.config.payload_grace));
+                for row in tx
+                    .all(
+                        &PURGE,
+                        &[
+                            job.repository.as_str().into(),
+                            job.branch_hash.as_deref().into(),
+                            due.into(),
+                            PURGE_BATCH.into(),
+                        ],
+                    )
+                    .await?
+                {
+                    leased.purge.push(Snapshot {
+                        artifact_type: row.text(0)?.to_owned(),
+                        id: row.text(1)?.to_owned(),
+                        version: row.text(2)?.to_owned(),
+                    });
+                }
+            }
+            let is_default = default_branch.as_deref() == Some(branch);
             let token = tokens::issue(self, &mut tx, &job.id, attempt, now, deadline).await?;
             leased.publication = Some(Publication {
                 provider_endpoint: self.config.public_url.trim_end_matches('/').to_owned(),
@@ -651,10 +777,11 @@ impl Indexing {
                 author: self.config.bot_username.clone(),
                 retain: self.config.retain_snapshots,
                 publish: true,
-                scip: false,
+                scip,
+                alias: is_default.then(|| DEFAULT_ALIAS.to_owned()),
             });
             leased.project = Some(LeasedProject {
-                is_default_branch: default_branch.as_deref() == Some(branch),
+                is_default_branch: is_default,
                 id: project_id,
                 name: project_name,
             });
@@ -820,6 +947,10 @@ impl Indexing {
                 tx.exec(&FINISH, &finish("succeeded")).await?;
                 CompleteOutcome::Succeeded
             }
+            "superseded" if deleting(&mut tx, &job.repository).await? => {
+                tx.exec(&FINISH, &finish("superseded")).await?;
+                CompleteOutcome::Superseded
+            }
             "superseded" => {
                 tx.exec(&FINISH, &finish("superseded")).await?;
                 // The branch moved: a scan finds the new head.
@@ -977,6 +1108,15 @@ impl Indexing {
     }
 }
 
+static DELETING_REPOSITORY: Sql =
+    Sql::new("SELECT deleting_at FROM indexing_repositories WHERE id=$1");
+/// Branches whose unpublished payloads are past their grace, of pinned repositories.
+static DUE: Sql = Sql::new(
+    "SELECT u.repository_id,u.branch_hash,MIN(u.branch) FROM indexing_unpublished u \
+     JOIN indexing_repositories r ON r.id=u.repository_id \
+     WHERE u.unpublished_at<=$1 AND r.project_id IS NOT NULL \
+     GROUP BY u.repository_id,u.branch_hash ORDER BY u.repository_id,u.branch_hash LIMIT 64",
+);
 static STALE: Sql = Sql::new(
     "SELECT id FROM indexing_repositories WHERE enabled=1 AND project_id IS NOT NULL \
      AND (last_scan_at IS NULL OR last_scan_at<$1)",
@@ -1003,6 +1143,45 @@ impl Indexing {
         }
         Ok(queued)
     }
+}
+
+impl Indexing {
+    /// Queues a `gc` job for every branch whose unpublished payloads are past
+    /// `payload_grace`. Coalescing makes it safe on every replica.
+    pub async fn collect_garbage(&self) -> Result<usize, Error> {
+        let now = now()?;
+        let due = now.saturating_sub(micros(self.config.payload_grace));
+        let mut tx = self.control.db().write(self.control.deadline()).await?;
+        let mut queued = 0;
+        for row in tx.all(&DUE, &[due.into()]).await? {
+            let repository = row.text(0)?.to_owned();
+            let branch = row.text(2)?.to_owned();
+            match self
+                .queue_branch_job(&mut tx, &repository, "gc", &branch, ("reconcile", ""), now)
+                .await
+            {
+                Ok(_) => queued += 1,
+                Err(error) if error.code == "queue_full" => break,
+                Err(error) => return Err(error),
+            }
+        }
+        tx.commit().await?;
+        if queued > 0 {
+            self.queued();
+        }
+        Ok(queued)
+    }
+}
+
+/// Whether the repository is being deleted: its scans queue nothing more.
+async fn deleting(tx: &mut Tx, repository: &str) -> Result<bool, Error> {
+    Ok(tx
+        .one(&DELETING_REPOSITORY, &[repository.into()])
+        .await?
+        .map(|row| row.opt_int(0))
+        .transpose()?
+        .flatten()
+        .is_some())
 }
 
 fn tail(log: &str) -> String {
@@ -1060,6 +1239,21 @@ static BRANCH_STATUS: Sql = Sql::new(
     "UPDATE indexing_branches SET status=$3,last_job_id=$4,updated_at=$5 \
      WHERE repository_id=$1 AND branch_hash=$2",
 );
+/// A snapshot taken out of a catalogue: its payload is purged after `payload_grace`.
+static UNPUBLISHED: Sql = Sql::with_mysql(
+    "INSERT INTO indexing_unpublished(repository_id,artifact_type,artifact_id,version,branch_hash,\
+     branch,unpublished_at) VALUES($1,$2,$3,$4,$5,$6,$7) \
+     ON CONFLICT(repository_id,artifact_type,artifact_id,version) DO UPDATE SET \
+     branch_hash=excluded.branch_hash,branch=excluded.branch,unpublished_at=excluded.unpublished_at",
+    "INSERT INTO indexing_unpublished(repository_id,artifact_type,artifact_id,version,branch_hash,\
+     branch,unpublished_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON DUPLICATE KEY UPDATE \
+     branch_hash=VALUES(branch_hash),branch=VALUES(branch),unpublished_at=VALUES(unpublished_at)",
+);
+/// A snapshot published again, or purged: nothing is left to collect.
+static COLLECTED: Sql = Sql::new(
+    "DELETE FROM indexing_unpublished WHERE repository_id=$1 AND artifact_type=$2 \
+     AND artifact_id=$3 AND version=$4",
+);
 
 impl Indexing {
     async fn apply(
@@ -1085,6 +1279,9 @@ impl Indexing {
             }
             "scan" => {
                 let scan: ScanResult = serde_json::from_value(result).map_err(parse_error)?;
+                if deleting(tx, &job.repository).await? {
+                    return Ok(());
+                }
                 self.apply_scan(tx, job, scan, now).await
             }
             "index" => {
@@ -1094,12 +1291,14 @@ impl Indexing {
                     job.branch_hash.as_deref().into(),
                 ];
                 if index.branch_status == "indexed" {
+                    let own = branch_artifact_id(job.branch.as_deref().unwrap_or_default());
                     let version = |kind: &str| {
                         index
                             .publications
                             .iter()
                             .find(|p| {
                                 p.artifact_type == kind
+                                    && p.id == own
                                     && (p.status == "published" || p.status == "latest")
                             })
                             .map(|p| p.version.clone())
@@ -1117,6 +1316,17 @@ impl Indexing {
                     else {
                         return Err(invalid_request());
                     };
+                    for published in &index.publications {
+                        self.collected(
+                            tx,
+                            job,
+                            &published.artifact_type,
+                            &published.id,
+                            &published.version,
+                        )
+                        .await?;
+                    }
+                    self.unpublished(tx, job, &index.unpublished, now).await?;
                     let [repository, hash] = key;
                     tx.exec(
                         &INDEXED,
@@ -1167,7 +1377,8 @@ impl Indexing {
                 Ok(())
             }
             "retire" => {
-                let _: RetireResult = serde_json::from_value(result).map_err(parse_error)?;
+                let retired: RetireResult = serde_json::from_value(result).map_err(parse_error)?;
+                self.unpublished(tx, job, &retired.unpublished, now).await?;
                 let key = [
                     job.repository.as_str().into(),
                     job.branch_hash.as_deref().into(),
@@ -1182,11 +1393,85 @@ impl Indexing {
                 Ok(())
             }
             "prune" => {
-                let _: RetireResult = serde_json::from_value(result).map_err(parse_error)?;
+                let pruned: RetireResult = serde_json::from_value(result).map_err(parse_error)?;
+                self.unpublished(tx, job, &pruned.unpublished, now).await
+            }
+            "gc" => {
+                let collected: GcResult = serde_json::from_value(result).map_err(parse_error)?;
+                for snapshot in collected.purged.iter().chain(&collected.kept) {
+                    self.collected(
+                        tx,
+                        job,
+                        &snapshot.artifact_type,
+                        &snapshot.id,
+                        &snapshot.version,
+                    )
+                    .await?;
+                }
                 Ok(())
             }
             _ => Err(invalid_request()),
         }
+    }
+
+    /// Records snapshots a job took out of the catalogue, for payload collection. Only the
+    /// job's own branch artifact and the default alias are accepted.
+    async fn unpublished(
+        &self,
+        tx: &mut Tx,
+        job: &JobRow,
+        snapshots: &[Unpublished],
+        now: i64,
+    ) -> Result<(), Error> {
+        let Some(branch) = job.branch.as_deref() else {
+            return Ok(());
+        };
+        let own = branch_artifact_id(branch);
+        for snapshot in snapshots {
+            if !["ast", "knowledge"].contains(&snapshot.artifact_type.as_str())
+                || (snapshot.id != own && snapshot.id != DEFAULT_ALIAS)
+                || snapshot.version.is_empty()
+                || snapshot.version.len() > 64
+                || snapshot.version.chars().any(char::is_control)
+            {
+                return Err(invalid_request());
+            }
+            tx.exec(
+                &UNPUBLISHED,
+                &[
+                    job.repository.as_str().into(),
+                    snapshot.artifact_type.as_str().into(),
+                    snapshot.id.as_str().into(),
+                    snapshot.version.as_str().into(),
+                    job.branch_hash.as_deref().into(),
+                    branch.into(),
+                    now.into(),
+                ],
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    /// Forgets a pending collection: the snapshot is published again or its payload is gone.
+    async fn collected(
+        &self,
+        tx: &mut Tx,
+        job: &JobRow,
+        artifact_type: &str,
+        id: &str,
+        version: &str,
+    ) -> Result<(), Error> {
+        tx.exec(
+            &COLLECTED,
+            &[
+                job.repository.as_str().into(),
+                artifact_type.into(),
+                id.into(),
+                version.into(),
+            ],
+        )
+        .await?;
+        Ok(())
     }
 
     /// Queues a `retire` or `prune` job for `branch`; a retirement drops its queued indexing
@@ -1200,6 +1485,7 @@ impl Indexing {
         (trigger, requested_by): (&'static str, &str),
         now: i64,
     ) -> Result<String, Error> {
+        let priority = if kind == "gc" { 60 } else { 45 };
         let run_after = if kind == "retire" {
             self.drop_pending(tx, repository, "index", branch, now)
                 .await?;
@@ -1218,7 +1504,7 @@ impl Indexing {
                 trigger,
                 requested_by,
                 run_after,
-                priority: 45,
+                priority,
             },
         )
         .await

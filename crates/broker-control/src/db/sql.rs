@@ -91,7 +91,8 @@ fn rewrite(sql: &str, mut placeholder: impl FnMut(&mut String, usize)) -> String
     out
 }
 
-/// `$N` becomes `?N`; row locks do not exist in SQLite (`BEGIN IMMEDIATE` already serialises).
+/// `$N` becomes `?N`; row locks (and `SKIP LOCKED`) do not exist in SQLite (`BEGIN IMMEDIATE`
+/// already serialises).
 fn sqlite(sql: &str) -> String {
     static FOR_UPDATE: OnceLock<regex::Regex> = OnceLock::new();
     let text = rewrite(sql, |out, index| {
@@ -100,7 +101,8 @@ fn sqlite(sql: &str) -> String {
     });
     FOR_UPDATE
         .get_or_init(|| {
-            regex::Regex::new(r"(?i)\s+FOR\s+UPDATE(\s+OF\s+\w+(\s*,\s*\w+)*)?").unwrap()
+            regex::Regex::new(r"(?i)\s+FOR\s+UPDATE(\s+OF\s+\w+(\s*,\s*\w+)*)?(\s+SKIP\s+LOCKED)?")
+                .unwrap()
         })
         .replace_all(&text, "")
         .into_owned()
@@ -245,6 +247,10 @@ mod tests {
             "SELECT a FROM t s WHERE id=?1"
         );
         assert_eq!(sqlite("SELECT a FROM t\n  for update"), "SELECT a FROM t");
+        assert_eq!(
+            sqlite("SELECT a FROM t WHERE id=$1 FOR UPDATE SKIP LOCKED"),
+            "SELECT a FROM t WHERE id=?1"
+        );
     }
 
     #[test]

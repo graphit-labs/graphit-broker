@@ -1,16 +1,18 @@
-//! Repository URLs: only SSH remotes on allowed hosts. The Broker never connects to them;
-//! workers validate the URL again and connect with strict host keys.
+//! Repository URLs: SSH and HTTPS remotes on allowed hosts. The Broker never connects to
+//! them; workers validate the URL again and connect with strict host keys or TLS, with their
+//! own SSH key or HTTPS token.
 
-/// A validated SSH remote and its lower-cased host.
+/// A validated SSH or HTTPS remote and its lower-cased host.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RepositoryUrl {
     pub url: String,
     pub host: String,
 }
 
-/// Validates `raw` as `ssh://user@host[:port]/path` or the scp form `user@host:path`.
-/// Refuses other schemes, local paths, a leading `-`, control characters, whitespace,
-/// passwords and hosts outside `allowed_hosts` (compared case-insensitively).
+/// Validates `raw` as `ssh://user@host[:port]/path`, the scp form `user@host:path` or
+/// `https://host[:port]/path`. Refuses other schemes (plain HTTP too), local paths, a leading
+/// `-`, control characters, whitespace, credentials in the URL, queries and fragments, and
+/// hosts outside `allowed_hosts` (compared case-insensitively).
 pub fn validate(raw: &str, allowed_hosts: &[String]) -> Result<RepositoryUrl, &'static str> {
     let url = raw.trim();
     if url.is_empty() || url.len() > 512 {
@@ -18,6 +20,9 @@ pub fn validate(raw: &str, allowed_hosts: &[String]) -> Result<RepositoryUrl, &'
     }
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("invalid_url");
+    }
+    if let Some(rest) = url.strip_prefix("https://") {
+        return https(url, rest, allowed_hosts);
     }
     let (authority, path) = if let Some(rest) = url.strip_prefix("ssh://") {
         let (authority, path) = rest.split_once('/').ok_or("invalid_url")?;
@@ -43,7 +48,31 @@ pub fn validate(raw: &str, allowed_hosts: &[String]) -> Result<RepositoryUrl, &'
         }
         _ => host_port,
     };
-    let host = host.to_ascii_lowercase();
+    checked(url, host.to_ascii_lowercase(), path, allowed_hosts)
+}
+
+/// `https://host[:port]/path`: no user info, query or fragment.
+fn https(url: &str, rest: &str, allowed_hosts: &[String]) -> Result<RepositoryUrl, &'static str> {
+    let (authority, path) = rest.split_once('/').ok_or("invalid_url")?;
+    if authority.contains('@') || path.contains(['?', '#', '%', '\\']) {
+        return Err("invalid_url");
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => {
+            port.parse::<u16>().map_err(|_| "invalid_url")?;
+            host
+        }
+        _ => authority,
+    };
+    checked(url, host.to_ascii_lowercase(), path, allowed_hosts)
+}
+
+fn checked(
+    url: &str,
+    host: String,
+    path: &str,
+    allowed_hosts: &[String],
+) -> Result<RepositoryUrl, &'static str> {
     if host.is_empty()
         || host.starts_with('-')
         || !host
@@ -108,6 +137,14 @@ mod tests {
         let ok = validate("ssh://git@127.0.0.1:2222/srv/repo.git", &allowed()).unwrap();
         assert_eq!(ok.host, "127.0.0.1");
         assert!(validate("ssh://git@git.example.com/org/repo", &allowed()).is_ok());
+        let ok = validate("https://GitHub.com/org/repo.git", &allowed()).unwrap();
+        assert_eq!(ok.host, "github.com");
+        assert_eq!(
+            validate("https://127.0.0.1:8443/srv/repo.git", &allowed())
+                .unwrap()
+                .host,
+            "127.0.0.1"
+        );
         assert_eq!(provider_for("github.com"), "github");
         assert_eq!(provider_for("git.example.com"), "generic");
     }
@@ -115,7 +152,16 @@ mod tests {
     #[test]
     fn other_schemes_local_paths_and_injection_are_refused() {
         for (url, code) in [
-            ("https://github.com/org/repo.git", "unsupported_scheme"),
+            ("http://github.com/org/repo.git", "unsupported_scheme"),
+            ("https://user:pw@github.com/org/repo", "invalid_url"),
+            ("https://token@github.com/org/repo", "invalid_url"),
+            ("https://github.com/org/repo?x=1", "invalid_url"),
+            ("https://github.com/org/repo#x", "invalid_url"),
+            ("https://github.com/org/%2e%2e/repo", "invalid_url"),
+            ("https://github.com/org/../repo", "invalid_url"),
+            ("https://github.com:x/org/repo", "invalid_url"),
+            ("https://github.com/", "invalid_url"),
+            ("https://evil.example/org/repo", "host_not_allowed"),
             ("file:///srv/repo.git", "unsupported_scheme"),
             ("ext::sh -c touch% /tmp/x", "invalid_url"),
             ("/srv/repo.git", "unsupported_scheme"),

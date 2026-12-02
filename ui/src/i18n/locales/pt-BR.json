@@ -393,7 +393,7 @@
     "builtin": "Papéis embutidos não podem mudar.",
     "disabled": "Esta conta está desativada.",
     "out_of_range": "Escolha uma validade que este Broker permite.",
-    "unsupported_scheme": "Use uma URL SSH, como git@github.com:org/repo.git.",
+    "unsupported_scheme": "Use uma URL SSH ou HTTPS, como git@github.com:org/repo.git ou https://github.com/org/repo.git.",
     "host_not_allowed": "Este host não está em indexing.allowed_hosts do Broker.",
     "invalid_url": "Esta não é uma URL SSH de repositório válida."
   },
@@ -772,8 +772,8 @@
     "registeredBody": "Adicione este webhook no host Git agora: o segredo é mostrado só uma vez.",
     "open": "Abrir repositório",
     "name": "Nome",
-    "url": "URL SSH",
-    "urlHint": "Por exemplo git@github.com:org/repo.git. O provedor é detectado pelo host.",
+    "url": "URL do repositório",
+    "urlHint": "Por exemplo git@github.com:org/repo.git ou https://github.com/org/repo.git. O provedor é detectado pelo host.",
     "list": "Repositórios",
     "error": "Os repositórios não carregaram",
     "project": "Projeto",
@@ -783,7 +783,7 @@
     "rotated": "Novo segredo do webhook",
     "delete": "Excluir",
     "deleteTitle": "Excluir {{name}}?",
-    "deleteImpact": "A indexação para e a permissão de acesso do repositório é removida. Os snapshots já no Hub continuam.",
+    "deleteImpact": "A indexação para e a permissão de acesso do repositório é removida.",
     "empty": {
       "title": "Nenhum repositório registrado",
       "body": "Registre um repositório; um worker o sonda e você confirma o projeto."
@@ -792,7 +792,8 @@
       "awaiting_probe": "Aguardando um worker",
       "awaiting_confirmation": "Confirme o projeto",
       "active": "Indexando",
-      "disabled": "Desligado"
+      "disabled": "Desligado",
+      "deleting": "Excluindo"
     },
     "workers": {
       "title": "Workers",
@@ -813,7 +814,13 @@
       "keys": "Chaves SSH",
       "lastError": "Último erro",
       "jobs": "Jobs em {{worker}}",
-      "leaseExpires": "Reserva expira"
+      "leaseExpires": "Reserva expira",
+      "sandbox": "Sandbox SCIP",
+      "noSandbox": "Nenhuma: sem jobs SCIP",
+      "sandboxes": {
+        "gvisor": "gVisor",
+        "rootless": "Docker rootless"
+      }
     },
     "webhook": {
       "url": "URL do webhook",
@@ -870,7 +877,8 @@
       "scan": "Varredura",
       "index": "Indexação",
       "retire": "Desativação",
-      "prune": "Retenção"
+      "prune": "Retenção",
+      "gc": "Limpeza de arquivos"
     },
     "jobState": {
       "queued": "Na fila",
@@ -936,7 +944,7 @@
       "title": "Configurações",
       "edit": "Editar",
       "editTitle": "Editar {{name}}",
-      "editBody": "Mudar os filtros de branch coloca uma varredura na fila.",
+      "editBody": "Mudar os filtros de branch agenda uma varredura; ligar ou desligar SCIP ou submódulos reconstrói todos os branches.",
       "save": "Salvar",
       "indexing": "Ativado",
       "on": "Sim",
@@ -990,6 +998,20 @@
         "gitea": "Um token com o escopo write:repository, de um administrador do repositório.",
         "generic": "Sem API do provedor: adicione o webhook manualmente no host Git."
       }
+    },
+    "deleteNow": "Excluir agora",
+    "deleteNowImpact": "O repositório é removido agora, antes do fim da desativação. Os snapshots e arquivos ainda no Hub continuam.",
+    "retire": "Desativar todos os branches",
+    "retireHelp": "Tira primeiro todos os branches do Hub; os arquivos são apagados ao fim do período de carência e então o repositório é removido. Desligado: os snapshots continuam no Hub.",
+    "retiring": "Desativando todos os branches; o repositório é removido quando os arquivos forem apagados.",
+    "deleting": "Todos os branches estão sendo desativados; o repositório é removido quando os arquivos forem apagados após o período de carência. Início",
+    "options": {
+      "scip": "SCIP",
+      "scipHelp": "Símbolos precisos do compilador pelas imagens SCIP do Graphit. Elas compilam o código do repositório, então só workers com sandbox (gVisor ou Docker rootless) o indexam. Mudar isto reconstrói todos os branches.",
+      "submodules": "Submódulos",
+      "submodulesHelp": "Faz checkout dos submódulos no mesmo host do repositório, com as credenciais dos workers. Os demais são ignorados. Mudar isto reconstrói todos os branches.",
+      "partial_clone": "Clone parcial",
+      "partial_cloneHelp": "Busca o histórico sem o conteúdo dos arquivos; o checkout busca os arquivos de que precisa. Para repositórios muito grandes."
     }
   }
 }

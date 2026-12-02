@@ -38,11 +38,11 @@ describe('repositories', () => {
     renderApp('/repositories')
     await user.click(await screen.findByRole('button', { name: 'Register repository' }))
     await user.type(screen.getByLabelText('Name'), 'Payments')
-    await user.type(screen.getByLabelText('SSH URL'), 'https://github.com/org/payments')
+    await user.type(screen.getByLabelText('Repository URL'), 'http://github.com/org/payments')
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Register repository' }))
-    expect(await screen.findByText('Use an SSH URL, such as git@github.com:org/repo.git.')).toBeInTheDocument()
-    await user.clear(screen.getByLabelText('SSH URL'))
-    await user.type(screen.getByLabelText('SSH URL'), 'git@git.acme.dev:org/payments.git')
+    expect(await screen.findByText('Use an SSH or HTTPS URL, such as git@github.com:org/repo.git or https://github.com/org/repo.git.')).toBeInTheDocument()
+    await user.clear(screen.getByLabelText('Repository URL'))
+    await user.type(screen.getByLabelText('Repository URL'), 'git@git.acme.dev:org/payments.git')
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Register repository' }))
     expect(await screen.findByLabelText('Webhook secret')).toHaveTextContent('whsec-shown-once')
     expect(screen.getByText(/Add this webhook to the Git host now/)).toBeInTheDocument()
@@ -57,7 +57,7 @@ describe('repositories', () => {
     renderApp('/repositories')
     await user.click(await screen.findByRole('button', { name: 'Register repository' }))
     await user.type(screen.getByLabelText('Name'), 'Payments')
-    await user.type(screen.getByLabelText('SSH URL'), 'git@github.com:org/payments.git')
+    await user.type(screen.getByLabelText('Repository URL'), 'git@github.com:org/payments.git')
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Register repository' }))
     await user.click(await screen.findByRole('link', { name: 'Open repository' }))
     await user.click(await screen.findByRole('button', { name: 'Confirm project' }))
@@ -90,7 +90,7 @@ describe('repositories', () => {
     await user.click(await screen.findByRole('button', { name: 'Register repository' }))
     const dialog = screen.getByRole('dialog')
     await user.type(within(dialog).getByLabelText('Name'), 'Billing')
-    await user.type(within(dialog).getByLabelText('SSH URL'), 'git@github.com:org/billing.git')
+    await user.type(within(dialog).getByLabelText('Repository URL'), 'git@github.com:org/billing.git')
     await user.click(within(dialog).getByRole('button', { name: 'Register repository' }))
     expect(await within(dialog).findByText('The Broker created the webhook on github.com.')).toBeInTheDocument()
     expect(within(dialog).queryByLabelText('Webhook secret')).toBeNull()
@@ -144,7 +144,7 @@ describe('repositories', () => {
     await user.type(within(dialog).getByLabelText('Branches to index'), 'main{Enter}release/*')
     await user.clear(within(dialog).getByLabelText('Maximum branches'))
     await user.type(within(dialog).getByLabelText('Maximum branches'), '10')
-    await user.click(within(dialog).getByRole('switch'))
+    await user.click(within(dialog).getByRole('switch', { name: /^Index this repository/ }))
     await user.type(within(dialog).getByLabelText('API URL'), 'https://ghe.acme.dev/api/v3')
     await user.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() =>
@@ -182,12 +182,62 @@ describe('repositories', () => {
 
   it('warns when the hook could not be removed with the repository', async () => {
     const user = userEvent.setup()
-    server.use(http.delete(`${API}/repositories/:id`, () => HttpResponse.json({ webhook: { state: 'delete_failed', error: 'GitHub answered 404' } })))
+    server.use(http.delete(`${API}/repositories/:id`, () => HttpResponse.json({ state: 'deleted', webhook: { state: 'delete_failed', error: 'GitHub answered 404' } })))
     renderApp('/repositories/01JREPO0000000000000000001')
     await user.click(await screen.findByRole('button', { name: 'Delete' }))
-    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('switch', { name: /Retire every branch/ }))
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
     expect(await screen.findByText('The webhook is still on the Git host. Remove it there by hand.')).toBeInTheDocument()
     expect(screen.getByText('GitHub answered 404')).toBeInTheDocument()
+  })
+
+  it('deletes with retirement: the repository stays, deleting, until its payloads are purged', async () => {
+    const user = userEvent.setup()
+    const deletes: string[] = []
+    const record = ({ request }: { request: Request }) => {
+      if (request.method === 'DELETE') deletes.push(new URL(request.url).search)
+    }
+    server.events.on('request:start', record)
+    renderApp('/repositories/01JREPO0000000000000000001')
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByRole('switch', { name: /Retire every branch/ })).toBeChecked()
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText(/Every branch is being retired/)).toBeInTheDocument()
+    server.events.removeListener('request:start', record)
+    expect(deletes).toEqual(['?retire=true'])
+    expect(screen.getAllByText('Deleting').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Scan' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete now' })).toBeInTheDocument()
+  })
+
+  it('turns SCIP and submodules on and off, which rebuilds the branches', async () => {
+    const bodies: unknown[] = []
+    const record = ({ request }: { request: Request }) => {
+      if (request.method === 'PUT') void request.clone().json().then((body) => bodies.push(body))
+    }
+    server.events.on('request:start', record)
+    const user = userEvent.setup()
+    renderApp('/repositories/01JREPO0000000000000000001')
+    const settings = await screen.findByRole('region', { name: 'Settings' })
+    expect(within(settings).getByText('SCIP')).toBeInTheDocument()
+    await user.click(within(settings).getByRole('button', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/turning SCIP or submodules on or off rebuilds every branch/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('switch', { name: /^SCIP/ })).toBeChecked()
+    await user.click(within(dialog).getByRole('switch', { name: /^SCIP/ }))
+    await user.click(within(dialog).getByRole('switch', { name: /^Submodules/ }))
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(bodies).toEqual([{ options: { scip: false, submodules: true, partial_clone: false } }]))
+    server.events.removeListener('request:start', record)
+  })
+
+  it('shows which workers have a SCIP sandbox', async () => {
+    renderApp('/repositories?view=workers')
+    const workers = await screen.findByRole('list', { name: 'Workers' })
+    expect(within(workers).getByText('Rootless Docker')).toBeInTheDocument()
+    expect(within(workers).getByText('None: no SCIP jobs')).toBeInTheDocument()
   })
 
   it('sets a host API token, write-only, with the minimal permissions as help', async () => {

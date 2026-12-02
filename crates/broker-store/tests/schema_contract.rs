@@ -36,7 +36,7 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
-    assert_eq!(actual.len(), 32);
+    assert_eq!(actual.len(), 34);
     // Independent physical inventory for the current Rust schema.
     let fields: &[(&str, &[&str])] = &[
         ("schema_meta", &["id", "format", "epoch"]),
@@ -251,7 +251,10 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "webhook_secret_previous_ciphertext",
                 "webhook_previous_expires_at",
                 "scip_enabled",
+                "submodules",
+                "partial_clone",
                 "enabled",
+                "deleting_at",
                 "revision",
                 "last_scan_at",
                 "webhook_state",
@@ -285,6 +288,8 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "deadline_at",
                 "pending_key",
                 "running_key",
+                "lock_key",
+                "min_indexer_key",
                 "trigger_source",
                 "requested_by",
                 "progress",
@@ -335,12 +340,14 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "active_jobs",
                 "ssh_public_keys_json",
                 "last_error_code",
-                "hosts_json",
+                "scip_sandbox",
+                "version_key",
                 "started_at",
                 "heartbeat_at",
                 "last_lease_at",
             ],
         ),
+        ("indexing_worker_hosts", &["worker_id", "host"]),
         (
             "indexing_api_tokens",
             &[
@@ -350,6 +357,18 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "created_by",
                 "created_at",
                 "updated_at",
+            ],
+        ),
+        (
+            "indexing_unpublished",
+            &[
+                "repository_id",
+                "artifact_type",
+                "artifact_id",
+                "version",
+                "branch_hash",
+                "branch",
+                "unpublished_at",
             ],
         ),
     ];
@@ -507,7 +526,7 @@ fn foreign_keys_reject_orphans_and_cascade_all_defined_relations() {
             .count();
         foreign_key_count += count;
     }
-    assert_eq!(foreign_key_count, 16);
+    assert_eq!(foreign_key_count, 18);
 }
 
 #[test]
@@ -755,7 +774,7 @@ fn timestamp_conversion_rejects_invalid_range_and_orders_numerically() {
     assert!(TimestampMicros::new(2).unwrap() > TimestampMicros::new(1).unwrap());
 }
 
-const TYPED_SCHEMA_ORACLE: usize = 229;
+const TYPED_SCHEMA_ORACLE: usize = 244;
 
 #[test]
 fn typed_schema_projects_every_declared_column_and_constraint() {
@@ -783,7 +802,7 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .filter(|table| !table.primary_key().inline())
             .count(),
-        11
+        13
     );
     assert_eq!(
         definitions
@@ -798,14 +817,14 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .map(|table| table.foreign_keys().len())
             .sum::<usize>(),
-        16
+        18
     );
     assert_eq!(
         definitions
             .iter()
             .map(|table| table.indexes().len())
             .sum::<usize>(),
-        3
+        4
     );
     assert_eq!(
         definitions
