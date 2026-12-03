@@ -180,7 +180,7 @@ async fn broker_admin_rbac_read_http_contract() {
     assert_eq!(a["bootstrap_only"], false);
     assert_eq!(a["assignments"][0]["subject"], "external-literal");
     let roles = h.get("roles", cookie.secret()).await;
-    assert_eq!(roles["actions"].as_array().unwrap().len(), 9);
+    assert_eq!(roles["actions"].as_array().unwrap().len(), 11);
     assert!(!roles["actions"].as_array().unwrap().contains(&json!("*")));
     head(&h, "roles", cookie.secret()).await;
     head(&h, "role-assignments", cookie.secret()).await;

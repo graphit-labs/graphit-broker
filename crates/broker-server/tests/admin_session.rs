@@ -150,8 +150,12 @@ async fn broker_admin_session_http_contract() {
             "administration:\n  enabled: true",
             "administration:\n  enabled: true\n  invented_ttl: 1h",
         ),
-        config.replace("  roles: 16", "  roles: 16\n  roles: 17"),
+        config.replace(
+            "  response_json_bytes: 65536",
+            "  response_json_bytes: 65536\n  response_json_bytes: 65537",
+        ),
     ] {
+        assert_ne!(bad, config, "each case must change the configuration");
         write(root.path(), &bad);
         let out = native::command(BROKER)
             .args(["--config", path.to_str().unwrap(), "check-config"])

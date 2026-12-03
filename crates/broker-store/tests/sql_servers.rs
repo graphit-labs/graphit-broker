@@ -1,6 +1,6 @@
 //! Opt-in real-server schema qualification; no application pool or private file is exercised.
 use broker_store::{
-    schema::{Dialect, SchemaVersion, schema_statements},
+    schema::{Dialect, SchemaVersion, TABLES, schema_statements},
     seeds::InitialSeeds,
     time::TimestampMicros,
 };
@@ -190,10 +190,11 @@ fn qualify(dialect: Dialect) {
         }
         Dialect::Sqlite => unreachable!(),
     };
-    assert_eq!(server.good(count), "32");
+    let tables = TABLES.len().to_string();
+    assert_eq!(server.good(count), tables);
     if dialect == Dialect::Mysql {
         assert_eq!(server.good("SELECT @@innodb_page_size;"), "16384");
-        assert_eq!(server.good("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND engine='InnoDB' AND row_format='Dynamic' AND table_collation='utf8mb4_bin';"), "32");
+        assert_eq!(server.good("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND engine='InnoDB' AND row_format='Dynamic' AND table_collation='utf8mb4_bin';"), tables);
         assert_eq!(server.good("SELECT data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='embedding_cache' AND column_name='embedding_json';"), "longtext");
     }
     qualify_instance_inventory(&server);
