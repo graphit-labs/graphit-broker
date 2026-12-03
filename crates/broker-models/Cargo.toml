@@ -10,7 +10,9 @@ license.workspace = true
 workspace = true
 
 [features]
-cuda = ["llama-cpp-2/cuda"]
+# No CUDA virtual memory: the executable does not link the driver (libcuda.so.1 /
+# nvcuda.dll), so CUDA builds also start on hosts without an NVIDIA driver.
+cuda = ["llama-cpp-2/cuda-no-vmm"]
 
 [dependencies]
 llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "424d1ffe6c1c4212d5da8e6075f473e33e35fb7f", default-features = false }

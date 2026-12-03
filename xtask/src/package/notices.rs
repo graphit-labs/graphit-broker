@@ -104,6 +104,8 @@ pub(super) struct RuntimeInputs {
     /// The `llama-cpp-sys-2` version whose build produced the engine libraries.
     pub(super) engine_version: Option<String>,
     pub(super) engine: Option<PathBuf>,
+    /// The engine was built with CUDA, whose runtime it links statically on Linux.
+    pub(super) cuda: bool,
     pub(super) toolkit: Option<PathBuf>,
     pub(super) search: Vec<PathBuf>,
 }
@@ -180,6 +182,7 @@ pub(super) fn runtime_inputs(
     Ok(RuntimeInputs {
         engine_version: package_id.rsplit_once('@').map(|(_, v)| v.to_owned()),
         engine: Some(engine),
+        cuda: needs_cuda,
         toolkit,
         search,
     })

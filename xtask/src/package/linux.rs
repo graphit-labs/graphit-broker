@@ -262,12 +262,13 @@ pub(super) fn prepare(
         roots.push(target);
         entries.push(relative);
     }
-    if records
-        .iter()
-        .any(|record| record["distribution"]["kind"] == "nvidia")
+    if runtime.cuda
+        || records
+            .iter()
+            .any(|record| record["distribution"]["kind"] == "nvidia")
     {
-        // The CUDA runtime is redistributed under NVIDIA's license; toolkit
-        // installs made from individual packages carry no EULA of their own.
+        // The CUDA runtime (static or shared) is redistributed under NVIDIA's license;
+        // toolkit installs made from individual packages carry no EULA of their own.
         entries.push(copy_notice(
             root,
             "graphit-runtime/licenses/broker/nvidia/LICENSE",

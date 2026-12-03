@@ -191,7 +191,9 @@ jobs:
                   "graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp",
               )}
               if platform == "linux-amd64":
+                  # The Linux release is the CUDA build, which carries the NVIDIA runtime.
                   required.add(prefix + "graphit-runtime/broker/linux-libraries.json")
+                  required.add(prefix + "graphit-runtime/licenses/broker/nvidia/LICENSE")
               platform_manifest = None
               if platform != "linux-amd64":
                   platform_manifest = prefix + "graphit-runtime/broker/" + ("macos" if platform == "darwin-arm64" else "windows") + "-libraries.json"
@@ -206,7 +208,7 @@ jobs:
                       mode = 0o755 if member.name == prefix + executable else 0o644
                       runtime = member.name.removeprefix(prefix)
                       library = re.fullmatch(r"graphit-runtime/broker/lib/(lib[A-Za-z0-9._+-]+\.so(?:\.[A-Za-z0-9._+-]+)?)", runtime)
-                      notice = re.fullmatch(r"graphit-runtime/licenses/broker/linux/(?:GPL-3|lib[A-Za-z0-9._+-]+\.copyright)|graphit-runtime/licenses/broker/nvidia/LICENSE", runtime)
+                      notice = re.fullmatch(r"graphit-runtime/licenses/broker/linux/(?:GPL-3|lib[A-Za-z0-9._+-]+\.copyright)", runtime)
                       linux_asset = platform == "linux-amd64" and (library or notice)
                       if library:
                           linux_libraries.add(library[1])

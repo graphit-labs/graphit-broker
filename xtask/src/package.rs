@@ -132,9 +132,12 @@ fn version(binary: &Path, search: &[PathBuf]) -> io::Result<()> {
         || output.stdout != format!("graphit-broker {}\n", env!("CARGO_PKG_VERSION")).as_bytes()
         || !output.stderr.is_empty()
     {
-        return Err(io::Error::other(
-            "native Broker executable version does not match workspace",
-        ));
+        return Err(io::Error::other(format!(
+            "native Broker executable version does not match workspace ({}; stdout: {}; stderr: {})",
+            output.status,
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
     }
     Ok(())
 }
