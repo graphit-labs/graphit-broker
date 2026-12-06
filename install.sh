@@ -38,7 +38,7 @@ Options:
   -h, --help               Show this help without downloading or installing
 
 Examples:
-  sh install.sh --version v0.1.0
+  sh install.sh --version v0.2.0
   sh install.sh --archive graphit-broker-linux-amd64.tar.xz --install-dir ./bin
 HELP
       exit 0 ;;
