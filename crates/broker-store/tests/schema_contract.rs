@@ -36,7 +36,7 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
-    assert_eq!(actual.len(), 34);
+    assert_eq!(actual.len(), 35);
     // Independent physical inventory for the current Rust schema.
     let fields: &[(&str, &[&str])] = &[
         ("schema_meta", &["id", "format", "epoch"]),
@@ -220,18 +220,6 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
             "broker_instance_project_versions",
             &["instance_id", "project_id", "position", "version"],
         ),
-        (
-            "embedding_cache",
-            &[
-                "compatibility_hash",
-                "input_hash",
-                "provider",
-                "revision",
-                "model",
-                "input_type",
-                "embedding_json",
-            ],
-        ),
         ("resource_grant_management", &["grant_id", "managed_by"]),
         (
             "indexing_repositories",
@@ -367,6 +355,41 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "branch_hash",
                 "branch",
                 "unpublished_at",
+            ],
+        ),
+        (
+            "embedding_vectors",
+            &[
+                "space_hash",
+                "input_type",
+                "input_hash",
+                "embedding",
+                "tokens",
+                "created_at",
+                "used_at",
+            ],
+        ),
+        (
+            "embedding_spaces",
+            &[
+                "space_hash",
+                "space_id",
+                "protocol",
+                "model",
+                "revision",
+                "recipe",
+                "dimensions",
+                "requests",
+                "inputs",
+                "hits",
+                "shared",
+                "duplicates",
+                "misses",
+                "saved_bytes",
+                "saved_tokens",
+                "upstream_bytes",
+                "upstream_tokens",
+                "updated_at",
             ],
         ),
     ];
@@ -530,12 +553,20 @@ fn foreign_keys_reject_orphans_and_cascade_all_defined_relations() {
 #[test]
 fn embedding_index_and_identity_uniqueness_are_enforced() {
     let db = database();
-    let insert =
-        "INSERT INTO embedding_cache VALUES (?1,?2,'provider','rev','model','query','[1]')";
-    db.execute(insert, params!["a", "input"]).unwrap();
-    assert!(db.execute(insert, params!["a", "input"]).is_err());
-    db.execute(insert, params!["b", "input"]).unwrap();
-    db.execute(insert, params!["a", "other"]).unwrap();
+    let insert = "INSERT INTO embedding_vectors VALUES (?1,?2,?3,x'0000803f',NULL,1,1)";
+    db.execute(insert, params!["a", 0, "input"]).unwrap();
+    assert!(db.execute(insert, params!["a", 0, "input"]).is_err());
+    db.execute(insert, params!["b", 0, "input"]).unwrap();
+    db.execute(insert, params!["a", 1, "input"]).unwrap();
+    db.execute(insert, params!["a", 0, "other"]).unwrap();
+    let kind: String = db
+        .query_row(
+            "SELECT typeof(embedding) FROM embedding_vectors LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kind, "blob");
     db.execute(
         "INSERT INTO local_users VALUES ('a','subject','human','phc','','','','[]',1,0,1,1,1)",
         [],
@@ -614,7 +645,14 @@ fn timestamps_are_integer_and_absent_lifecycle_events_are_null() {
 fn dialects_select_static_sql_without_placeholder_or_identifier_rewriting() {
     for table in TABLES {
         let sqlite = table.create_statement(Dialect::Sqlite);
-        assert_eq!(sqlite, table.create_statement(Dialect::Postgres));
+        // Blobs are the one type the two spell differently.
+        assert_eq!(
+            sqlite,
+            table
+                .create_statement(Dialect::Postgres)
+                .replace(" BYTEA ", " BLOB ")
+        );
+        assert_eq!(sqlite.contains(" BLOB "), *table == Table::EmbeddingVectors);
         assert!(sqlite.starts_with(&format!("CREATE TABLE IF NOT EXISTS {} (", table.name())));
         let mysql = table.create_statement(Dialect::Mysql);
         assert!(mysql.ends_with(
@@ -633,12 +671,11 @@ fn dialects_select_static_sql_without_placeholder_or_identifier_rewriting() {
             )
             .unwrap()
             .replacen(&format!("{inline})"), ")", 1);
-        if matches!(
-            table,
-            Table::EmbeddingCache | Table::BrokerInstanceProjectVersions
-        ) {
+        if *table == Table::BrokerInstanceProjectVersions {
             assert!(sqlite.contains(" TEXT NOT NULL"));
             assert!(mysql.contains(" LONGTEXT NOT NULL"));
+        } else if *table == Table::EmbeddingVectors {
+            assert_eq!(body.replace("LONGBLOB", "BLOB"), sqlite);
         } else if *table == Table::IndexingJobs {
             assert_eq!(body.replace("LONGTEXT", "TEXT"), sqlite);
         } else {
@@ -772,7 +809,7 @@ fn timestamp_conversion_rejects_invalid_range_and_orders_numerically() {
     assert!(TimestampMicros::new(2).unwrap() > TimestampMicros::new(1).unwrap());
 }
 
-const TYPED_SCHEMA_ORACLE: usize = 242;
+const TYPED_SCHEMA_ORACLE: usize = 260;
 
 #[test]
 fn typed_schema_projects_every_declared_column_and_constraint() {
@@ -793,7 +830,7 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .filter(|table| table.primary_key().inline())
             .count(),
-        21
+        22
     );
     assert_eq!(
         definitions
@@ -822,7 +859,7 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .map(|table| table.indexes().len())
             .sum::<usize>(),
-        4
+        5
     );
     assert_eq!(
         definitions
@@ -873,26 +910,39 @@ fn sqlite_nullable_inline_primary_keys_and_explicit_composite_keys_remain_distin
 #[test]
 fn typed_dialects_preserve_large_text_empty_defaults_and_utf8_capacities() {
     use broker_store::schema::{ColumnDefault, ColumnType};
-    let cache = Table::EmbeddingCache.definition();
+    let versions = Table::BrokerInstanceProjectVersions.definition();
     assert_eq!(
-        cache.columns().last().unwrap().column_type(),
+        versions.columns().last().unwrap().column_type(),
         ColumnType::LargeText
     );
     assert!(
-        Table::EmbeddingCache
+        Table::BrokerInstanceProjectVersions
             .create_statement(Dialect::Mysql)
-            .contains("embedding_json LONGTEXT NOT NULL")
+            .contains("version LONGTEXT NOT NULL")
     );
     for dialect in [Dialect::Sqlite, Dialect::Postgres] {
         assert!(
-            Table::EmbeddingCache
+            Table::BrokerInstanceProjectVersions
                 .create_statement(dialect)
-                .contains("embedding_json TEXT NOT NULL")
+                .contains("version TEXT NOT NULL")
         );
         assert!(
-            !Table::EmbeddingCache
+            !Table::BrokerInstanceProjectVersions
                 .create_statement(dialect)
                 .contains("LONGTEXT")
+        );
+    }
+    let vectors = Table::EmbeddingVectors.definition();
+    assert_eq!(vectors.columns()[3].column_type(), ColumnType::Blob);
+    for (dialect, blob) in [
+        (Dialect::Sqlite, "embedding BLOB NOT NULL"),
+        (Dialect::Postgres, "embedding BYTEA NOT NULL"),
+        (Dialect::Mysql, "embedding LONGBLOB NOT NULL"),
+    ] {
+        assert!(
+            Table::EmbeddingVectors
+                .create_statement(dialect)
+                .contains(blob)
         );
     }
     let tokens = Table::LocalTokens.definition();

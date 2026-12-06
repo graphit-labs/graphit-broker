@@ -296,7 +296,7 @@ async fn consumer_scores(
     scores
 }
 fn both_services(value: &mut Value, endpoint: &str) {
-    value["services"]["embeddings"] = json!({"enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
+    value["services"]["embeddings"] = json!({"enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"3s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"max_input_tokens":512,
  "upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}});
 }
 /// Whether the route is configured: a disabled model route answers 404.
@@ -702,7 +702,6 @@ async fn compiled_embeddings_gguf_sdk_cache_and_authority() {
     embedding["max_input_bytes"] = json!(65536);
     embedding["request_body_bytes"] = json!(131072);
     embedding["response_body_bytes"] = json!(65536);
-    embedding["vector_json_bytes"] = json!(65536);
     embedding["upstream"] = json!({"protocol":"gguf-embeddinggemma2","model":"embeddinggemma2","directory":bundle,"manifest_file":bundle.join("model.json"),"max_artifact_bytes":600000000u64,"threads":2,"queue_capacity":2,"device":model_device(),
         "manifest_limits":{"max_manifest_bytes":8192,"max_artifacts":8,"max_role_bytes":64,"max_relative_path_bytes":256,"max_id_bytes":128,"max_revision_bytes":128,"max_dimension":768,"max_tokens":8192}});
     prepared["services"]["embeddings"]["upstream"]["idle_timeout_seconds"] = json!(1);

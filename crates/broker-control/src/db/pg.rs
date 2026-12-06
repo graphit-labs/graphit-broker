@@ -119,6 +119,7 @@ fn query<'q>(sql: &'static str, params: &'q [Value]) -> Query<'q> {
         .fold(sqlx_core::query::query(sql), |q, value| match value {
             Value::Int(v) => q.bind(*v),
             Value::Text(v) => q.bind(v.as_str()),
+            Value::Bytes(v) => q.bind(v.as_slice()),
             Value::Null => q.bind(Null),
         })
 }
@@ -176,6 +177,7 @@ fn row(row: &PgRow) -> Result<Row, Error> {
                 "INT4" => Value::Int(row.try_get::<i32, _>(i).map_err(decode)?.into()),
                 "INT2" => Value::Int(row.try_get::<i16, _>(i).map_err(decode)?.into()),
                 "BOOL" => Value::Int(row.try_get::<bool, _>(i).map_err(decode)?.into()),
+                "BYTEA" => Value::Bytes(row.try_get(i).map_err(decode)?),
                 _ => Value::Text(row.try_get(i).map_err(decode)?),
             })
         })

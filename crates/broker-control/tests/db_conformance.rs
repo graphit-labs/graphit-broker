@@ -124,6 +124,26 @@ async fn values_round_trip(backend: Backend) {
             vec![text.clone(), int.clone()]
         );
     }
+    // Binary columns (the embedding cache's vectors) come back byte for byte.
+    static INSERT_VECTOR: Sql = Sql::new(
+        "INSERT INTO embedding_vectors(space_hash,input_type,input_hash,embedding,tokens,created_at,\
+         used_at) VALUES($1,0,'input',$2,NULL,1,1)",
+    );
+    static SELECT_VECTOR: Sql =
+        Sql::new("SELECT embedding, tokens FROM embedding_vectors WHERE space_hash=$1");
+    let blobs: [Vec<u8>; 3] = [vec![], vec![0, 0xff, 0x80, 0x3f], (0..=255).collect()];
+    for (index, blob) in blobs.iter().enumerate() {
+        let space = format!("space-{index}");
+        write(
+            &db,
+            &INSERT_VECTOR,
+            &[space.clone().into(), blob.clone().into()],
+        )
+        .await;
+        let found = rows(&db, &SELECT_VECTOR, &[space.into()]).await;
+        assert_eq!(found[0].bytes(0).unwrap(), blob.as_slice());
+        assert_eq!(found[0].get(1).unwrap(), &Value::Null);
+    }
     db.close(deadline()).await.unwrap();
 }
 

@@ -316,7 +316,7 @@ async fn sqlite_binary_op_storage_and_native_presence() {
             .await
             .unwrap();
     });
-    value["services"] = json!({"embeddings":{"enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,"upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"api_key":"synthetic-sqlite-provider-key","send_dimensions":true,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}}});
+    value["services"] = json!({"embeddings":{"enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"max_input_tokens":512,"upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"api_key":"synthetic-sqlite-provider-key","send_dimensions":true,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}}});
     let path = write(root.path(), &value);
     assert!(
         checked(&path, &qualification_binary())
@@ -1337,7 +1337,7 @@ async fn sqlite_binary_birth_reopen_and_partial_startup_cleanup() {
         );
     }
     let db = Connection::open(&dbpath).unwrap();
-    // Migrations 1 and 2 create 34 tables; schema_migrations is the 35th.
+    // Migrations 1 to 3 create 35 tables; schema_migrations is the 36th.
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -1345,7 +1345,7 @@ async fn sqlite_binary_birth_reopen_and_partial_startup_cleanup() {
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
-        35
+        36
     );
     drop(db);
     stop(child, true).await;

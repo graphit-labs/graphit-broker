@@ -20,7 +20,8 @@ use axum::{
     routing::post,
 };
 use broker_control::{
-    BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, EmbeddingCacheLimits,
+    BrokerAccessIssuer, BrokerAccessTokenInput, BrokerAccessVerifier, Control, EmbeddingCache,
+    EmbeddingCacheSettings,
 };
 use broker_models::{EmbeddingBackend, GoogleFamily, HttpClient, HttpOptions, RemoteEmbeddings};
 use broker_presence::{EmbeddingsHttpConfig, disabled_embeddings_router, embeddings_router};
@@ -43,18 +44,23 @@ fn config() -> EmbeddingsHttpConfig {
         dimensions: n(2),
         max_batch: n(8),
         max_input_bytes: n(64),
+        max_input_tokens: n(512),
         request_body_bytes: n(4096),
         response_body_bytes: n(16384),
         request_timeout: Duration::from_secs(2),
         local_audience: "admin-api".into(),
         required_scopes: vec![],
-        cache_limits: EmbeddingCacheLimits {
-            dimensions: n(2),
-            max_entries: n(8),
-            vector_json_bytes: n(256),
-            metadata_bytes: n(2048),
-        },
+        cache: EmbeddingCacheSettings::default(),
     }
+}
+/// The embeddings route over a fresh cache handle on the fixture database.
+fn embeddings(
+    control: Arc<Control>,
+    http: EmbeddingsHttpConfig,
+    backend: Arc<EmbeddingBackend>,
+) -> Result<Router, broker_control::Error> {
+    let cache = Arc::new(EmbeddingCache::new(&control, http.cache).unwrap());
+    embeddings_router(control, http, backend, cache)
 }
 fn grants(f: &Fixture, kind: &str, principal: &str) {
     let db = f.db();
@@ -71,6 +77,8 @@ fn grants(f: &Fixture, kind: &str, principal: &str) {
 }
 struct PeerState {
     family: &'static str,
+    /// Each text gets its own vector (OpenAI shape only): `[bytes, sum of bytes]`.
+    distinct: AtomicBool,
     partial: AtomicBool,
     width: AtomicUsize,
     delay_ms: AtomicU64,
@@ -104,15 +112,18 @@ async fn upstream(
     let partial = state.partial.swap(false, Ordering::SeqCst);
     let call = {
         let mut seen = state.seen.lock().unwrap();
-        seen.push((headers, body));
+        seen.push((headers, body.clone()));
         seen.len()
     };
     if call >= state.delay_after.load(Ordering::SeqCst) {
         tokio::time::sleep(Duration::from_millis(state.delay_ms.load(Ordering::SeqCst))).await;
     }
+    let distinct = state.distinct.load(Ordering::SeqCst);
     let vectors: Vec<_> = (0..count)
         .map(|index| {
-            if partial && index == 1 {
+            if distinct {
+                json!(text_vector(body["input"][index].as_str().unwrap()))
+            } else if partial && index == 1 {
                 json!([0.5])
             } else {
                 json!(
@@ -143,12 +154,16 @@ async fn upstream(
         .insert("content-type", HeaderValue::from_static("application/json"));
     response
 }
+fn text_vector(text: &str) -> [f32; 2] {
+    [text.len() as f32, text.bytes().map(f32::from).sum::<f32>()]
+}
 impl Peer {
     async fn new(family: &'static str, partial: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(PeerState {
             family,
+            distinct: AtomicBool::new(false),
             partial: AtomicBool::new(partial),
             width: AtomicUsize::new(2),
             delay_ms: AtomicU64::new(0),
@@ -276,14 +291,13 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
                 remote.dimensions = 3;
                 remote.request_dimensions = Some(3);
                 http.dimensions = n(3);
-                http.cache_limits.dimensions = n(3);
                 peer.state.width.store(3, Ordering::SeqCst);
             }
             _ => {}
         }
         let backend = Arc::new(EmbeddingBackend::remote(remote).unwrap());
         let server = Server::router(
-            embeddings_router(
+            embeddings(
                 std::sync::Arc::new(
                     broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
                 ),
@@ -315,14 +329,14 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
     assert_eq!(peer.hits(), 9);
     assert_eq!(
         f.db()
-            .query_row("SELECT count(*) FROM embedding_cache", [], |row| row
+            .query_row("SELECT count(*) FROM embedding_vectors", [], |row| row
                 .get::<_, i64>(0))
             .unwrap(),
         9
     );
     let backend = peer.backend("openai-compatible", HeaderMap::new());
     let server = Server::router(
-        embeddings_router(
+        embeddings(
             std::sync::Arc::new(
                 broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
             ),
@@ -345,7 +359,7 @@ async fn namespace_components_credentials_and_observed_multibatch_usage() {
     assert_eq!(hit.headers["x-graphit-cache"], "HIT");
     assert!(hit.json().get("usage").is_none());
     f.db()
-        .execute("UPDATE embedding_cache SET embedding_json='corrupt'", [])
+        .execute("UPDATE embedding_vectors SET embedding=x'00'", [])
         .unwrap();
     error(&send(&server, &[], body).await, 503, "upstream_failed");
     assert_eq!(peer.hits() - before, 3);
@@ -378,7 +392,7 @@ async fn google_configured_dimensions_family_and_batch_route_change_namespace() 
         }
         let backend = Arc::new(EmbeddingBackend::remote(remote).unwrap());
         let server = Server::router(
-            embeddings_router(
+            embeddings(
                 std::sync::Arc::new(
                     broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
                 ),
@@ -421,7 +435,7 @@ async fn real_opaque_proof_expiry_during_later_batch_cannot_publish_earlier_vect
     peer.state.delay_ms.store(1500, Ordering::SeqCst);
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
-        embeddings_router(
+        embeddings(
             std::sync::Arc::new(
                 broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
             ),
@@ -450,7 +464,7 @@ async fn real_opaque_proof_expiry_during_later_batch_cannot_publish_earlier_vect
     assert_eq!(peer.hits(), 2);
     assert_eq!(
         f.db()
-            .query_row("SELECT count(*) FROM embedding_cache", [], |row| row
+            .query_row("SELECT count(*) FROM embedding_vectors", [], |row| row
                 .get::<_, i64>(0))
             .unwrap(),
         0
@@ -490,7 +504,7 @@ async fn four_families_cache_only_valid_complete_items_and_retry_only_unique_mis
         value.set_sensitive(true);
         headers.insert("x-fixture-auth", value);
         let backend = peer.backend(protocol, headers);
-        let router = embeddings_router(
+        let router = embeddings(
             std::sync::Arc::new(
                 broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
             ),
@@ -504,7 +518,7 @@ async fn four_families_cache_only_valid_complete_items_and_retry_only_unique_mis
         assert_eq!(peer.hits(), 1, "family={family}");
         assert_eq!(
             f.db()
-                .query_row("SELECT count(*) FROM embedding_cache", [], |r| r
+                .query_row("SELECT count(*) FROM embedding_vectors", [], |r| r
                     .get::<_, i64>(0))
                 .unwrap(),
             1
@@ -582,7 +596,7 @@ async fn genuine_ingresses_reauthorize_hits_and_reject_invalid_credentials_befor
     let peer = Peer::new("openai", false).await;
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
-        embeddings_router(
+        embeddings(
             std::sync::Arc::new(
                 broker_control::Control::clone(&f.store)
                     .with_native(issuer.verifier())
@@ -694,7 +708,7 @@ async fn bounded_input_and_closed_disabled_errors_do_not_infer() {
     let peer = Peer::new("openai", false).await;
     let backend = peer.backend("openai", HeaderMap::new());
     let server = Server::router(
-        embeddings_router(
+        embeddings(
             std::sync::Arc::new(
                 broker_control::Control::clone(&f.store).with_native(issuer.verifier()),
             ),
@@ -770,7 +784,7 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
     let mut http = config();
     http.request_timeout = Duration::from_secs(3);
     let server = Server::router(
-        embeddings_router(
+        embeddings(
             std::sync::Arc::new(
                 broker_control::Control::clone(&f.store)
                     .with_native(native.clone())
@@ -861,4 +875,188 @@ async fn genuine_jwt_expiry_cuts_off_locked_acl_and_keeps_earliest_cause() {
     backend.stop();
     peer.close().await;
     f.store.close().await.unwrap();
+}
+
+/// Every text the peer received, in arrival order.
+fn sent_texts(peer: &Peer) -> Vec<String> {
+    peer.state
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|(_, body)| body["input"].as_array().unwrap().clone())
+        .map(|text| text.as_str().unwrap().to_owned())
+        .collect()
+}
+/// A distinct-vector peer and a route with room for `inputs` texts per request.
+async fn distinct_route(
+    f: &Fixture,
+    issuer: &ingress::fixture::Fixture,
+    inputs: usize,
+) -> (Peer, Arc<EmbeddingBackend>, Arc<EmbeddingCache>, Server) {
+    let peer = Peer::new("openai", false).await;
+    peer.state.distinct.store(true, Ordering::SeqCst);
+    let mut remote = peer.configuration("openai-compatible", HeaderMap::new());
+    remote.max_batch = 16;
+    remote.max_input_bytes = inputs * 32;
+    let backend = Arc::new(EmbeddingBackend::remote(remote).unwrap());
+    let mut http = config();
+    http.max_batch = n(inputs);
+    http.max_input_bytes = n(inputs * 32);
+    http.request_body_bytes = n(inputs * 64);
+    http.response_body_bytes = n(inputs * 128);
+    let control = Arc::new(Control::clone(&f.store).with_native(issuer.verifier()));
+    let cache = Arc::new(EmbeddingCache::new(&control, http.cache).unwrap());
+    let router = embeddings_router(control, http, backend.clone(), cache.clone()).unwrap();
+    (peer, backend, cache, Server::router(router).await)
+}
+fn assert_vectors(reply: &Reply, texts: &[&str]) {
+    assert_eq!(reply.status.as_u16(), 200, "{}", reply.json());
+    let rows = reply.json()["data"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), texts.len());
+    for (index, (row, text)) in rows.iter().zip(texts).enumerate() {
+        assert_eq!(row["index"], index);
+        assert_eq!(row["embedding"], json!(text_vector(text)), "{text}");
+    }
+}
+fn body(texts: &[&str]) -> String {
+    json!({ "input": texts }).to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn partial_hits_and_repeated_inputs_send_only_new_text_once_in_request_order() {
+    let f = Fixture::new().await;
+    let issuer = ingress::fixture::Fixture::new().await;
+    grants(&f, "global", "");
+    let (peer, backend, cache, server) = distinct_route(&f, &issuer, 8).await;
+    let first = ["alpha", "beta", "alpha", "gamma", "beta"];
+    let reply = send(&server, &[], &body(&first)).await;
+    assert_vectors(&reply, &first);
+    assert_eq!(reply.headers["x-graphit-cache"], "MISS");
+    assert_eq!(sent_texts(&peer), ["alpha", "beta", "gamma"]);
+    // Cached, new and repeated inputs interleaved: only the new text goes out, once.
+    let second = ["delta", "gamma", "alpha", "delta", "beta"];
+    let reply = send(&server, &[], &body(&second)).await;
+    assert_vectors(&reply, &second);
+    assert_eq!(reply.headers["x-graphit-cache"], "MISS");
+    assert_eq!(sent_texts(&peer), ["alpha", "beta", "gamma", "delta"]);
+    let third = ["beta", "delta", "beta"];
+    let reply = send(&server, &[], &body(&third)).await;
+    assert_vectors(&reply, &third);
+    assert_eq!(reply.headers["x-graphit-cache"], "HIT");
+    assert_eq!(peer.hits(), 2);
+    // The same text as a query is another entry.
+    let reply = send(&server, &[], r#"{"input":["alpha"],"input_type":"query"}"#).await;
+    assert_eq!(reply.headers["x-graphit-cache"], "MISS");
+    assert_eq!(peer.hits(), 3);
+    cache.flush().await.unwrap();
+    let status = cache.status().await.unwrap();
+    assert_eq!(status.entries, 5);
+    let totals = status.spaces[0].totals;
+    assert_eq!(
+        (
+            totals.requests,
+            totals.inputs,
+            totals.misses,
+            totals.hits,
+            totals.duplicates
+        ),
+        (4, 14, 5, 5, 4)
+    );
+    // "alpha" 5, "beta" 4, "gamma" 5, "delta" 5 bytes; the query "alpha" 5.
+    assert_eq!(totals.upstream_bytes, 5 + 4 + 5 + 5 + 5);
+    assert_eq!(totals.saved_bytes, (5 + 4) + (5 + 5 + 4 + 5) + (4 + 5 + 4));
+    // The provider reported one token per text; each stored entry keeps its share.
+    assert_eq!(totals.upstream_tokens, 5);
+    assert_eq!(totals.saved_tokens, 9);
+    assert_eq!(status.spaces[0].instance, totals);
+    server.close().await;
+    backend.stop();
+    peer.close().await;
+    f.store.close().await.unwrap();
+    issuer.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_requests_with_overlapping_inputs_send_each_text_once() {
+    let f = Fixture::new().await;
+    let issuer = ingress::fixture::Fixture::new().await;
+    grants(&f, "global", "");
+    let (peer, backend, cache, server) = distinct_route(&f, &issuer, 8).await;
+    peer.state.delay_ms.store(400, Ordering::SeqCst);
+    let server = Arc::new(server);
+    let first = ["x", "y", "z"];
+    let second = ["y", "w", "z"];
+    let leader = {
+        let server = server.clone();
+        tokio::spawn(async move { send(&server, &[], &body(&first)).await })
+    };
+    // The second request arrives while the first is waiting for the provider.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let follower = send(&server, &[], &body(&second)).await;
+    let leader = leader.await.unwrap();
+    assert_vectors(&leader, &first);
+    assert_vectors(&follower, &second);
+    let mut sent = sent_texts(&peer);
+    sent.sort();
+    assert_eq!(sent, ["w", "x", "y", "z"]);
+    cache.flush().await.unwrap();
+    let totals = cache.status().await.unwrap().spaces[0].totals;
+    assert_eq!((totals.misses, totals.shared, totals.hits), (4, 2, 0));
+    Arc::try_unwrap(server).ok().unwrap().close().await;
+    backend.stop();
+    peer.close().await;
+    f.store.close().await.unwrap();
+    issuer.close().await;
+}
+
+/// The measured scenario: 100 texts, then 100 of which 90 were already embedded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ninety_percent_repeat_sends_only_the_ten_percent_new_texts() {
+    let f = Fixture::new().await;
+    let issuer = ingress::fixture::Fixture::new().await;
+    grants(&f, "global", "");
+    let (peer, backend, cache, server) = distinct_route(&f, &issuer, 100).await;
+    let first: Vec<String> = (0..100).map(|i| format!("chunk-{i:03}")).collect();
+    let first: Vec<&str> = first.iter().map(String::as_str).collect();
+    assert_vectors(&send(&server, &[], &body(&first)).await, &first);
+    let sent_first = sent_texts(&peer);
+    assert_eq!(sent_first.len(), 100);
+    // A new version: chunks 0..9 changed, the other 90 are the same, in another order.
+    let changed: Vec<String> = (0..10).map(|i| format!("chunk-{i:03}-v2")).collect();
+    let mut second: Vec<&str> = first[10..].iter().rev().copied().collect();
+    for (offset, text) in changed.iter().enumerate() {
+        second.insert(offset * 9, text);
+    }
+    assert_eq!(second.len(), 100);
+    assert_vectors(&send(&server, &[], &body(&second)).await, &second);
+    let sent_second = &sent_texts(&peer)[100..];
+    let mut new_texts: Vec<&str> = sent_second.iter().map(String::as_str).collect();
+    new_texts.sort();
+    assert_eq!(
+        new_texts,
+        changed.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    cache.flush().await.unwrap();
+    let totals = cache.status().await.unwrap().spaces[0].totals;
+    let second_bytes: u64 = second.iter().map(|t| t.len() as u64).sum();
+    let new_bytes: u64 = changed.iter().map(|t| t.len() as u64).sum();
+    assert_eq!((totals.hits, totals.misses), (90, 110));
+    assert_eq!(totals.saved_bytes, second_bytes - new_bytes);
+    println!(
+        "measured: first request sent {} texts; second request of {} texts ({} bytes) sent {} \
+         texts ({} bytes, {:.1}% of the bytes), {} served from the cache",
+        sent_first.len(),
+        second.len(),
+        second_bytes,
+        sent_second.len(),
+        new_bytes,
+        100.0 * new_bytes as f64 / second_bytes as f64,
+        totals.hits,
+    );
+    server.close().await;
+    backend.stop();
+    peer.close().await;
+    f.store.close().await.unwrap();
+    issuer.close().await;
 }

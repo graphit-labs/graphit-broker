@@ -73,7 +73,7 @@ fn config(
     value["auth"]["issuer"] = json!(ISSUER);
     value["auth"]["audience"] = json!(AUDIENCE);
     value["services"] = json!({"embeddings":{
-        "enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"vector_json_bytes":256,"metadata_bytes":2048,
+        "enabled":true,"dimensions":2,"max_batch":8,"max_input_bytes":64,"request_timeout":"2s","required_scopes":[],"request_body_bytes":4096,"response_body_bytes":16384,"max_input_tokens":512,
         "upstream":{"protocol":"openai-compatible","model":"fixture-model","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":endpoint,"api_key":KEY,"send_dimensions":true,"transport":{"request_body_bytes":4096,"response_body_bytes":16384,"url_bytes":2048,"header_bytes":4096,"header_count":32,"max_in_flight":2,"max_idle_per_host":2,"idle_timeout":"1s","max_certificates":1,"max_certificate_bytes":4096,"allow_loopback_http":true}}
     }});
     let path = root.join("broker.json");
@@ -274,10 +274,11 @@ async fn compiled_server_embeddings_authorizes_batches_persists_and_reopens() {
     let error = read_json(failed).await;
     assert_eq!(error["error"]["code"], "upstream_failed");
     assert!(error.get("data").is_none());
-    let count: i64 = sqlx_core::query_scalar::query_scalar("SELECT count(*) FROM embedding_cache")
-        .fetch_one(&mut sql)
-        .await
-        .unwrap();
+    let count: i64 =
+        sqlx_core::query_scalar::query_scalar("SELECT count(*) FROM embedding_vectors")
+            .fetch_one(&mut sql)
+            .await
+            .unwrap();
     assert_eq!(count, 1);
     let mixed = post(&client, address, &second, body.clone()).await;
     assert_eq!(mixed.status().as_u16(), 200);

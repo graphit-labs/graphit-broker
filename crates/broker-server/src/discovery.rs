@@ -60,6 +60,7 @@ impl Discovery {
             "dimensions": config.dimensions.get(),
             "max_batch": config.max_batch.get(),
             "max_input_bytes": config.max_input_bytes.get(),
+            "max_input_tokens": config.max_input_tokens.get(),
         });
     }
 
@@ -198,17 +199,13 @@ mod tests {
             dimensions: n(768),
             max_batch: n(64),
             max_input_bytes: n(8192),
+            max_input_tokens: n(2048),
             request_body_bytes: n(1),
             response_body_bytes: n(1),
             request_timeout: std::time::Duration::from_secs(1),
             local_audience: "broker-api".into(),
             required_scopes: Vec::new(),
-            cache_limits: broker_control::EmbeddingCacheLimits {
-                dimensions: n(768),
-                max_entries: n(64),
-                vector_json_bytes: n(1),
-                metadata_bytes: n(1),
-            },
+            cache: broker_control::EmbeddingCacheSettings::default(),
         };
         let rerank = broker_presence::RerankHttpConfig {
             model: "bge-reranker-v2-m3".into(),
@@ -240,7 +237,8 @@ mod tests {
                 "storage": false,
                 "embeddings": {"model": "embeddinggemma-2",
                     "space_id": "9764a330bf9106bd5ac7911874dad4430bd01fbdc24914a76757ff61bf9abae3",
-                    "dimensions": 768, "max_batch": 64, "max_input_bytes": 8192},
+                    "dimensions": 768, "max_batch": 64, "max_input_bytes": 8192,
+                    "max_input_tokens": 2048},
                 "rerank": {"model": "bge-reranker-v2-m3", "max_documents": 100},
             })
         );

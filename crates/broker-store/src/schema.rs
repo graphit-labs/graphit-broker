@@ -34,7 +34,7 @@ impl std::error::Error for SchemaMismatch {}
 
 mod model;
 use CheckCondition::{EqualOne, Positive};
-use ColumnType::{BigInt, LargeText, SmallInt, Text, Varchar};
+use ColumnType::{BigInt, Blob, LargeText, SmallInt, Text, Varchar};
 pub use model::{
     CheckCondition, ColumnDefault, ColumnDefinition, ColumnType, ForeignKeyDefinition,
     IndexDefinition, PrimaryKeyDefinition, TableDefinition,
@@ -125,7 +125,6 @@ tables! {
     GrantS3Prefixes => ("grant_s3_prefixes", [column("grant_id", Varchar(128), true), column("value", Varchar(512), true)], primary(&["grant_id", "value"], false), [foreign("grant_id", Table::ResourceGrants, "id")]),
     BrokerInstances => ("broker_instances", [column("instance_id", Varchar(128), true), column("owner_issuer", Varchar(1024), true), column("owner_subject", Varchar(512), true), column("created_at", BigInt, true), column("updated_at", BigInt, true)], primary(&["instance_id"], true), []),
     BrokerInstanceProjectVersions => ("broker_instance_project_versions", [column("instance_id", Varchar(128), true), column("project_id", Varchar(26), true), column("position", BigInt, true).with_check(Positive), column("version", LargeText, true)], primary(&["instance_id", "project_id", "position"], false), [foreign("instance_id", Table::BrokerInstances, "instance_id")]),
-    EmbeddingCache => ("embedding_cache", [column("compatibility_hash", Varchar(64), true), column("input_hash", Varchar(64), true), column("provider", Text, true), column("revision", Text, true), column("model", Text, true), column("input_type", Varchar(16), true), column("embedding_json", LargeText, true)], primary(&["compatibility_hash", "input_hash"], false), []),
     ResourceGrantManagement => ("resource_grant_management", [column("grant_id", Varchar(128), false), column("managed_by", Varchar(128), true)], primary(&["grant_id"], true), [foreign("grant_id", Table::ResourceGrants, "id")]),
     IndexingRepositories => ("indexing_repositories", [
         column("id", Varchar(26), false), column("name", Varchar(256), true), column("url", Varchar(512), true).with_unique(), column("host", Varchar(255), true), column("provider", Varchar(32), true), column("project_id", Varchar(26), false).with_unique(), column("project_name", Varchar(128), false), column("default_branch", Varchar(255), false), column("branch_include_json", Text, true), column("branch_exclude_json", Text, true), column("max_branches", BigInt, true), column("webhook_secret_ciphertext", Text, true), column("webhook_secret_previous_ciphertext", Text, false), column("webhook_previous_expires_at", BigInt, false), column("submodules", SmallInt, true), column("partial_clone", SmallInt, true), column("enabled", SmallInt, true), column("deleting_at", BigInt, false), column("revision", BigInt, true), column("last_scan_at", BigInt, false), column("webhook_state", Varchar(16), true), column("webhook_hook_id", Varchar(128), false), column("webhook_error", Varchar(512), false), column("api_url", Varchar(512), false), column("api_token_ciphertext", Text, false), column("created_by", Varchar(512), true), column("created_at", BigInt, true), column("updated_at", BigInt, true)
@@ -151,9 +150,18 @@ tables! {
     IndexingUnpublished => ("indexing_unpublished", [
         column("repository_id", Varchar(26), true), column("artifact_type", Varchar(16), true), column("artifact_id", Varchar(320), true), column("version", Varchar(64), true), column("branch_hash", Varchar(64), true), column("branch", Varchar(255), true), column("unpublished_at", BigInt, true)
     ], primary(&["repository_id", "artifact_type", "artifact_id", "version"], false), [foreign("repository_id", Table::IndexingRepositories, "id")], [index("indexing_unpublished_due", &["unpublished_at"])]),
+    // One vector per embedding space, input type (0 document, 1 query) and SHA-256 of the
+    // input text; the text itself is never stored. `vector` is little-endian f32.
+    EmbeddingVectors => ("embedding_vectors", [
+        column("space_hash", Varchar(64), true), column("input_type", SmallInt, true), column("input_hash", Varchar(64), true), column("embedding", Blob, true), column("tokens", BigInt, false), column("created_at", BigInt, true), column("used_at", BigInt, true)
+    ], primary(&["space_hash", "input_type", "input_hash"], false), [], [index("embedding_vectors_used", &["used_at"])]),
+    // Each embedding space's identity and its cumulative cache counters, summed over replicas.
+    EmbeddingSpaces => ("embedding_spaces", [
+        column("space_hash", Varchar(64), false), column("space_id", Varchar(64), true), column("protocol", Varchar(128), true), column("model", Varchar(512), true), column("revision", Varchar(512), true), column("recipe", Varchar(512), true), column("dimensions", BigInt, true), column("requests", BigInt, true), column("inputs", BigInt, true), column("hits", BigInt, true), column("shared", BigInt, true), column("duplicates", BigInt, true), column("misses", BigInt, true), column("saved_bytes", BigInt, true), column("saved_tokens", BigInt, true), column("upstream_bytes", BigInt, true), column("upstream_tokens", BigInt, true), column("updated_at", BigInt, true)
+    ], primary(&["space_hash"], true), []),
 }
 
-/// The tables migration 1 created. Frozen: later tables belong to later migrations.
+/// The tables migration 1 creates. Later tables belong to later migrations.
 pub const MIGRATION_1_TABLES: &[Table] = &[
     Table::SchemaMeta,
     Table::Roles,
@@ -179,7 +187,6 @@ pub const MIGRATION_1_TABLES: &[Table] = &[
     Table::GrantS3Prefixes,
     Table::BrokerInstances,
     Table::BrokerInstanceProjectVersions,
-    Table::EmbeddingCache,
 ];
 /// The tables migration 2 adds: grant management and repository indexing.
 pub const MIGRATION_2_TABLES: &[Table] = &[
@@ -193,6 +200,9 @@ pub const MIGRATION_2_TABLES: &[Table] = &[
     Table::IndexingApiTokens,
     Table::IndexingUnpublished,
 ];
+
+/// The tables migration 3 adds: the persistent embedding cache and its per-space counters.
+pub const MIGRATION_3_TABLES: &[Table] = &[Table::EmbeddingVectors, Table::EmbeddingSpaces];
 
 /// Generate the fixed schema in foreign-key creation order from its single declaration:
 /// every table, each followed by its separately created indexes.

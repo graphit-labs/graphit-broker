@@ -25,8 +25,6 @@ services:
     response_body_bytes: 1048576
     dimensions: 768
     max_input_bytes: 1048576
-    vector_json_bytes: 1048576
-    metadata_bytes: 65536
     upstream:
       protocol: gguf-embeddinggemma2
       model: ${BROKER_EMBEDDING_MODEL:?supply the exact typed manifest ID}

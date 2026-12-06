@@ -381,6 +381,7 @@ async fn serve_inner(
     let coordinator = indexing
         .as_ref()
         .map(|(indexing, _)| tokio::spawn(coordinate(indexing.clone())));
+    let mut embedding_cache = None;
     let prepared = (|| {
         let upstream_login = UpstreamLoginHttpConfig {
             input_bytes: server.body_bytes(),
@@ -502,7 +503,16 @@ async fn serve_inner(
             },
             upstream_login,
             oidc,
-            embeddings: embeddings.map(|e| (e.http, e.backend)),
+            embeddings: match embeddings {
+                Some(e) => {
+                    let cache = broker_control::EmbeddingCache::new(&control, e.http.cache)
+                        .map_err(|_| ServerError::Configuration)?;
+                    let cache = Arc::new(cache);
+                    embedding_cache = Some(cache.clone());
+                    Some((e.http, e.backend, cache))
+                }
+                None => None,
+            },
             rerank: rerank.map(|r| (r.http, r.backend)),
             administration,
             project_access,
@@ -535,6 +545,12 @@ async fn serve_inner(
             return Err(error);
         }
     };
+    // Every replica flushes its own last-use times and counters and sweeps the shared cache.
+    let cache_task = embedding_cache.clone().map(|cache| {
+        tokio::spawn(async move {
+            cache.run().await;
+        })
+    });
     let ready = Arc::new(AtomicBool::new(false));
     let ready_route = ready.clone();
     let router = Router::new()
@@ -588,6 +604,9 @@ async fn serve_inner(
                 };
                 if let Some(coordinator) = &coordinator {
                     coordinator.abort();
+                }
+                if let Some(task) = &cache_task {
+                    task.abort();
                 }
                 if let Some(backend) = embeddings_backend.as_ref() {
                     backend.stop();
@@ -667,6 +686,15 @@ async fn serve_inner(
         connections.abort_all();
     }
     while connections.join_next().await.is_some() {}
+    if let Some(task) = cache_task {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(cache) = &embedding_cache
+        && let Err(error) = cache.flush().await
+    {
+        eprintln!("embedding cache flush: {}", error.code);
+    }
     close_local(local_login.as_ref(), local_password.as_ref()).await;
     let db_result = control.close().await;
     drop(control);

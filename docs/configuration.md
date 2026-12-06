@@ -16,6 +16,10 @@ a read-only copy with secrets replaced by `[configured-secret]`.
 - **Paths.** Key, CA, database and model paths are relative to the directory that holds the
   config file. Absolute paths and `~/` are also accepted.
 - **Durations** use human units: `500ms`, `10s`, `5m`, `8h`, `30d`. Zero is rejected.
+- **Logging.** `GRAPHIT_BROKER_LOG` turns on diagnostic logs on stderr with a filter such
+  as `info`, `debug` or `warn,broker_presence::embeddings=debug` (the last logs one summary
+  line per embeddings request: inputs, cache hits, shared and repeated inputs, and the bytes
+  and tokens sent to the provider or saved). Unset, nothing is logged.
 - **Strict schema.** Unknown keys, duplicate keys, several YAML documents, and a file over
   4 MiB are rejected.
 - **Optional sections.** `storage`, `oidc`, `administration`, `project_access`, `presence`
@@ -147,8 +151,10 @@ services:
     required_scopes: []
     request_body_bytes: 2097152
     response_body_bytes: 16777216
-    vector_json_bytes: 65536
-    metadata_bytes: 8192
+    max_input_tokens: 8191
+    cache:
+      max_bytes: 4294967296
+      ttl: 30d
     upstream:
       protocol: openai-embeddings-v1
       model: text-embedding-3-small
@@ -395,10 +401,30 @@ reused while the grants revision is unchanged.
 | `enabled` | `true` | |
 | `dimensions` | required | Vector length. For a local model it must match the manifest |
 | `max_batch` | `256` | Inputs per request |
-| `max_input_bytes` | 1 MiB | Bytes per input |
+| `max_input_bytes` | 1 MiB | Total input bytes per request |
+| `max_input_tokens` | required for a remote provider; the manifest's `max_tokens` for a local model | The model's input window in tokens. Discovery publishes it so Graphit Code splits texts to fit; a local model may declare less than its manifest, never more |
 | `request_timeout` | `45s` | |
-| `required_scopes`, `request_body_bytes`, `response_body_bytes`, `vector_json_bytes`, `metadata_bytes` | required | Limits |
+| `required_scopes`, `request_body_bytes`, `response_body_bytes` | required | Limits |
+| `cache.enabled` | `true` | The persistent cache below. Off, every input goes to the provider and nothing is stored |
+| `cache.max_entries` | `1000000` | Most vectors kept, over every space |
+| `cache.max_bytes` | `4294967296` (4 GiB) | Most vector bytes kept, over every space (4 bytes per dimension per vector) |
+| `cache.ttl` | `30d` | A vector unused for this long is removed |
+| `cache.flush_interval` | `30s` | How often each replica writes last-use times and counters, and sweeps |
 | `upstream` | required | Provider, below |
+
+**Embedding cache.** Vectors are kept in the Broker database, so every replica behind a load
+balancer shares them. An entry is keyed by the embedding space, the input type (`document`
+or `query`) and the SHA-256 of the exact input text; the text is never stored. The space is
+a digest of the provider protocol, its endpoints (or the local manifest digest), the provider
+model, `model`, `model_revision`, `recipe`, `dimensions` and `send_dimensions`: changing any
+of them starts an empty space and never reuses a vector. Vectors are stored as little-endian
+32-bit floats. A request reads every input from the cache, embeds identical inputs once, waits
+for inputs another request of the same replica is already embedding, and sends only the rest
+to the provider; the answer keeps the request order. Hits do not write: each replica records
+last use in memory and writes it every `flush_interval`. After a flush in which it stored
+vectors (and at least hourly), a replica removes entries unused for `ttl`, then the least
+recently used ones until the cache fits `max_entries` and `max_bytes`. Replicas sweeping at
+once may each evict, so the cache can briefly fall below its limits.
 
 ### `services.rerank`
 
@@ -477,7 +503,8 @@ service, and checks that each answer names the configured `model`.
 
 The model, `model_revision`, `recipe` and dimensions of `services.embeddings` identify the
 vector space; discovery advertises it as `space_id`. Changing any of them starts a new space,
-and clients reindex.
+and clients reindex. Changing the provider, its endpoint or `send_dimensions` keeps
+`space_id` but starts a new cache space, so no vector from the old provider is served.
 
 #### Local models
 

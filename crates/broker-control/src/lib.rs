@@ -50,8 +50,9 @@ mod model_admission;
 pub use model_admission::{ModelAdmission, ModelKind};
 mod embedding_cache;
 pub use embedding_cache::{
-    EmbeddingCacheEntry, EmbeddingCacheKey, EmbeddingCacheLimits, EmbeddingCacheProvenance,
-    EmbeddingCacheWrite,
+    CachedEmbedding, EmbeddingCache, EmbeddingCacheEntry, EmbeddingCacheSettings,
+    EmbeddingCacheStatus, EmbeddingCounters, EmbeddingInputType, EmbeddingSpace,
+    EmbeddingSpaceStatus, EmbeddingSweep,
 };
 
 mod upstream_oidc;

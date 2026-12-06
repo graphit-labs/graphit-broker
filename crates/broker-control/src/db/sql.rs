@@ -123,8 +123,15 @@ fn mysql(sql: &str) -> (String, Vec<usize>) {
 pub enum Value {
     Int(i64),
     Text(String),
+    /// A binary column (`ColumnType::Blob`).
+    Bytes(Vec<u8>),
     #[default]
     Null,
+}
+impl From<Vec<u8>> for Value {
+    fn from(value: Vec<u8>) -> Self {
+        Self::Bytes(value)
+    }
 }
 impl From<i64> for Value {
     fn from(value: i64) -> Self {
@@ -188,7 +195,7 @@ impl Row {
         match self.get(index)? {
             Value::Int(value) => Ok(Some(*value)),
             Value::Null => Ok(None),
-            Value::Text(_) => Err(corrupt()),
+            Value::Text(_) | Value::Bytes(_) => Err(corrupt()),
         }
     }
     pub fn bool(&self, index: usize) -> Result<bool, Error> {
@@ -205,7 +212,13 @@ impl Row {
         match self.get(index)? {
             Value::Text(value) => Ok(Some(value)),
             Value::Null => Ok(None),
-            Value::Int(_) => Err(corrupt()),
+            Value::Int(_) | Value::Bytes(_) => Err(corrupt()),
+        }
+    }
+    pub fn bytes(&self, index: usize) -> Result<&[u8], Error> {
+        match self.get(index)? {
+            Value::Bytes(value) => Ok(value),
+            _ => Err(corrupt()),
         }
     }
     /// Moves a text column out, leaving NULL behind.
@@ -284,5 +297,10 @@ mod tests {
         assert_eq!(row.take_text(1).unwrap(), "x");
         assert_eq!(Value::from(None::<i64>), Value::Null);
         assert_eq!(Value::from(Some("a")), Value::Text("a".into()));
+        let row = Row(vec![Value::Bytes(vec![1, 2]), Value::Text("x".into())]);
+        assert_eq!(row.bytes(0).unwrap(), [1, 2]);
+        assert!(row.bytes(1).is_err());
+        assert!(row.text(0).is_err());
+        assert!(row.int(0).is_err());
     }
 }

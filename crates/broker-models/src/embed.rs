@@ -167,6 +167,7 @@ impl RemoteEmbeddings {
                 return outcome;
             }
         }
+        outcome.tokens = vec![None; texts.len()];
         for (count, body) in batches {
             let url = match protocol {
                 Protocol::Google(_) if count > 1 => self.batch_endpoint.as_deref().unwrap_or(""),
@@ -191,6 +192,18 @@ impl RemoteEmbeddings {
                     .into_iter()
                     .map(|(index, vector)| (offset + index, vector)),
             );
+            if let Some(total) = decoded.usage.as_deref().and_then(total_tokens) {
+                let weights: Vec<u64> = texts[offset..offset + count]
+                    .iter()
+                    .map(|text| (text.len() + prefix.len()) as u64)
+                    .collect();
+                for (slot, share) in outcome.tokens[offset..offset + count]
+                    .iter_mut()
+                    .zip(apportion(total, &weights))
+                {
+                    *slot = Some(share);
+                }
+            }
             outcome.usage.extend(decoded.usage);
             if decoded.failure.is_some() {
                 outcome.failure = decoded.failure;
@@ -331,8 +344,64 @@ struct GoogleBatch<'a> {
 pub struct Outcome {
     pub entries: Vec<(usize, Vec<f32>)>,
     pub usage: Vec<Box<RawValue>>,
+    /// The tokens of each input by position, when known: counted by a local model, or a
+    /// provider's reported batch total shared out by input bytes. May be shorter than the input.
+    pub tokens: Vec<Option<u64>>,
     pub failure: Option<Error>,
     next: usize,
+}
+impl Outcome {
+    /// The tokens of the input at `index`, when known.
+    pub fn tokens_of(&self, index: usize) -> Option<u64> {
+        self.tokens.get(index).copied().flatten()
+    }
+}
+
+/// The input tokens a provider usage object reports: OpenAI `prompt_tokens`/`total_tokens`,
+/// Voyage `total_tokens`, Cohere `billed_units.input_tokens`, Google `promptTokenCount`.
+fn total_tokens(usage: &RawValue) -> Option<u64> {
+    let usage: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(usage.get()).ok()?;
+    [
+        "prompt_tokens",
+        "total_tokens",
+        "input_tokens",
+        "promptTokenCount",
+        "totalTokenCount",
+        "tokens",
+    ]
+    .iter()
+    .find_map(|key| usage.get(*key)?.as_u64())
+}
+
+/// Splits `total` in proportion to `weights` (largest remainder), summing exactly to `total`.
+fn apportion(total: u64, weights: &[u64]) -> Vec<u64> {
+    let sum: u128 = weights.iter().map(|w| u128::from(*w)).sum();
+    if sum == 0 {
+        let count = weights.len().max(1) as u64;
+        return (0..weights.len() as u64)
+            .map(|i| total / count + u64::from(i < total % count))
+            .collect();
+    }
+    let mut shares: Vec<(u64, u128, usize)> = weights
+        .iter()
+        .enumerate()
+        .map(|(index, weight)| {
+            let exact = u128::from(total) * u128::from(*weight);
+            ((exact / sum) as u64, exact % sum, index)
+        })
+        .collect();
+    let mut left = total - shares.iter().map(|s| s.0).sum::<u64>();
+    let mut order: Vec<usize> = (0..shares.len()).collect();
+    order.sort_by(|a, b| shares[*b].1.cmp(&shares[*a].1).then(a.cmp(b)));
+    for index in order {
+        if left == 0 {
+            break;
+        }
+        shares[index].0 += 1;
+        left -= 1;
+    }
+    shares.into_iter().map(|s| s.0).collect()
 }
 impl Outcome {
     fn failed(error: Error) -> Self {
@@ -591,10 +660,16 @@ impl EmbeddingBackend {
                     remote.embed(*protocol, &texts, input, deadline).await
                 }
                 Inner::Local(model) => {
-                    let mut outcome = Outcome::default();
+                    let mut outcome = Outcome {
+                        tokens: vec![None; texts.len()],
+                        ..Outcome::default()
+                    };
                     for (index, text) in texts.into_iter().enumerate() {
                         match model.embed(text, input, deadline).await {
-                            Ok(vector) => outcome.entries.push((index, vector)),
+                            Ok((vector, tokens)) => {
+                                outcome.tokens[index] = Some(tokens);
+                                outcome.entries.push((index, vector));
+                            }
                             Err(error) => {
                                 outcome.failure = Some(error);
                                 break;
@@ -652,6 +727,24 @@ mod tests {
         )
         .unwrap();
         assert!(complete.failure.is_none());
+    }
+    #[test]
+    fn reported_tokens_are_shared_out_exactly_by_input_bytes() {
+        assert_eq!(apportion(10, &[1, 1, 2]), [3, 2, 5]);
+        assert_eq!(apportion(7, &[0, 0]), [4, 3]);
+        assert_eq!(apportion(0, &[5, 5]), [0, 0]);
+        assert_eq!(apportion(100, &[1, 99]).iter().sum::<u64>(), 100);
+        let usage = |text: &str| RawValue::from_string(text.into()).unwrap();
+        for (body, tokens) in [
+            (r#"{"prompt_tokens":5,"total_tokens":5}"#, Some(5)),
+            (r#"{"total_tokens":6}"#, Some(6)),
+            (r#"{"input_tokens":7}"#, Some(7)),
+            (r#"{"promptTokenCount":8}"#, Some(8)),
+            (r#"{"other":1}"#, None),
+            ("[1]", None),
+        ] {
+            assert_eq!(total_tokens(&usage(body)), tokens);
+        }
     }
     #[test]
     fn positional_rows_need_the_exact_cardinality() {

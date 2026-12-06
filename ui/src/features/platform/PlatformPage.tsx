@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Collapsible } from 'radix-ui'
 import { Activity, Boxes, ChevronRight, Database, FileCode2, HardDrive, KeyRound, Radio, Sparkles } from 'lucide-react'
 import { useConfig, useStatus } from '@/api/queries'
-import type { Status } from '@/api/schemas'
+import type { EmbeddingCache, Status } from '@/api/schemas'
 import { Page, PageHeader, SectionTitle } from '@/components/page'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -59,6 +59,7 @@ export function PlatformPage() {
               </HealthCard>
               <HealthCard icon={<Sparkles />} title={t('platform.models')} health={worst(status.data.models.embeddings.status, status.data.models.rerank.status)}>
                 <ModelLine label={t('platform.embeddings')} model={status.data.models.embeddings} />
+                {status.data.models.embeddings.status !== 'disabled' && status.data.models.embeddings.cache && <CacheLine cache={status.data.models.embeddings.cache} />}
                 <ModelLine label={t('platform.rerank')} model={status.data.models.rerank} />
               </HealthCard>
               <HealthCard icon={<Radio />} title={t('platform.realtime')} health={status.data.realtime.status}>
@@ -184,6 +185,31 @@ function ModelLine({ label, model }: { label: string; model: Status['models']['e
           {model.status !== 'ok' && ` · ${t(`platform.status.${model.status}`)}`}
         </>
       )}
+    </p>
+  )
+}
+
+/** How much of the current vector space the embedding cache answers instead of the provider. */
+function CacheLine({ cache }: { cache: EmbeddingCache }) {
+  const { t, i18n } = useTranslation()
+  const space = cache.spaces?.find((s) => s.cache_space === cache.current_space)
+  const totals = space?.totals
+  const reused = totals ? totals.hits + totals.shared + totals.duplicates : 0
+  const percent = new Intl.NumberFormat(i18n.language, { style: 'percent', maximumFractionDigits: 1 })
+  const count = new Intl.NumberFormat(i18n.language)
+  const megabytes = new Intl.NumberFormat(i18n.language, { style: 'unit', unit: 'megabyte', maximumFractionDigits: 1 })
+  return (
+    <p>
+      <span className="font-medium text-fg">{t('platform.cache')}:</span>{' '}
+      {!cache.enabled
+        ? t('platform.off')
+        : cache.status === 'error'
+          ? t('platform.status.error')
+          : [
+              totals?.inputs ? t('platform.cacheReused', { percent: percent.format(reused / totals.inputs) }) : t('platform.cacheEmpty'),
+              t('platform.cacheVectors', { count: space?.entries ?? 0, formatted: count.format(space?.entries ?? 0) }),
+              megabytes.format((space?.bytes ?? 0) / 1e6),
+            ].join(' · ')}
     </p>
   )
 }

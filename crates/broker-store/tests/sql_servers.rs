@@ -195,7 +195,7 @@ fn qualify(dialect: Dialect) {
     if dialect == Dialect::Mysql {
         assert_eq!(server.good("SELECT @@innodb_page_size;"), "16384");
         assert_eq!(server.good("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND engine='InnoDB' AND row_format='Dynamic' AND table_collation='utf8mb4_bin';"), tables);
-        assert_eq!(server.good("SELECT data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='embedding_cache' AND column_name='embedding_json';"), "longtext");
+        assert_eq!(server.good("SELECT data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='embedding_vectors' AND column_name='embedding';"), "longblob");
     }
     qualify_instance_inventory(&server);
     let version = server.good("SELECT VERSION();");
@@ -232,8 +232,12 @@ fn qualify(dialect: Dialect) {
         server.good("SELECT COUNT(*) FROM role_permissions WHERE role='temporary';"),
         "0"
     );
-    let embedding =
-        "INSERT INTO embedding_cache VALUES ('compat','input','p','r','m','query','[1]');";
+    let embedding = match dialect {
+        Dialect::Postgres => {
+            "INSERT INTO embedding_vectors VALUES ('space',0,'input','\\x0000803f'::bytea,NULL,1,1);"
+        }
+        _ => "INSERT INTO embedding_vectors VALUES ('space',0,'input',X'0000803f',NULL,1,1);",
+    };
     server.good(embedding);
     assert!(!server.sql(embedding).status.success());
     assert_eq!(

@@ -37,7 +37,7 @@ permissions alone.
 
 What is never stored: raw passwords, raw tokens or codes (only keyed hashes), the
 configuration file, the pepper, or provider and storage secrets. The embeddings cache stores
-vectors keyed by a hash of the input, never the input text.
+vectors keyed by a SHA-256 of the input, never the input text.
 
 ## Deployment checklist
 
@@ -63,13 +63,24 @@ the public internet, add rate limiting at the load balancer or WAF too.
 - **Probe.** `/healthz` returns 200 while the Broker serves and 503 once shutdown begins.
   `graphit-broker healthcheck --url ...` wraps it for container health checks. It does not
   keep checking the database after startup.
-- **Logs** never contain tokens, credentials, request bodies or provider
-  responses. Admin responses carry an `X-Request-Id` header to correlate with logs.
+- **Logs** (on stderr; set `GRAPHIT_BROKER_LOG`, see [configuration](configuration.md)) never
+  contain tokens, credentials, request bodies or provider responses. Admin responses carry an `X-Request-Id` header to correlate with logs.
 - **Response headers** to watch: `X-Graphit-Cache` (HIT/MISS) on embeddings and rerank, and
   `X-Graphit-Space-Id` on embeddings; `revision` in storage responses.
-- **Capacity.** The `embedding_cache` table has no expiry. Watch database size; changing the
-  embeddings model, model revision, recipe or dimensions stops reuse of old vectors but does
-  not delete them.
+- **Embedding cache.** `GET /admin/api/v1/status` reports under `models.embeddings.cache`
+  the limits, the stored entries and vector bytes, and per space the counters of every
+  replica (`totals`, written every `flush_interval`) and of the replica that answered
+  (`instance`, since it started): `requests`, `inputs`, `hits` (from the cache), `shared`
+  (awaited from a concurrent request), `duplicates` (repeated in one request), `misses`
+  (sent to the provider), `upstream_bytes` and `upstream_tokens` sent to the provider, and
+  `saved_bytes` and `saved_tokens` it did not see. Tokens are those the provider reported
+  (shared out over a batch by input bytes) or a local model counted. `cache_space` names the
+  space; `current_space` is the one the configuration writes now. The console's Platform page shows,
+  for the current space, the share of inputs answered without the provider, the vectors and
+  their size.
+- **Capacity.** The `embedding_vectors` table holds at most `services.embeddings.cache.max_entries`
+  vectors and `max_bytes` vector bytes, plus about 200 bytes of key and index per entry.
+  Vectors of an old space are not reused and leave by `ttl` or eviction.
 
 Measure latency and errors separately for the database, IdP discovery and JWKS fetches, token
 issuance, STS, embeddings and rerank providers.
@@ -128,8 +139,9 @@ work around it with cached grants; restore the database.
 | Storage credentials: 400 | Wrong scope/module pair or field | [API](api.md#storage-credentials) |
 | Storage credentials: 403 | No `s3` grant, or grants select different routes | Grants for that project and their `s3_route` |
 | Storage credentials: 503 | STS refused: trust policy, role, region, or policy over 2048 bytes | Route settings and STS logs |
-| Embeddings cache misses after a change | Provider, model, model revision, recipe or dimensions changed | Expected: these start a new cache namespace |
+| Embeddings cache misses after a change | Provider, endpoint, model, model revision, recipe, dimensions or `send_dimensions` changed | Expected: these start a new cache space |
+| Embeddings cache keeps few vectors | `cache.max_entries`, `cache.max_bytes` or `cache.ttl` too small | `models.embeddings.cache` in the status: `entries` and `bytes` against the limits |
 | Local model fails on first request | Missing or corrupt weights, device unavailable | Bundle files, `device`, GPU runtime |
 | Local model uses CPU on a GPU host | `device` defaults to `cpu`, or no Vulkan driver is reachable | Set `device: auto` or `vulkan`; the `llama.cpp devices:` log line lists what loaded |
 | `device: vulkan` fails | No Vulkan loader or driver, GPU not passed to the container | `vulkaninfo --summary`, `--device /dev/dri` or `--gpus all` with `NVIDIA_DRIVER_CAPABILITIES` including `graphics`, `device_id` |
-| The process exits with `panicked at` in its log | An internal error: release builds stop on a panic instead of continuing | Run under a restart policy (`--restart unless-stopped`, `Restart=on-failure`); report the logged message |
+| A request fails and the log shows `panicked at` | An internal error. Only that request (its task) ends; the Broker keeps serving everyone else | Report the logged message |

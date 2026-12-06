@@ -179,8 +179,9 @@ or `hub`). Read and write are independent.
 Each request needs a grant with `embeddings` or `rerank` respectively, and is checked again on
 a cache hit. Rerank checks once more after the model answers and before it returns or caches
 the result, so a grant removed mid-request takes effect. The rerank cache is scoped to the
-caller. The embeddings cache stores vectors by input hash and model identity and is shared
-between callers, but each caller still needs the grant.
+caller. The embeddings cache stores vectors by input hash and embedding space and is shared
+between callers (as is a concurrent request's result for the same input), but each caller
+still needs the grant.
 
 ## Presence
 

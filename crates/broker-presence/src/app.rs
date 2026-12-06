@@ -8,7 +8,7 @@ use crate::{
     StorageCredentialsHttpConfig, UpstreamLoginHttpConfig,
 };
 use axum::{Router, http::Uri};
-use broker_control::{Control, Error, LocalLogin, LocalPasswordEngine};
+use broker_control::{Control, EmbeddingCache, Error, LocalLogin, LocalPasswordEngine};
 use broker_models::{EmbeddingBackend, RerankBackend};
 use broker_storage::{HubCatalogReader, StorageCredentialsService};
 use std::{num::NonZeroUsize, sync::Arc, time::Duration};
@@ -60,7 +60,12 @@ pub struct HttpConfig {
     pub storage: StorageHttp,
     pub upstream_login: UpstreamLoginHttpConfig,
     pub oidc: Option<OidcHttp>,
-    pub embeddings: Option<(EmbeddingsHttpConfig, Arc<EmbeddingBackend>)>,
+    /// The embeddings service over its cache, which the server flushes and sweeps.
+    pub embeddings: Option<(
+        EmbeddingsHttpConfig,
+        Arc<EmbeddingBackend>,
+        Arc<EmbeddingCache>,
+    )>,
     pub rerank: Option<(RerankHttpConfig, Arc<RerankBackend>)>,
     pub administration: Option<AdminHttp>,
     pub project_access: Option<BrokerProjectAuthorizationHttpConfig>,
@@ -177,7 +182,10 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
             reader,
             routes: admin.api.routes.names().map(str::to_owned).collect(),
         });
-        platform.embeddings = embeddings.as_ref().map(|(_, backend)| backend.clone());
+        platform.embeddings = embeddings.as_ref().map(|(_, backend, _)| backend.clone());
+        platform.embedding_cache = embeddings
+            .as_ref()
+            .map(|(config, backend, cache)| (cache.clone(), config.cache_space(backend)));
         platform.rerank = rerank.as_ref().map(|(_, backend)| backend.clone());
         platform.realtime = presence.as_ref().map(|presence| presence.hub.clone());
         platform.local_login = local_login.clone();
@@ -211,7 +219,9 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
     }
     app = app
         .merge(match embeddings {
-            Some((config, backend)) => crate::embeddings_router(control.clone(), config, backend)?,
+            Some((config, backend, cache)) => {
+                crate::embeddings_router(control.clone(), config, backend, cache)?
+            }
             None => crate::disabled_embeddings_router(),
         })
         .merge(match rerank {

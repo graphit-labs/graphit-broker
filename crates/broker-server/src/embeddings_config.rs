@@ -1,6 +1,6 @@
 //! The `services.embeddings` configuration and the provider settings shared with rerank.
 use super::*;
-use broker_control::EmbeddingCacheLimits;
+use broker_control::EmbeddingCacheSettings;
 use broker_models::{
     Device, EmbeddingBackend, GoogleFamily, HttpClient, HttpOptions, LocalModel, LocalOptions,
     Manifest, ManifestLimits, RemoteEmbeddings, Task,
@@ -25,13 +25,39 @@ struct Embeddings {
     max_batch: usize,
     #[serde(default)]
     max_input_bytes: usize,
+    /// The model window in tokens; required for a remote provider, the manifest's by default.
+    max_input_tokens: Option<NonZeroUsize>,
     request_timeout: Option<Budget>,
     required_scopes: Option<Vec<String>>,
     request_body_bytes: Option<NonZeroUsize>,
     response_body_bytes: Option<NonZeroUsize>,
-    vector_json_bytes: Option<NonZeroUsize>,
-    metadata_bytes: Option<NonZeroUsize>,
+    #[serde(default)]
+    cache: Cache,
     upstream: Option<Upstream>,
+}
+/// `services.embeddings.cache`; unset keys take the defaults of [`EmbeddingCacheSettings`].
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cache {
+    enabled: Option<bool>,
+    max_entries: Option<u64>,
+    max_bytes: Option<u64>,
+    ttl: Option<Budget>,
+    flush_interval: Option<Budget>,
+}
+impl Cache {
+    fn settings(&self) -> Result<EmbeddingCacheSettings, ServerError> {
+        let defaults = EmbeddingCacheSettings::default();
+        EmbeddingCacheSettings {
+            enabled: self.enabled.unwrap_or(defaults.enabled),
+            max_entries: self.max_entries.unwrap_or(defaults.max_entries),
+            max_bytes: self.max_bytes.unwrap_or(defaults.max_bytes),
+            ttl: self.ttl.map_or(defaults.ttl, |t| t.0),
+            flush_interval: self.flush_interval.map_or(defaults.flush_interval, |t| t.0),
+        }
+        .validate()
+        .map_err(|_| ServerError::Configuration)
+    }
 }
 /// One upstream model provider, shared by embeddings and rerank.
 #[derive(Deserialize)]
@@ -456,16 +482,15 @@ impl Embeddings {
             .unwrap_or(Duration::from_secs(45));
         let request = required(self.request_body_bytes)?;
         let response = required(self.response_body_bytes)?;
-        let vector = required(self.vector_json_bytes)?;
-        let metadata = required(self.metadata_bytes)?;
-        for cap in [request, response, vector, metadata] {
+        for cap in [request, response] {
             presence_sql_cap(cap)?;
         }
+        let cache = self.cache.settings()?;
         let mut upstream = required(self.upstream)?;
         upstream.protocol = upstream.protocol.trim().to_ascii_lowercase();
         let local = upstream.protocol == "gguf-embeddinggemma2";
         upstream.check_kind(local)?;
-        let (backend, model_revision, recipe, view) = if local {
+        let (backend, model_revision, recipe, max_tokens, view) = if local {
             declared_metadata(upstream.model.clone())?;
             let Local {
                 model,
@@ -477,9 +502,16 @@ impl Embeddings {
             if self.dimensions != 0 && Some(self.dimensions) != model.dimensions() {
                 return Err(ServerError::Configuration);
             }
+            let window =
+                usize::try_from(manifest.max_tokens).map_err(|_| ServerError::Configuration)?;
+            let max_tokens = match self.max_input_tokens {
+                Some(tokens) if tokens.get() > window => return Err(ServerError::Configuration),
+                Some(tokens) => tokens,
+                None => nz(window)?,
+            };
             let backend = EmbeddingBackend::local(model, &identity)
                 .map_err(|_| ServerError::Configuration)?;
-            (backend, manifest.revision, recipe, view)
+            (backend, manifest.revision, recipe, max_tokens, view)
         } else {
             if upstream.max_documents.is_some() {
                 return Err(ServerError::Configuration);
@@ -498,7 +530,8 @@ impl Embeddings {
             )?;
             let backend =
                 EmbeddingBackend::remote(remote).map_err(|_| ServerError::Configuration)?;
-            (backend, model_revision, recipe, view)
+            let max_tokens = required(self.max_input_tokens)?;
+            (backend, model_revision, recipe, max_tokens, view)
         };
         let dimensions = nz(backend.dimensions())?;
         let model = declared_metadata(backend.model().to_owned())?;
@@ -509,26 +542,28 @@ impl Embeddings {
             dimensions,
             max_batch,
             max_input_bytes: max_input,
+            max_input_tokens: max_tokens,
             request_body_bytes: request,
             response_body_bytes: response,
             request_timeout,
             local_audience: audience.to_owned(),
             required_scopes: scopes.clone(),
-            cache_limits: EmbeddingCacheLimits {
-                dimensions,
-                max_entries: max_batch,
-                vector_json_bytes: vector,
-                metadata_bytes: metadata,
-            },
+            cache,
         };
         let view = serde_json::json!({
             "enabled": true, "space_id": http.space_id(), "model": model,
             "model_revision": model_revision, "recipe": recipe, "dimensions": dimensions,
             "max_batch": max_batch, "max_input_bytes": max_input,
+            "max_input_tokens": max_tokens,
             "request_timeout": admin_config_view::Time(request_timeout),
             "required_scopes": scopes, "request_body_bytes": request,
-            "response_body_bytes": response, "vector_json_bytes": vector,
-            "metadata_bytes": metadata, "upstream": view,
+            "response_body_bytes": response,
+            "cache": {
+                "enabled": cache.enabled, "max_entries": cache.max_entries,
+                "max_bytes": cache.max_bytes, "ttl": admin_config_view::Time(cache.ttl),
+                "flush_interval": admin_config_view::Time(cache.flush_interval),
+            },
+            "upstream": view,
         });
         Ok(PreparedEmbeddings {
             http,
@@ -677,7 +712,7 @@ mod tests {
     fn remote() -> serde_json::Value {
         serde_json::json!({"embeddings":{
             "enabled":true,"dimensions":2,"required_scopes":[],
-            "request_body_bytes":4096,"response_body_bytes":16384,"vector_json_bytes":256,"metadata_bytes":4096,
+            "request_body_bytes":4096,"response_body_bytes":16384,"max_input_tokens":8191,
             "upstream":{"protocol":" OpenAI-compatible ","model":"fixture","model_revision":"fixture-model-r1","recipe":"retrieval-v1","url":"http://127.0.0.1:19091/embeddings",
                 "api_key":"synthetic-private-config-key","transport":{
                     "request_body_bytes":65536,"response_body_bytes":65536,"url_bytes":2048,
@@ -713,6 +748,8 @@ mod tests {
         assert_eq!(prepared.http.max_input_bytes.get(), 1024 * 1024);
         assert_eq!(prepared.http.request_timeout, Duration::from_secs(45));
         assert_eq!(prepared.http.local_audience, "native-api");
+        assert_eq!(prepared.http.max_input_tokens.get(), 8191);
+        assert_eq!(prepared.http.cache, EmbeddingCacheSettings::default());
         let view = serde_json::to_string(&prepared.view).unwrap();
         assert!(!view.contains("synthetic-private-config-key"));
         assert!(view.contains("[configured-secret]"));
@@ -728,14 +765,39 @@ mod tests {
             ("/embeddings/upstream", "service_revision"),
             ("/embeddings", "identity_json_bytes"),
             ("/embeddings", "grants_json_bytes"),
+            ("/embeddings", "vector_json_bytes"),
+            ("/embeddings", "metadata_bytes"),
         ] {
             let mut retired = remote();
             retired.pointer_mut(path).unwrap()[key] = serde_json::json!(0);
             assert!(parse(retired).is_err(), "{key}");
         }
-        for change in 0..6 {
+        let mut cache = remote();
+        cache["embeddings"]["cache"] = serde_json::json!({"enabled":false,"max_entries":10,
+            "max_bytes":4096,"ttl":"2h","flush_interval":"5s"});
+        let cache = parse(cache).unwrap().unwrap().http.cache;
+        assert_eq!(
+            cache,
+            EmbeddingCacheSettings {
+                enabled: false,
+                max_entries: 10,
+                max_bytes: 4096,
+                ttl: Duration::from_secs(7200),
+                flush_interval: Duration::from_secs(5),
+            }
+        );
+        for change in 0..10 {
             let mut value = remote();
             match change {
+                6 => {
+                    value["embeddings"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("max_input_tokens");
+                }
+                7 => value["embeddings"]["cache"] = serde_json::json!({"max_entries":0}),
+                8 => value["embeddings"]["cache"] = serde_json::json!({"size":1}),
+                9 => value["embeddings"]["cache"] = serde_json::json!({"flush_interval":"1ms"}),
                 0 => value["embeddings"]["route"] = serde_json::json!("not-supported"),
                 1 => value["embeddings"]["upstream"]["timeout"] = serde_json::json!("45s"),
                 2 => value["embeddings"]["upstream"]["device"] = serde_json::json!("cpu"),

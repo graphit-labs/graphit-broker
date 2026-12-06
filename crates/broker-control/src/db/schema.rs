@@ -11,7 +11,9 @@
 use super::{Db, Dialect, Sql, Tx, Value};
 use crate::{error::Error, flow::now_micros};
 use broker_store::{
-    schema::{MIGRATION_1_TABLES, MIGRATION_2_TABLES, SchemaVersion, TABLES, Table},
+    schema::{
+        MIGRATION_1_TABLES, MIGRATION_2_TABLES, MIGRATION_3_TABLES, SchemaVersion, TABLES, Table,
+    },
     seeds::InitialSeeds,
     time::TimestampMicros,
 };
@@ -33,6 +35,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 2,
         statements: indexing,
+    },
+    Migration {
+        version: 3,
+        statements: embeddings,
     },
 ];
 pub const LATEST: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -63,6 +69,10 @@ fn initial(dialect: Dialect) -> Vec<String> {
 /// Migration 2: grant management and repository indexing.
 fn indexing(dialect: Dialect) -> Vec<String> {
     create(dialect, MIGRATION_2_TABLES)
+}
+/// Migration 3: the persistent embedding cache.
+fn embeddings(dialect: Dialect) -> Vec<String> {
+    create(dialect, MIGRATION_3_TABLES)
 }
 /// PostgreSQL sessions search `pg_catalog` first, so new tables and indexes name their schema.
 fn qualify(dialect: Dialect, ddl: String) -> String {
@@ -247,6 +257,7 @@ mod tests {
         let mut all: Vec<_> = MIGRATION_1_TABLES
             .iter()
             .chain(MIGRATION_2_TABLES)
+            .chain(MIGRATION_3_TABLES)
             .collect();
         all.sort_by_key(|table| table.name());
         let mut declared: Vec<_> = TABLES.iter().collect();
@@ -264,6 +275,10 @@ mod tests {
                 .any(|s| s.contains("INDEX indexing_jobs_queue(state, run_after)"))
         );
         assert!(ledger(Dialect::Mysql).ends_with("COLLATE=utf8mb4_bin"));
-        assert_eq!(LATEST, 2);
+        assert!(embeddings(Dialect::Postgres).iter().any(|s| s
+            == "CREATE INDEX IF NOT EXISTS embedding_vectors_used ON public.embedding_vectors(used_at)"));
+        assert!(embeddings(Dialect::Mysql)[0].contains("embedding LONGBLOB NOT NULL"));
+        assert!(embeddings(Dialect::Sqlite)[0].contains("embedding BLOB NOT NULL"));
+        assert_eq!(LATEST, 3);
     }
 }

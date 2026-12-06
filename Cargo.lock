@@ -1004,6 +1004,7 @@ dependencies = [
  "tokio-tungstenite",
  "totp-rs",
  "tower-http",
+ "tracing-subscriber",
  "url",
  "zeroize",
 ]

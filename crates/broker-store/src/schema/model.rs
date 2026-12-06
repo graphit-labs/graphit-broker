@@ -8,6 +8,8 @@ pub enum ColumnType {
     Varchar(u16),
     Text,
     LargeText,
+    /// Raw bytes: `BYTEA`, `LONGBLOB` or `BLOB`.
+    Blob,
 }
 impl ColumnType {
     pub(super) fn sql(self, dialect: Dialect) -> String {
@@ -18,6 +20,9 @@ impl ColumnType {
             Self::Text => "TEXT".into(),
             Self::LargeText if dialect == Dialect::Mysql => "LONGTEXT".into(),
             Self::LargeText => "TEXT".into(),
+            Self::Blob if dialect == Dialect::Postgres => "BYTEA".into(),
+            Self::Blob if dialect == Dialect::Mysql => "LONGBLOB".into(),
+            Self::Blob => "BLOB".into(),
         }
     }
 }

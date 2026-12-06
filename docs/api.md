@@ -76,14 +76,18 @@ services exist:
       "storage": true,
       "embeddings": {"model": "embeddinggemma-2",
         "space_id": "9764a330bf9106bd5ac7911874dad4430bd01fbdc24914a76757ff61bf9abae3",
-        "dimensions": 768, "max_batch": 64, "max_input_bytes": 8192},
+        "dimensions": 768, "max_batch": 64, "max_input_bytes": 8192,
+        "max_input_tokens": 2048},
       "rerank": {"model": "bge-reranker-v2-m3", "max_documents": 100}
     }
   }
 }
 ```
 
-`embeddings` and `rerank` appear only when configured; `storage` is `false` when storage
+`max_batch` is the most inputs per request, `max_input_bytes` the most input bytes per
+request, and `max_input_tokens` the model's input window in tokens (the provider's own
+query or document prefix included): a client that keeps each input within it is never
+truncated or windowed by the provider. `embeddings` and `rerank` appear only when configured; `storage` is `false` when storage
 credentials are off. Without `oidc` there is no discovery document.
 
 `space_id` names the vector space: the lowercase hex SHA-256 of
@@ -186,10 +190,13 @@ asymmetric modes. The model is chosen by configuration; a `model` field is rejec
  "model":"text-embedding-3-small"}
 ```
 
-A `usage` object from the provider is included when it reports one. Headers:
+A `usage` object from the provider is included when this request called it. Headers:
 `X-Graphit-Space-Id` (the discovery `space_id`; a client that sees another value stops,
-because the model changed) and `X-Graphit-Cache: HIT|MISS`. Vectors are cached in the
-database by input hash and model identity; only missing inputs go to the provider.
+because the model changed) and `X-Graphit-Cache`: `HIT` when no input went to the provider,
+else `MISS`. Vectors are cached in the database by embedding space, input type and the
+SHA-256 of the input text. Only inputs that are in neither the cache nor a concurrent request
+go to the provider, each once however often it repeats; see
+[configuration](configuration.md#servicesembeddings).
 
 ## Rerank
 

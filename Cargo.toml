@@ -14,13 +14,12 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = "warn"
 
-# Fat LTO and abort-on-panic make the Broker about a fifth smaller than thin LTO with unwinding.
-# Nothing in the Broker catches a panic (no catch_unwind, no JoinError::is_panic): a panic ends
-# the process, which the service manager restarts.
+# Fat LTO makes the Broker smaller. Panics unwind: Tokio and Hyper end only the task that
+# panicked, so one request that hits a bug fails alone instead of stopping a Broker every
+# user shares, and a panic in local inference fails its request.
 [profile.release]
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = "symbols"
 
 # Network-bound and run-once code (AWS SDK and signing, object_store, OpenID Connect and OAuth,

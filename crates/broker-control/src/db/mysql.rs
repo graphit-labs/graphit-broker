@@ -129,6 +129,7 @@ fn query<'q>(sql: &'static str, order: &[usize], params: &'q [Value]) -> Result<
             Ok(match params.get(*index).ok_or_else(arity)? {
                 Value::Int(v) => q.bind(*v),
                 Value::Text(v) => q.bind(v.as_str()),
+                Value::Bytes(v) => q.bind(v.as_slice()),
                 Value::Null => q.bind(None::<i64>),
             })
         })
@@ -194,7 +195,11 @@ fn row(row: &MySqlRow) -> Result<Row, Error> {
             } else if kind.contains("INT") || kind == "BOOLEAN" {
                 Value::Int(row.try_get(i).map_err(decode)?)
             } else if let Ok(text) = row.try_get::<String, _>(i) {
+                // sqlx decodes a string from any collation but `binary`; `_bin` text
+                // columns carry MySQL's BINARY flag and so the names VARBINARY and LONGBLOB.
                 Value::Text(text)
+            } else if kind.ends_with("BLOB") {
+                Value::Bytes(row.try_get(i).map_err(decode)?)
             } else {
                 let bytes: Vec<u8> = row.try_get(i).map_err(decode)?;
                 Value::Text(String::from_utf8(bytes).map_err(decode)?)

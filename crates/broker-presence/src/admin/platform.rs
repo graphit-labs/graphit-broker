@@ -6,7 +6,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use broker_control::{AccessPrincipal, Error, LocalCaptchaProvider, LocalLogin, SystemAction};
+use broker_control::{
+    AccessPrincipal, EmbeddingCache, EmbeddingSpace, Error, LocalCaptchaProvider, LocalLogin,
+    SystemAction,
+};
 use broker_models::{Backend, EmbeddingBackend, RerankBackend};
 use broker_security::LocalAuthPurpose;
 use broker_storage::{HubCatalogProject, HubCatalogReader};
@@ -34,6 +37,8 @@ pub struct AdminPlatform {
     pub started_at: Option<SystemTime>,
     pub catalog: Option<AdminCatalog>,
     pub embeddings: Option<Arc<EmbeddingBackend>>,
+    /// The embedding cache and the space the configured model writes.
+    pub embedding_cache: Option<(Arc<EmbeddingCache>, EmbeddingSpace)>,
     pub rerank: Option<Arc<RerankBackend>>,
     pub realtime: Option<Arc<RealtimeHub>>,
     pub local_login: Option<Arc<LocalLogin>>,
@@ -249,6 +254,39 @@ pub(super) async fn impact(
     .await
 }
 
+/// The embedding cache in the status: its limits, what it holds, and per space the
+/// counters of every replica (`totals`, as last flushed) and of this one (`instance`).
+async fn embedding_cache(
+    state: &AdminState,
+    cache: &EmbeddingCache,
+    current: &EmbeddingSpace,
+) -> serde_json::Value {
+    let settings = cache.settings();
+    let mut value = serde_json::json!({
+        "enabled": settings.enabled, "max_entries": settings.max_entries,
+        "max_bytes": settings.max_bytes, "ttl_seconds": settings.ttl.as_secs(),
+        "flush_interval_ms": settings.flush_interval.as_millis() as u64,
+        "current_space": hex::encode(current.hash),
+    });
+    match within(state.config.request_timeout, async {
+        cache
+            .status()
+            .await
+            .map_err(|_| Error::temporarily_unavailable())
+    })
+    .await
+    {
+        Ok(status) => {
+            value["status"] = "ok".into();
+            value["entries"] = status.entries.into();
+            value["bytes"] = status.bytes.into();
+            value["spaces"] = serde_json::to_value(status.spaces).unwrap_or_default();
+        }
+        Err(_) => value["status"] = "error".into(),
+    }
+    value
+}
+
 fn model_status(closed: Option<bool>) -> &'static str {
     match closed {
         None => "disabled",
@@ -307,6 +345,10 @@ pub(super) async fn status(State(state): State<Arc<AdminState>>, headers: Header
         };
         let embeddings = platform.embeddings.as_deref();
         let rerank = platform.rerank.as_deref();
+        let cache = match &platform.embedding_cache {
+            Some((cache, space)) => Some(embedding_cache(&state, cache, space).await),
+            None => None,
+        };
         let end = Instant::now() + state.config.request_timeout;
         let providers: Vec<String> = state
             .control
@@ -352,6 +394,12 @@ pub(super) async fn status(State(state): State<Arc<AdminState>>, headers: Header
                 Vec::new(),
             ),
         };
+        let mut embeddings_status = model(embeddings.map(EmbeddingBackend::closed), embeddings.map(EmbeddingBackend::model),
+            embeddings.map(EmbeddingBackend::protocol), embeddings.map(|e| e.local_identity().is_some()),
+            embeddings.and_then(EmbeddingBackend::local_backend));
+        if let Some(cache) = cache {
+            embeddings_status["cache"] = cache;
+        }
         let mut routes = state.config.routes.names().map(str::to_owned).collect::<Vec<_>>();
         routes.sort();
         let value = serde_json::json!({
@@ -361,9 +409,7 @@ pub(super) async fn status(State(state): State<Arc<AdminState>>, headers: Header
             "database": database,
             "storage": {"status": storage, "routes": routes, "default_route": state.config.routes.default_route()},
             "models": {
-                "embeddings": model(embeddings.map(EmbeddingBackend::closed), embeddings.map(EmbeddingBackend::model),
-                    embeddings.map(EmbeddingBackend::protocol), embeddings.map(|e| e.local_identity().is_some()),
-                    embeddings.and_then(EmbeddingBackend::local_backend)),
+                "embeddings": embeddings_status,
                 "rerank": model(rerank.map(RerankBackend::closed), rerank.map(RerankBackend::model),
                     rerank.map(RerankBackend::protocol), rerank.map(|r| r.local_identity().is_some()),
                     rerank.and_then(RerankBackend::local_backend)),

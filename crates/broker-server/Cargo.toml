@@ -41,6 +41,7 @@ hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio
 tokio = { version = "=1.53.3", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "signal"] }
 tokio-io-timeout = "=1.2.1"
 tower-http = { version = "=0.6.11", default-features = false, features = ["timeout", "cors"] }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std"] }
 
 [dev-dependencies]
 broker-test-support = { path = "../broker-test-support" }

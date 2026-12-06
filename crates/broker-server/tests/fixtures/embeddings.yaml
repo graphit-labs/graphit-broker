@@ -8,8 +8,12 @@ services:
     required_scopes: []
     request_body_bytes: 2097152
     response_body_bytes: 16777216
-    vector_json_bytes: 65536
-    metadata_bytes: 8192
+    max_input_tokens: 8191
+    cache:
+      max_entries: 1000000
+      max_bytes: 4294967296
+      ttl: 30d
+      flush_interval: 30s
     upstream:
       protocol: openai-embeddings-v1
       model: text-embedding-3-small

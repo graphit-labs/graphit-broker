@@ -203,6 +203,29 @@ export type Assignments = z.infer<typeof assignments>
 export const config = z.object({ source: z.string(), restart_required: z.boolean(), yaml: z.string() })
 
 const health = z.enum(['ok', 'error', 'disabled', 'stopped'])
+/** Inputs answered by each source, and the bytes and tokens sent to or saved from the provider. */
+const counters = z.object({
+  requests: z.number(),
+  inputs: z.number(),
+  hits: z.number(),
+  shared: z.number(),
+  duplicates: z.number(),
+  misses: z.number(),
+  saved_bytes: z.number(),
+  saved_tokens: z.number(),
+  upstream_bytes: z.number(),
+  upstream_tokens: z.number(),
+})
+/** The persistent embedding cache: limits, stored size and the counters of each vector space. */
+const embeddingCache = z.object({
+  enabled: z.boolean(),
+  status: z.enum(['ok', 'error']),
+  current_space: z.string(),
+  entries: z.number().nullish(),
+  bytes: z.number().nullish(),
+  spaces: z.array(z.object({ cache_space: z.string(), entries: z.number(), bytes: z.number(), totals: counters, instance: counters })).nullish(),
+})
+export type EmbeddingCache = z.infer<typeof embeddingCache>
 const model = z.object({
   status: health,
   model: z.string().nullish(),
@@ -210,6 +233,7 @@ const model = z.object({
   local: z.boolean().nullish(),
   /** The llama.cpp backend of a loaded local model: cpu, vulkan or metal. */
   backend: z.string().nullish(),
+  cache: embeddingCache.nullish(),
 })
 export const status = z.object({
   version: z.string(),

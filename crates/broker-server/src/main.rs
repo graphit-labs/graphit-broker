@@ -66,6 +66,7 @@ async fn run(cli: Cli, operation: &Operation) -> Result<ExitCode, ServerError> {
         bootstrap_local_administrator(config, &password).await?;
         return Ok(cli::success("Local administrator created."));
     }
+    install_logging();
     eprintln!("Starting Graphit Broker. Press Ctrl+C to stop.");
     // Install signal handlers before opening the database or admitting HTTP.
     #[cfg(unix)]
@@ -99,6 +100,26 @@ async fn run(cli: Cli, operation: &Operation) -> Result<ExitCode, ServerError> {
             ExitCode::SUCCESS
         })
     }
+}
+
+/// Diagnostic events go to stderr when `GRAPHIT_BROKER_LOG` names a filter, such as `debug`
+/// or `warn,broker_presence::embeddings=debug`; otherwise nothing is logged.
+fn install_logging() {
+    use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+    let Some(filter) = std::env::var("GRAPHIT_BROKER_LOG")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return;
+    };
+    let Ok(targets) = filter.parse::<Targets>() else {
+        eprintln!("GRAPHIT_BROKER_LOG is not a valid filter; logging stays off.");
+        return;
+    };
+    let _ = tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(targets)
+        .try_init();
 }
 
 fn initial_administrator_password() -> Result<Zeroizing<String>, ServerError> {

@@ -409,6 +409,7 @@ fn value(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Value> {
                 )
             })?)
         }
+        ValueRef::Blob(bytes) => Value::Bytes(bytes.to_vec()),
         other => {
             return Err(rusqlite::Error::InvalidColumnType(
                 index,
@@ -423,6 +424,7 @@ impl ToSql for Value {
         Ok(match self {
             Self::Int(value) => ToSqlOutput::from(*value),
             Self::Text(value) => ToSqlOutput::from(value.as_str()),
+            Self::Bytes(value) => ToSqlOutput::from(value.as_slice()),
             Self::Null => ToSqlOutput::from(rusqlite::types::Null),
         })
     }

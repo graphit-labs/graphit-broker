@@ -33,6 +33,7 @@ export const catalog = [
 ]
 
 const ts = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().replace(/\.\d+Z$/, 'Z')
+const CACHE_SPACE = '3f9c1d0b6a2e4f8875c1d2e3a4b5c6d7e8f9011223344556677889900aabbccd'
 
 export const users: LocalUser[] = [
   {
@@ -127,7 +128,17 @@ export function status(): Status {
     database: { status: 'ok', engine: 'postgres', latency_ms: 3 },
     storage: { status: 'ok', routes: ['archive', 'primary'], default_route: 'primary' },
     models: {
-      embeddings: { status: 'ok', model: 'embeddinggemma-300m', protocol: 'graphit', local: true, backend: 'vulkan' },
+      embeddings: {
+        status: 'ok', model: 'embeddinggemma-300m', protocol: 'graphit', local: true, backend: 'vulkan',
+        cache: {
+          enabled: true, status: 'ok', current_space: CACHE_SPACE, entries: 182_406, bytes: 560_351_232,
+          spaces: [{
+            cache_space: CACHE_SPACE, entries: 182_406, bytes: 560_351_232,
+            totals: { requests: 9_214, inputs: 1_204_388, hits: 1_001_920, shared: 1_240, duplicates: 18_822, misses: 182_406, saved_bytes: 1_906_221_004, saved_tokens: 452_118_930, upstream_bytes: 339_870_115, upstream_tokens: 80_610_412 },
+            instance: { requests: 1_102, inputs: 140_210, hits: 121_004, shared: 88, duplicates: 2_310, misses: 16_808, saved_bytes: 229_660_200, saved_tokens: 54_472_118, upstream_bytes: 31_310_008, upstream_tokens: 7_424_552 },
+          }],
+        },
+      },
       rerank: { status: 'disabled' },
     },
     realtime: { status: 'ok' },

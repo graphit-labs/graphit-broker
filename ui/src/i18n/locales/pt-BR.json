@@ -670,6 +670,11 @@
     "rerank": "Rerank",
     "localModel": "neste servidor",
     "remoteModel": "remoto",
+    "cache": "Cache de embeddings",
+    "cacheReused": "{{percent}} das entradas reaproveitadas",
+    "cacheEmpty": "nenhuma requisição ainda",
+    "cacheVectors_one": "{{formatted}} vetor",
+    "cacheVectors_other": "{{formatted}} vetores",
     "off": "Desligado",
     "realtimeText": {
       "ok": "A atividade ao vivo é compartilhada entre os clientes Graphit.",

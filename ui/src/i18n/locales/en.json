@@ -670,6 +670,11 @@
     "rerank": "Rerank",
     "localModel": "on this server",
     "remoteModel": "remote",
+    "cache": "Embedding cache",
+    "cacheReused": "{{percent}} of inputs reused",
+    "cacheEmpty": "no requests yet",
+    "cacheVectors_one": "{{formatted}} vector",
+    "cacheVectors_other": "{{formatted}} vectors",
     "off": "Off",
     "realtimeText": {
       "ok": "Live activity is shared between Graphit clients.",

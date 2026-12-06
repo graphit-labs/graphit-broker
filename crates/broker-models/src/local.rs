@@ -330,13 +330,13 @@ impl LocalModel {
             .map_err(|_| Error::Deadline)
     }
 
-    /// The normalized embedding of one text.
+    /// The normalized embedding of one text and the tokens the model ran over it.
     pub async fn embed(
         &self,
         text: String,
         input: InputType,
         deadline: Instant,
-    ) -> Result<Vec<f32>, Error> {
+    ) -> Result<(Vec<f32>, u64), Error> {
         let Task::Embedding { dimensions, .. } = self.options.task else {
             return Err(Error::Invalid);
         };
@@ -671,7 +671,7 @@ fn embed(
     input: InputType,
     dimensions: usize,
     stop: &CancellationToken,
-) -> Result<Vec<f32>, Error> {
+) -> Result<(Vec<f32>, u64), Error> {
     let vocab = loaded.model.vocab();
     let max_tokens = options.max_tokens as usize;
     let prefix = match input {
@@ -682,6 +682,7 @@ fn embed(
     if tokens.is_empty() {
         return Err(Error::Shape);
     }
+    let mut counted = tokens.len() as u64;
     let pooled: Vec<f32> = if tokens.len() <= max_tokens {
         let flash = llama_cpp_sys_2::LLAMA_FLASH_ATTN_TYPE_DISABLED;
         let mut context = context(loaded, options, tokens.len(), LlamaPoolingType::Mean, flash)?;
@@ -705,6 +706,7 @@ fn embed(
         let largest = overhead + capacity.min(body.len());
         let mut context = context(loaded, options, largest, LlamaPoolingType::Mean, flash)?;
         let mut weighted = vec![0f64; GEMMA_WIDTH];
+        counted = 0;
         for window in body.chunks(capacity) {
             if stop.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -715,6 +717,7 @@ fn embed(
                 tokens.push(vocab.eos());
             }
             context.clear_kv_cache();
+            counted += tokens.len() as u64;
             let output = encode(&mut context, &tokens)?;
             if output.len() != GEMMA_WIDTH || output.iter().any(|v| !v.is_finite()) {
                 return Err(Error::Shape);
@@ -728,7 +731,7 @@ fn embed(
             .map(|sum| (sum / body.len() as f64) as f32)
             .collect()
     };
-    normalize(pooled, dimensions)
+    Ok((normalize(pooled, dimensions)?, counted))
 }
 
 /// L2-normalizes the 768-value mean; a narrower width truncates and normalizes again.

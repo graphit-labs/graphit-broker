@@ -13,6 +13,11 @@ describe('platform status', () => {
     expect(screen.getByText(/keeps no audit log/)).toBeInTheDocument()
   })
 
+  it('shows how much of the current vector space the embedding cache reuses', async () => {
+    renderApp('/platform')
+    expect(await screen.findByText(/84\.9% of inputs reused · 182,406 vectors · 560\.4 MB/)).toBeInTheDocument()
+  })
+
   it('opens the raw redacted configuration on demand', async () => {
     const user = userEvent.setup()
     renderApp('/platform')
