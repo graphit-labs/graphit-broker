@@ -7,7 +7,7 @@ use axum::{
     response::Response,
 };
 use broker_control::{AccessPrincipal, Error, LocalCaptchaProvider, LocalLogin, SystemAction};
-use broker_models::{EmbeddingBackend, RerankBackend};
+use broker_models::{Backend, EmbeddingBackend, RerankBackend};
 use broker_security::LocalAuthPurpose;
 use broker_storage::{HubCatalogProject, HubCatalogReader};
 use serde::Serialize;
@@ -299,8 +299,11 @@ pub(super) async fn status(State(state): State<Arc<AdminState>>, headers: Header
             },
             _ => None,
         };
-        let model = |closed: Option<bool>, model: Option<&str>, protocol: Option<&str>, local: Option<bool>| {
-            serde_json::json!({"status": model_status(closed), "model": model, "protocol": protocol, "local": local})
+        // `backend` names the llama.cpp backend of a loaded local model: cpu, vulkan or metal.
+        let model = |closed: Option<bool>, model: Option<&str>, protocol: Option<&str>, local: Option<bool>,
+                     backend: Option<Backend>| {
+            serde_json::json!({"status": model_status(closed), "model": model, "protocol": protocol, "local": local,
+                "backend": backend.map(Backend::as_str)})
         };
         let embeddings = platform.embeddings.as_deref();
         let rerank = platform.rerank.as_deref();
@@ -359,9 +362,11 @@ pub(super) async fn status(State(state): State<Arc<AdminState>>, headers: Header
             "storage": {"status": storage, "routes": routes, "default_route": state.config.routes.default_route()},
             "models": {
                 "embeddings": model(embeddings.map(EmbeddingBackend::closed), embeddings.map(EmbeddingBackend::model),
-                    embeddings.map(EmbeddingBackend::protocol), embeddings.map(|e| e.local_identity().is_some())),
+                    embeddings.map(EmbeddingBackend::protocol), embeddings.map(|e| e.local_identity().is_some()),
+                    embeddings.and_then(EmbeddingBackend::local_backend)),
                 "rerank": model(rerank.map(RerankBackend::closed), rerank.map(RerankBackend::model),
-                    rerank.map(RerankBackend::protocol), rerank.map(|r| r.local_identity().is_some())),
+                    rerank.map(RerankBackend::protocol), rerank.map(|r| r.local_identity().is_some()),
+                    rerank.and_then(RerankBackend::local_backend)),
             },
             "realtime": {"status": model_status(platform.realtime.as_ref().map(|hub| hub.is_closed()))},
             "sign_in": {"local": platform.local_login.is_some() && state.config.cookie.is_some(), "providers": providers, "captcha": captcha},

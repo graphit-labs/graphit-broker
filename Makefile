@@ -21,7 +21,7 @@ package: build
 
 install: package
 	@set -eu; \
-	set -- "$(PACKAGE_DIR)"/*.tar.gz; \
+	set -- "$(PACKAGE_DIR)"/*.tar.?z; \
 	[ "$$#" -eq 1 ] && [ -f "$$1" ]; \
 	archive=$$1; \
 	mkdir -p "$(PREFIX)"; \

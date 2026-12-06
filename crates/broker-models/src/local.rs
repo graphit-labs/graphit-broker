@@ -26,7 +26,10 @@ use std::{
     io::Read,
     num::{NonZeroU32, NonZeroUsize},
     path::PathBuf,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -85,10 +88,43 @@ pub enum Task {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Device {
     Cpu,
-    Cuda,
+    Vulkan,
     Metal,
-    /// The selected CUDA or Metal device when present, otherwise the CPU.
+    /// The selected Vulkan or Metal GPU when present, otherwise the CPU.
     Auto,
+}
+
+/// The llama.cpp backend a loaded model runs on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Backend {
+    Cpu,
+    Vulkan,
+    Metal,
+}
+impl Backend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Vulkan => "vulkan",
+            Self::Metal => "metal",
+        }
+    }
+    fn code(backend: Option<Self>) -> u8 {
+        match backend {
+            None => 0,
+            Some(Self::Cpu) => 1,
+            Some(Self::Vulkan) => 2,
+            Some(Self::Metal) => 3,
+        }
+    }
+    fn decode(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Cpu),
+            2 => Some(Self::Vulkan),
+            3 => Some(Self::Metal),
+            _ => None,
+        }
+    }
 }
 
 /// A local model and how it runs.
@@ -131,6 +167,7 @@ impl LocalOptions {
             || i32::try_from(self.threads.get()).is_err()
             || (matches!(self.device, Device::Cpu | Device::Metal) && self.device_id != 0)
             || (self.device == Device::Metal && !cfg!(target_os = "macos"))
+            || (self.device == Device::Vulkan && cfg!(target_os = "macos"))
             || self.minimum_bytes > self.maximum_bytes
             || self.idle_timeout.is_zero()
         {
@@ -140,21 +177,91 @@ impl LocalOptions {
     }
 }
 
-/// The process-wide llama.cpp backend, initialized once.
-fn backend() -> Result<&'static LlamaBackend, Error> {
+/// The process-wide llama.cpp engine, initialized once. Builds with runtime-loaded
+/// backends first load the CPU variant that suits this processor and, when the host has a
+/// Vulkan loader and driver, the Vulkan backend; without them inference stays on the CPU.
+fn llama() -> Result<&'static LlamaBackend, Error> {
     static BACKEND: OnceLock<Option<LlamaBackend>> = OnceLock::new();
     BACKEND
         .get_or_init(|| {
             llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default());
-            LlamaBackend::init().ok()
+            #[cfg(feature = "vulkan")]
+            load_backends();
+            let backend = LlamaBackend::init().ok()?;
+            let devices = list_llama_ggml_backend_devices();
+            eprintln!(
+                "llama.cpp devices: {}",
+                devices
+                    .iter()
+                    .map(|d| format!("{} ({}, {})", d.name, d.backend, d.description))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+            devices
+                .iter()
+                .any(|d| matches!(d.device_type, LlamaBackendDeviceType::Cpu))
+                .then_some(backend)
         })
         .as_ref()
         .ok_or(Error::Model("llama.cpp backend initialization failed"))
 }
 
+/// Loads the backend modules: from the package (next to the engine libraries) when it has
+/// them, otherwise from the Cargo build that produced this executable.
+#[cfg(feature = "vulkan")]
+fn load_backends() {
+    use llama_cpp_2::llama_backend::{load_backends, load_backends_from_path};
+    // Symlinked installs resolve to the package; Windows keeps its plain (non-verbatim) path.
+    let packaged = std::env::current_exe()
+        .and_then(|exe| {
+            if cfg!(windows) {
+                Ok(exe)
+            } else {
+                exe.canonicalize()
+            }
+        })
+        .ok()
+        .and_then(|exe| {
+            let dir = exe.parent()?;
+            Some(if cfg!(windows) {
+                dir.to_path_buf()
+            } else {
+                dir.join("graphit-runtime/broker/lib")
+            })
+        })
+        .filter(|dir| dir.to_str().is_some() && has_cpu_backend(dir));
+    match packaged {
+        Some(dir) => load_backends_from_path(&dir),
+        None => load_backends(),
+    }
+}
+
+/// Whether `dir` holds a CPU backend module (`[lib]ggml-cpu-<variant>.so|.dll`).
+#[cfg(feature = "vulkan")]
+fn has_cpu_backend(dir: &std::path::Path) -> bool {
+    let (prefix, suffix) = if cfg!(windows) {
+        ("ggml-cpu-", ".dll")
+    } else {
+        ("libggml-cpu-", ".so")
+    };
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(prefix) && name.ends_with(suffix))
+        })
+    })
+}
+
 struct Loaded {
     model: LlamaModel,
-    gpu: bool,
+    backend: Backend,
+}
+impl Loaded {
+    fn gpu(&self) -> bool {
+        self.backend != Backend::Cpu
+    }
 }
 struct State {
     loaded: Option<Arc<Loaded>>,
@@ -169,6 +276,8 @@ pub struct LocalModel {
     run: Arc<Semaphore>,
     closed: CancellationToken,
     idle: std::sync::Mutex<Option<JoinHandle<()>>>,
+    /// The backend of the resident model ([`Backend::code`]).
+    active: Arc<AtomicU8>,
 }
 impl LocalModel {
     /// Validates the options; the weights load on first use.
@@ -184,6 +293,7 @@ impl LocalModel {
             run: Arc::new(Semaphore::new(1)),
             closed: CancellationToken::new(),
             idle: std::sync::Mutex::new(None),
+            active: Arc::new(AtomicU8::new(0)),
         }))
     }
     pub fn name(&self) -> &str {
@@ -200,6 +310,10 @@ impl LocalModel {
     pub fn stop(&self) {
         self.closed.cancel();
     }
+    /// The backend the resident model runs on; `None` while it is not loaded.
+    pub fn backend(&self) -> Option<Backend> {
+        Backend::decode(self.active.load(Ordering::Relaxed))
+    }
     /// Stops, waits for the running inference and unloads the weights.
     pub async fn shutdown(&self, deadline: Instant) -> Result<(), Error> {
         self.stop();
@@ -209,6 +323,7 @@ impl LocalModel {
         let drained = async {
             let _running = self.run.acquire().await;
             self.state.lock().await.loaded = None;
+            self.active.store(0, Ordering::Relaxed);
         };
         tokio::time::timeout_at(deadline.into(), drained)
             .await
@@ -313,10 +428,12 @@ impl LocalModel {
         }
         self.start_idle_timer();
         let options = self.options.clone();
+        let active = self.active.clone();
         tokio::spawn(async move {
             let loaded = tokio::task::spawn_blocking(move || load(&options))
                 .await
                 .map_err(|_| Error::Model("model load task failed"))??;
+            active.store(Backend::code(Some(loaded.backend)), Ordering::Relaxed);
             let loaded = Arc::new(loaded);
             state.loaded = Some(loaded.clone());
             state.last_used = tokio::time::Instant::now();
@@ -332,6 +449,7 @@ impl LocalModel {
             return;
         }
         let (state, run, closed) = (self.state.clone(), self.run.clone(), self.closed.clone());
+        let active = self.active.clone();
         let (timeout, name) = (self.options.idle_timeout, self.options.name.clone());
         *idle = Some(tokio::spawn(async move {
             loop {
@@ -351,6 +469,7 @@ impl LocalModel {
                 let idle = tokio::time::Instant::now() >= state.last_used + timeout;
                 if state.loaded.is_some() && idle && run.available_permits() > 0 {
                     state.loaded = None;
+                    active.store(0, Ordering::Relaxed);
                     eprintln!("local model unloaded after inactivity: model={name}");
                 }
             }
@@ -380,33 +499,33 @@ fn load(options: &LocalOptions) -> Result<Loaded, Error> {
         return Err(Error::Model("model file outside its bundle"));
     }
     verify(&path, options)?;
-    let backend = backend()?;
+    let engine = llama()?;
     let mut params = LlamaModelParams::default().with_n_gpu_layers(0);
-    let mut gpu = false;
+    let mut backend = Backend::Cpu;
     if options.device != Device::Cpu {
         match select_device(options.device, options.device_id) {
-            Some(index) => {
+            Some((index, gpu)) => {
                 params = params
                     .with_devices(&[index])
                     .map_err(|_| Error::Model("device unavailable"))?
                     .with_split_mode(LlamaSplitMode::None)
                     .with_main_gpu(0)
                     .with_n_gpu_layers(u32::MAX);
-                gpu = true;
+                backend = gpu;
             }
             None if options.device == Device::Auto => {}
             None => return Err(Error::Model("device unavailable")),
         }
     }
-    let model = LlamaModel::load_from_file(backend, &path, &params)
+    let model = LlamaModel::load_from_file(engine, &path, &params)
         .map_err(|_| Error::Model("model load failed"))?;
     check(&model, options.task)?;
     eprintln!(
-        "local model loaded: model={} device={}",
+        "local model loaded: model={} backend={}",
         options.name,
-        if gpu { "gpu" } else { "cpu" }
+        backend.as_str()
     );
-    Ok(Loaded { model, gpu })
+    Ok(Loaded { model, backend })
 }
 
 fn verify(path: &std::path::Path, options: &LocalOptions) -> Result<(), Error> {
@@ -437,22 +556,25 @@ fn verify(path: &std::path::Path, options: &LocalOptions) -> Result<(), Error> {
     Ok(())
 }
 
-/// The `index`-th CUDA or Metal GPU, as a llama.cpp device index.
-fn select_device(device: Device, index: u32) -> Option<usize> {
+/// The `index`-th Vulkan or Metal GPU, as a llama.cpp device index and its backend.
+fn select_device(device: Device, index: u32) -> Option<(usize, Backend)> {
     let mut seen = [0u32; 2];
     for candidate in list_llama_ggml_backend_devices() {
-        if !matches!(candidate.device_type, LlamaBackendDeviceType::Gpu) {
+        if !matches!(
+            candidate.device_type,
+            LlamaBackendDeviceType::Gpu | LlamaBackendDeviceType::IntegratedGpu
+        ) {
             continue;
         }
-        let (slot, kind) = match candidate.backend.as_str() {
-            "CUDA" => (0, Device::Cuda),
-            "Metal" => (1, Device::Metal),
+        let (slot, kind, backend) = match candidate.backend.as_str() {
+            "Vulkan" => (0, Device::Vulkan, Backend::Vulkan),
+            "Metal" => (1, Device::Metal, Backend::Metal),
             _ => continue,
         };
         let position = seen[slot];
         seen[slot] += 1;
         if (device == Device::Auto || device == kind) && position == index {
-            return Some(candidate.index);
+            return Some((candidate.index, backend));
         }
     }
     None
@@ -508,18 +630,18 @@ fn context<'m>(
         .with_embeddings(true)
         .with_pooling_type(pooling)
         .with_attention_type(LlamaAttentionType::NonCausal)
-        .with_flash_attention_policy(if loaded.gpu {
+        .with_flash_attention_policy(if loaded.gpu() {
             llama_cpp_sys_2::LLAMA_FLASH_ATTN_TYPE_ENABLED
         } else {
             flash
         })
         .with_type_k(KvCacheType::F32)
         .with_type_v(KvCacheType::F32)
-        .with_offload_kqv(loaded.gpu)
-        .with_op_offload(loaded.gpu);
+        .with_offload_kqv(loaded.gpu())
+        .with_op_offload(loaded.gpu());
     loaded
         .model
-        .new_context(backend()?, params)
+        .new_context(llama()?, params)
         .map_err(|_| Error::Model("context creation failed"))
 }
 
@@ -724,6 +846,14 @@ mod tests {
         }
     }
     #[test]
+    fn backends_report_their_status_names() {
+        for backend in [Backend::Cpu, Backend::Vulkan, Backend::Metal] {
+            assert_eq!(Backend::decode(Backend::code(Some(backend))), Some(backend));
+        }
+        assert_eq!(Backend::decode(Backend::code(None)), None);
+        assert_eq!(Backend::Vulkan.as_str(), "vulkan");
+    }
+    #[test]
     fn options_are_checked_before_any_load() {
         let root = std::env::temp_dir();
         assert!(LocalModel::new(options(&root)).is_ok());
@@ -755,6 +885,7 @@ mod tests {
         let altered = model.score("q".into(), vec!["d".into()], deadline).await;
         assert_eq!(altered, Err(Error::Model("model digest mismatch")));
         assert!(model.state.lock().await.loaded.is_none());
+        assert_eq!(model.backend(), None);
         assert_eq!(
             model
                 .score("q".into(), vec!["d".into()], Instant::now())

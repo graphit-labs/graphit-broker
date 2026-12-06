@@ -75,15 +75,13 @@ const NOTICES: &[&str] = &[
     "graphit-runtime/licenses/broker/ggml/LICENSE-APACHE",
     "graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp",
 ];
-/// Only packages that carry the CUDA runtime include NVIDIA's license.
-const NVIDIA_NOTICE: &str = "graphit-runtime/licenses/broker/nvidia/LICENSE";
 
 fn install_pair(fixture: &Path, package: &Path, destination: &Path) -> std::process::Output {
     use std::os::unix::fs::PermissionsExt;
     let tools = fixture.join("installer-tools");
     fs::create_dir_all(&tools).unwrap();
     let curl = tools.join("curl");
-    fs::write(&curl, "#!/bin/sh\nset -eu\nfor arg do out=$arg; case $arg in https://*) url=$arg ;; esac; done\ncase $url in *.sha256) cp \"$FIXTURE_SHA\" \"$out\" ;; *.tar.gz) cp \"$FIXTURE_ARCHIVE\" \"$out\" ;; *) exit 44 ;; esac\n").unwrap();
+    fs::write(&curl, "#!/bin/sh\nset -eu\nfor arg do out=$arg; case $arg in https://*) url=$arg ;; esac; done\ncase $url in *.sha256) cp \"$FIXTURE_SHA\" \"$out\" ;; *.tar.xz) cp \"$FIXTURE_ARCHIVE\" \"$out\" ;; *) exit 44 ;; esac\n").unwrap();
     fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
     let platform = if cfg!(target_os = "macos") {
         "darwin-arm64"
@@ -101,7 +99,7 @@ fn install_pair(fixture: &Path, package: &Path, destination: &Path) -> std::proc
         )
         .env(
             "FIXTURE_ARCHIVE",
-            package.join(format!("graphit-broker-{platform}.tar.gz")),
+            package.join(format!("graphit-broker-{platform}.tar.xz")),
         )
         .env(
             "FIXTURE_SHA",
@@ -157,7 +155,7 @@ fn existing_binary_package_preserves_bytes_and_rejects_invalid_inputs() {
         "linux-amd64"
     };
     let basename = format!("graphit-broker-{platform}");
-    let filename = format!("{basename}.tar.gz");
+    let filename = format!("{basename}.tar.xz");
     for (input, output) in [(binary.as_os_str(), &a), (binary.file_name().unwrap(), &b)] {
         let result = package(&[binary_flag, input, output_flag, output.as_os_str()]);
         assert!(
@@ -167,7 +165,8 @@ fn existing_binary_package_preserves_bytes_and_rejects_invalid_inputs() {
         );
         assert_eq!(fs::read_dir(output).unwrap().count(), 2);
         assert!(verify(output, &basename));
-        let decoder = flate2::read::GzDecoder::new(fs::File::open(output.join(&filename)).unwrap());
+        let decoder =
+            liblzma::read::XzDecoder::new(fs::File::open(output.join(&filename)).unwrap());
         let mut tar = tar::Archive::new(decoder);
         let mut entries = tar.entries().unwrap();
         let mut entry = entries.next().unwrap().unwrap();
@@ -209,7 +208,6 @@ fn existing_binary_package_preserves_bytes_and_rejects_invalid_inputs() {
                 );
             }
         }
-        assert!(!payloads.contains_key(&Path::new(&basename).join(NVIDIA_NOTICE)));
         if cfg!(target_os = "linux") {
             let manifest: serde_json::Value = serde_json::from_slice(
                 payloads
@@ -266,8 +264,6 @@ fn existing_binary_package_preserves_bytes_and_rejects_invalid_inputs() {
     for name in NOTICES {
         assert!(installed.join(name).is_file());
     }
-    assert!(!installed.join(NVIDIA_NOTICE).exists());
-    assert!(!installed.join("libggml-cuda.so").exists());
     assert!(
         !package(&[binary_flag, binary.as_os_str(), output_flag, a.as_os_str()])
             .status
@@ -397,7 +393,7 @@ fn native_package_matches_installer_and_preserves_previous_output() {
     };
     let basename = format!("graphit-broker-{platform}");
     let entry = format!("{basename}/graphit-broker");
-    let filename = format!("{basename}.tar.gz");
+    let filename = format!("{basename}.tar.xz");
     for directory in [&a, &b] {
         let result = Command::new(env!("CARGO_BIN_EXE_xtask"))
             .args(["package", "--debug", "--output"])
@@ -413,7 +409,7 @@ fn native_package_matches_installer_and_preserves_previous_output() {
         assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
         assert!(verify(directory, &basename));
         let listing = Command::new("tar")
-            .arg("-tzf")
+            .arg("-tJf")
             .arg(directory.join(&filename))
             .output()
             .unwrap();
@@ -438,7 +434,7 @@ fn native_package_matches_installer_and_preserves_previous_output() {
             )));
         }
         let decoder =
-            flate2::read::GzDecoder::new(fs::File::open(directory.join(&filename)).unwrap());
+            liblzma::read::XzDecoder::new(fs::File::open(directory.join(&filename)).unwrap());
         let mut archive = tar::Archive::new(decoder);
         let mut entries = archive.entries().unwrap();
         let file = entries.next().unwrap().unwrap();
@@ -453,7 +449,7 @@ fn native_package_matches_installer_and_preserves_previous_output() {
         let extract = directory.join("extract");
         fs::create_dir(&extract).unwrap();
         let unpacked = Command::new("tar")
-            .arg("-xzf")
+            .arg("-xJf")
             .arg(directory.join(&filename))
             .arg("-C")
             .arg(&extract)

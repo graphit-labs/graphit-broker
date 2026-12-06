@@ -1,6 +1,7 @@
-//! macOS and Windows runtime manifests. llama.cpp is linked statically there, so the
-//! executable may depend only on operating-system libraries, except the Visual C++
-//! runtime, which Windows packages carry next to the executable.
+//! macOS and Windows runtime manifests. On macOS llama.cpp is linked statically, so the
+//! executable may depend only on operating-system libraries. Windows packages carry, next
+//! to the executable, llama.cpp's DLLs with its runtime-loaded backend modules (CPU variants
+//! and Vulkan) and the Visual C++ runtime; the Vulkan runtime comes with the GPU driver.
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -127,6 +128,27 @@ fn windows_dependencies(file: &Path) -> io::Result<Vec<String>> {
         .map(str::to_ascii_lowercase)
         .collect())
 }
+/// llama.cpp's DLLs: `llama.dll`, `ggml.dll`, `ggml-base.dll` and the backend modules
+/// `ggml-<backend>[-<variant>].dll`.
+fn engine_dll(name: &str) -> bool {
+    name == "llama.dll"
+        || name
+            .strip_prefix("ggml")
+            .and_then(|rest| rest.strip_suffix(".dll"))
+            .is_some_and(|rest| {
+                rest.is_empty()
+                    || rest.strip_prefix('-').is_some_and(|parts| {
+                        parts.split('-').all(|part| {
+                            !part.is_empty()
+                                && part.bytes().all(|b| {
+                                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
+                                })
+                        })
+                    })
+            })
+}
+/// The Vulkan loader, installed with GPU drivers; only the Vulkan backend module imports it.
+const VULKAN_LOADER: &str = "vulkan-1.dll";
 fn vc_runtime(name: &str) -> bool {
     let stem = name.strip_suffix(".dll").unwrap_or(name);
     matches!(
@@ -143,7 +165,12 @@ fn vc_runtime(name: &str) -> bool {
 }
 
 /// Check the staged executable's dependencies and write the platform manifest.
-pub(super) fn prepare(root: &Path, platform: &str, executable: &str) -> io::Result<Vec<PathBuf>> {
+pub(super) fn prepare(
+    root: &Path,
+    platform: &str,
+    executable: &str,
+    runtime: &super::notices::RuntimeInputs,
+) -> io::Result<Vec<PathBuf>> {
     let binary = root.join(executable);
     let mut host = BTreeSet::new();
     let mut libraries = Vec::new();
@@ -169,13 +196,58 @@ pub(super) fn prepare(root: &Path, platform: &str, executable: &str) -> io::Resu
             let crt = std::env::var_os("VCToolsRedistDir")
                 .map(|root| PathBuf::from(root).join("x64").join("Microsoft.VC143.CRT"));
             let mut pending = windows_dependencies(&binary)?;
+            if pending.iter().any(|name| name == VULKAN_LOADER) {
+                return Err(invalid(
+                    "the Broker executable must not import the Vulkan loader",
+                ));
+            }
             let mut retained = BTreeSet::new();
+            // Nothing imports the runtime-loaded backends; they ship explicitly.
+            for module in &runtime.backends {
+                let name = module
+                    .file_name()
+                    .and_then(OsStr::to_str)
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                if !engine_dll(&name) || !retained.insert(name.clone()) {
+                    return Err(invalid(format!(
+                        "unexpected llama.cpp backend module: {name}"
+                    )));
+                }
+                let target = root.join(&name);
+                fs::copy(module, &target)?;
+                pending.extend(windows_dependencies(&target)?);
+                libraries.push(json!({"name": name, "file": name, "sha256": sha256(&target)?}));
+                assets.push(PathBuf::from(&name));
+            }
             while let Some(dependency) = pending.pop() {
                 if WINDOWS_SYSTEM.contains(&dependency.as_str())
                     || dependency.starts_with("api-ms-win-")
                     || dependency.starts_with("ext-ms-win-")
+                    || dependency == VULKAN_LOADER
                 {
                     host.insert(dependency);
+                } else if engine_dll(&dependency) {
+                    if !retained.insert(dependency.clone()) {
+                        continue;
+                    }
+                    let source = runtime
+                        .search
+                        .iter()
+                        .map(|dir| dir.join(&dependency))
+                        .find(|path| path.is_file())
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "llama.cpp DLL {dependency} is outside the selected Cargo build; supply --cargo-artifacts"
+                            ))
+                        })?;
+                    let target = root.join(&dependency);
+                    fs::copy(source, &target)?;
+                    pending.extend(windows_dependencies(&target)?);
+                    libraries.push(
+                        json!({"name": dependency, "file": dependency, "sha256": sha256(&target)?}),
+                    );
+                    assets.push(PathBuf::from(&dependency));
                 } else if vc_runtime(&dependency) {
                     if !retained.insert(dependency.clone()) {
                         continue;
@@ -229,6 +301,29 @@ pub(super) fn prepare(root: &Path, platform: &str, executable: &str) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_dlls_are_named_by_llama_cpp() {
+        for name in [
+            "llama.dll",
+            "ggml.dll",
+            "ggml-base.dll",
+            "ggml-vulkan.dll",
+            "ggml-cpu-x64.dll",
+            "ggml-cpu-alderlake.dll",
+        ] {
+            assert!(engine_dll(name), "{name}");
+        }
+        for name in [
+            "ggml-.dll",
+            "ggml-cpu-.dll",
+            "llama2.dll",
+            "vulkan-1.dll",
+            "ggml-cpu.so",
+        ] {
+            assert!(!engine_dll(name), "{name}");
+        }
+    }
 
     #[test]
     fn only_the_visual_cpp_runtime_is_carried_app_local() {

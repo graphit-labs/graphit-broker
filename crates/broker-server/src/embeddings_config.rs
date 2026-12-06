@@ -296,7 +296,7 @@ pub(super) fn local_model(
     let device_name = upstream.device.as_deref().unwrap_or("cpu");
     let device = match device_name {
         "cpu" => Device::Cpu,
-        "cuda" => Device::Cuda,
+        "vulkan" => Device::Vulkan,
         "metal" => Device::Metal,
         "auto" => Device::Auto,
         _ => return Err(ServerError::Configuration),

@@ -483,7 +483,7 @@ and clients reindex.
 
 Local GGUF models run inside the Broker process on llama.cpp (the `llama-cpp-2` crate). They
 use `model`, `directory`, `manifest_file` and `max_artifact_bytes` (required), plus `device`
-(`cpu` default, `auto`, `cuda`, `metal`), `device_id` (`0`), `threads` (half the logical CPUs),
+(`cpu` default, `auto`, `vulkan`, `metal`), `device_id` (`0`), `threads` (half the logical CPUs),
 `queue_capacity` (`8`), `idle_timeout_seconds` (`300`), `recipe` (derived from the manifest)
 and `manifest_limits` (defaults: 64 KiB manifest, 16 artifacts, 8192 tokens).
 
@@ -503,8 +503,10 @@ and `manifest_limits` (defaults: 64 KiB manifest, 16 artifacts, 8192 tokens).
 - `gguf-bge-reranker-v2-m3` scores each `<s> query </s></s> document </s>` pair through the
   classification head, truncating the longer side first, and applies the manifest's `score`
   transform (`raw_logit` or `sigmoid`).
-- `device: cuda` needs a binary built with the `cuda` feature; `auto` uses the selected GPU
-  when there is one and the CPU otherwise.
+- `device: vulkan` needs a Linux or Windows package (or a build with the `vulkan` feature)
+  and a Vulkan driver; `metal` is macOS only. `auto` uses the selected GPU when there is one
+  and the CPU otherwise. The status page (`models.*.backend`) and the log line
+  `local model loaded: … backend=` name the backend in use.
 
 See [getting started](getting-started.md#local-models-optional) and
 [`examples/local-models.yaml`](../examples/local-models.yaml).

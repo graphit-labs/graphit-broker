@@ -189,7 +189,8 @@ pub fn execute(check: Check) -> io::Result<ExitStatus> {
             "GRAPHIT_BROKER_CONTAINER_PACKAGE",
             package
                 .path()
-                .join("package/graphit-broker-linux-amd64.tar.gz"),
+                .join("package")
+                .join(package::archive_name("linux-amd64")),
         );
     }
     command

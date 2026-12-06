@@ -2,16 +2,18 @@
 
 # Packages the Linux installer archive made by `xtask package` (installer-package/);
 # nothing is compiled here. The archive bundles its runtime libraries in graphit-runtime/,
-# so the base only supplies glibc and CA certificates. Debian 13 (trixie, glibc 2.41) runs
-# releases built on Ubuntu 24.04 (glibc 2.39), the release CI runner.
+# so the base only supplies glibc, CA certificates and the Vulkan loader. Without a Vulkan
+# driver in the container (the NVIDIA Container Toolkit mounts one; Mesa needs
+# mesa-vulkan-drivers and /dev/dri) local models run on the CPU. Debian 13 (trixie, glibc
+# 2.41) runs releases built on Ubuntu 24.04 (glibc 2.39), the release CI runner.
 ARG BASE_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 FROM ${BASE_IMAGE} AS package
-ADD installer-package/graphit-broker-linux-amd64.tar.gz /package/
+ADD installer-package/graphit-broker-linux-amd64.tar.xz /package/
 
 FROM ${BASE_IMAGE}
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates libvulkan1 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 graphit \
     && useradd --uid 10001 --gid graphit --home-dir /home/graphit --create-home --shell /usr/sbin/nologin graphit \

@@ -130,5 +130,6 @@ work around it with cached grants; restore the database.
 | Storage credentials: 503 | STS refused: trust policy, role, region, or policy over 2048 bytes | Route settings and STS logs |
 | Embeddings cache misses after a change | Provider, model, model revision, recipe or dimensions changed | Expected: these start a new cache namespace |
 | Local model fails on first request | Missing or corrupt weights, device unavailable | Bundle files, `device`, GPU runtime |
-| Local model uses CPU on a GPU host | `device` defaults to `cpu` | Set `device: auto` or `cuda` |
-| `device: cuda` fails | Driver or toolkit mismatch, GPU not passed to the container | `nvidia-smi`, `--gpus all`, `device_id` |
+| Local model uses CPU on a GPU host | `device` defaults to `cpu`, or no Vulkan driver is reachable | Set `device: auto` or `vulkan`; the `llama.cpp devices:` log line lists what loaded |
+| `device: vulkan` fails | No Vulkan loader or driver, GPU not passed to the container | `vulkaninfo --summary`, `--device /dev/dri` or `--gpus all` with `NVIDIA_DRIVER_CAPABILITIES` including `graphics`, `device_id` |
+| The process exits with `panicked at` in its log | An internal error: release builds stop on a panic instead of continuing | Run under a restart policy (`--restart unless-stopped`, `Restart=on-failure`); report the logged message |

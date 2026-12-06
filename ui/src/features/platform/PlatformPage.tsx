@@ -166,6 +166,9 @@ function HealthCard({ icon, title, health, children }: { icon: ReactNode; title:
   )
 }
 
+/** Product names of the llama.cpp backends a local model can run on. */
+const BACKEND: Record<string, string> = { cpu: 'CPU', vulkan: 'Vulkan', metal: 'Metal' }
+
 function ModelLine({ label, model }: { label: string; model: Status['models']['embeddings'] }) {
   const { t } = useTranslation()
   return (
@@ -177,6 +180,7 @@ function ModelLine({ label, model }: { label: string; model: Status['models']['e
         <>
           <span className="font-mono text-xs">{model.model}</span>
           {model.local != null && ` · ${model.local ? t('platform.localModel') : t('platform.remoteModel')}`}
+          {model.backend && ` · ${BACKEND[model.backend] ?? model.backend}`}
           {model.status !== 'ok' && ` · ${t(`platform.status.${model.status}`)}`}
         </>
       )}

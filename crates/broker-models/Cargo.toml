@@ -10,9 +10,10 @@ license.workspace = true
 workspace = true
 
 [features]
-# No CUDA virtual memory: the executable does not link the driver (libcuda.so.1 /
-# nvcuda.dll), so CUDA builds also start on hosts without an NVIDIA driver.
-cuda = ["llama-cpp-2/cuda-no-vmm"]
+# GPU inference through llama.cpp's Vulkan backend (Linux, Windows release packages). The
+# engine becomes shared libraries whose backends load at run time: the CPU variant that suits
+# the processor, and Vulkan only when the host has a Vulkan loader and driver.
+vulkan = ["llama-cpp-2/vulkan", "llama-cpp-2/dynamic-backends"]
 
 [dependencies]
 llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "424d1ffe6c1c4212d5da8e6075f473e33e35fb7f", default-features = false }

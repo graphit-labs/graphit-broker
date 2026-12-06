@@ -4,6 +4,10 @@ mod linux;
 mod notices;
 mod platform;
 use flate2::{Compression, GzBuilder};
+use liblzma::{
+    stream::{Check, Stream},
+    write::XzEncoder,
+};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -58,18 +62,60 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
     }
     options.open(path)
 }
+/// The installer archive of a platform. Linux and macOS archives are xz tarballs: xz's
+/// large dictionary also compresses across files, such as the near-identical CPU backend
+/// variants. Windows archives stay gzip, the only compression the `tar.exe` of Windows 10
+/// and Windows Server 2022 reads.
+pub fn archive_name(platform: &str) -> String {
+    let extension = if platform == "windows-amd64" {
+        "tar.gz"
+    } else {
+        "tar.xz"
+    };
+    format!("graphit-broker-{platform}.{extension}")
+}
 fn archive(binary: &Path, directory: &Path, platform: &str, assets: &[PathBuf]) -> io::Result<()> {
     let basename = format!("graphit-broker-{platform}");
-    let name = format!("{basename}.tar.gz");
+    let name = archive_name(platform);
     let file = private_file(&directory.join(&name))?;
     let hashed = Hashed {
         inner: file,
         hash: Sha256::new(),
     };
-    let gzip = GzBuilder::new()
-        .mtime(0)
-        .write(hashed, Compression::default());
-    let mut tar = tar::Builder::new(gzip);
+    let mut completed = if platform == "windows-amd64" {
+        let gzip = GzBuilder::new().mtime(0).write(hashed, Compression::best());
+        tarball(gzip, binary, directory, platform, assets)?.finish()?
+    } else {
+        // Single-threaded `xz -9`: reproducible output, a 64 MiB dictionary.
+        let stream = Stream::new_easy_encoder(9, Check::Crc64).map_err(io::Error::other)?;
+        tarball(
+            XzEncoder::new_stream(hashed, stream),
+            binary,
+            directory,
+            platform,
+            assets,
+        )?
+        .finish()?
+    };
+    completed.flush()?;
+    completed.inner.sync_all()?;
+    let digest = completed.hash.finalize();
+    let mut checksum = private_file(&directory.join(format!("{basename}.sha256")))?;
+    writeln!(checksum, "{digest:x}  {name}")?;
+    checksum.sync_all()?;
+    Ok(())
+}
+/// The archive members: the executable first, then the staged assets, all owned by root
+/// with fixed modes and times.
+fn tarball<W: Write>(
+    output: W,
+    binary: &Path,
+    directory: &Path,
+    platform: &str,
+    assets: &[PathBuf],
+) -> io::Result<W> {
+    let basename = format!("graphit-broker-{platform}");
+    let mut tar = tar::Builder::new(output);
     let mut source = fs::File::open(binary)?;
     let mut header = tar::Header::new_gnu();
     header.set_size(source.metadata()?.len());
@@ -98,15 +144,7 @@ fn archive(binary: &Path, directory: &Path, platform: &str, assets: &[PathBuf]) 
             &mut source,
         )?;
     }
-    let gzip = tar.into_inner()?;
-    let mut completed = gzip.finish()?;
-    completed.flush()?;
-    completed.inner.sync_all()?;
-    let digest = completed.hash.finalize();
-    let mut checksum = private_file(&directory.join(format!("{basename}.sha256")))?;
-    writeln!(checksum, "{digest:x}  {name}")?;
-    checksum.sync_all()?;
-    Ok(())
+    tar.into_inner()
 }
 fn binary_name(platform: &str) -> &'static str {
     if platform == "windows-amd64" {
@@ -122,10 +160,18 @@ fn version(binary: &Path, search: &[PathBuf]) -> io::Result<()> {
         .env_remove("LD_LIBRARY_PATH")
         .env_remove("LD_PRELOAD");
     if !search.is_empty() {
-        command.env(
-            "LD_LIBRARY_PATH",
-            std::env::join_paths(search).map_err(io::Error::other)?,
-        );
+        let paths = std::env::join_paths(search).map_err(io::Error::other)?;
+        if cfg!(windows) {
+            // Windows finds an unpackaged executable's engine DLLs through PATH.
+            let mut path = paths;
+            if let Some(current) = std::env::var_os("PATH") {
+                path.push(";");
+                path.push(current);
+            }
+            command.env("PATH", path);
+        } else {
+            command.env("LD_LIBRARY_PATH", paths);
+        }
     }
     let output = command.output()?;
     if !output.status.success()
@@ -194,16 +240,18 @@ pub fn package(
     } else {
         "native-broker"
     });
-    let binary = match binary {
-        Some(binary) => binary,
+    let receipt = stage.path.join("cargo-artifacts.jsonl");
+    // The receipt names Cargo's own executable; packaging reads the staged copy.
+    let (binary, artifacts, produced) = match binary {
+        Some(binary) => (binary, artifacts, binary.to_path_buf()),
         None => {
-            build::build_native(debug, &built)?;
-            &built
+            let produced = build::build_native(debug, &built, &receipt)?;
+            (built.as_path(), Some(receipt.as_path()), produced)
         }
     };
     let payload = stage.path.join("payload");
     let source = notices::collect(&payload)?;
-    let runtime = notices::runtime_inputs(artifacts, binary, &source.engine_package_id)?;
+    let runtime = notices::runtime_inputs(artifacts, &produced, &source.engine_package_id)?;
     let mut assets = source.notices;
     version(binary, &runtime.search)?;
     // Transform a staged copy only; supplied qualified executables remain intact.
@@ -218,6 +266,7 @@ pub fn package(
             &payload,
             platform,
             binary_name(platform),
+            &runtime,
         )?);
     }
     version(&packaged, &[])?;
@@ -228,6 +277,9 @@ pub fn package(
     }
     if built.exists() {
         fs::remove_file(&built)?;
+    }
+    if receipt.exists() {
+        fs::remove_file(&receipt)?;
     }
     #[cfg(unix)]
     {

@@ -34,12 +34,12 @@ Usage: sh install.sh [OPTIONS]
 Options:
   --install-dir DIRECTORY  Installation directory [default: $HOME/.local/bin]
   --version VERSION        Release tag (vX.Y.Z) [default: latest; env: VERSION]
-  --archive FILE           Local .tar.gz with adjacent .sha256; conflicts with --version
+  --archive FILE           Local .tar.xz with adjacent .sha256; conflicts with --version
   -h, --help               Show this help without downloading or installing
 
 Examples:
   sh install.sh --version v0.1.0
-  sh install.sh --archive graphit-broker-linux-amd64.tar.gz --install-dir ./bin
+  sh install.sh --archive graphit-broker-linux-amd64.tar.xz --install-dir ./bin
 HELP
       exit 0 ;;
     *) usage_error "unknown option" ;;
@@ -55,16 +55,18 @@ case "$(uname -s)-$(uname -m)" in
   *) fail 'unsupported platform (releases support Linux amd64 and macOS arm64; use install.ps1 on Windows amd64)' ;;
 esac
 for tool in tar mktemp; do command -v "$tool" >/dev/null 2>&1 || fail "missing required tool: $tool"; done
+# GNU tar decompresses xz through the xz program; the macOS tar reads xz itself.
+[ "$platform" != linux-amd64 ] || command -v xz >/dev/null 2>&1 || fail 'missing required tool: xz (install xz-utils or xz)'
 if command -v sha256sum >/dev/null 2>&1; then hash_tool=sha256sum
 elif command -v shasum >/dev/null 2>&1; then hash_tool=shasum
 else fail 'SHA-256 verification requires sha256sum or shasum'; fi
 
-archive="graphit-broker-$platform.tar.gz"
+archive="graphit-broker-$platform.tar.xz"
 checksum="graphit-broker-$platform.sha256"
 if [ -n "$archive_path" ]; then
   [ -z "$version" ] || fail '--archive and --version cannot be combined'
-  case "$archive_path" in *.tar.gz) ;; *) fail '--archive requires a .tar.gz release archive' ;; esac
-  [ -s "$archive_path" ] && [ -s "${archive_path%.tar.gz}.sha256" ] || fail 'local archive or adjacent .sha256 is missing'
+  case "$archive_path" in *.tar.xz) ;; *) fail '--archive requires a .tar.xz release archive' ;; esac
+  [ -s "$archive_path" ] && [ -s "${archive_path%.tar.xz}.sha256" ] || fail 'local archive or adjacent .sha256 is missing'
   version='local archive'
 else
   command -v curl >/dev/null 2>&1 || fail 'missing required tool: curl'
@@ -77,7 +79,7 @@ tmp=$(mktemp -d) || fail 'could not create temporary directory'
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 if [ -n "$archive_path" ]; then
   cp "$archive_path" "$tmp/$archive" || fail 'could not stage local archive'
-  cp "${archive_path%.tar.gz}.sha256" "$tmp/$checksum" || fail 'could not stage local checksum'
+  cp "${archive_path%.tar.xz}.sha256" "$tmp/$checksum" || fail 'could not stage local checksum'
 else
   base="https://github.com/$repo/releases/download/$version"
   curl -fL --retry 3 "$base/$archive" -o "$tmp/$archive" || fail "download failed: $archive"
@@ -92,11 +94,11 @@ else actual=$(shasum -a 256 "$tmp/$archive" | awk '{print $1}'); fi
 
 entry="graphit-broker-$platform/graphit-broker"
 root="graphit-broker-$platform"
-tar -tzf "$tmp/$archive" > "$tmp/entries" || fail 'could not list archive'
+tar -tJf "$tmp/$archive" > "$tmp/entries" || fail 'could not list archive'
 grep -Fxq "$entry" "$tmp/entries" || fail 'executable missing from archive'
 while IFS= read -r member; do
   case "$member" in
-    "$entry"|"$root/graphit-runtime/licenses/broker/LICENSE"|"$root/graphit-runtime/licenses/broker/ggml/LICENSE"|"$root/graphit-runtime/licenses/broker/ggml/LICENSE-MIT"|"$root/graphit-runtime/licenses/broker/ggml/LICENSE-APACHE"|"$root/graphit-runtime/licenses/broker/nvidia/LICENSE"|"$root/graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp") ;;
+    "$entry"|"$root/graphit-runtime/licenses/broker/LICENSE"|"$root/graphit-runtime/licenses/broker/ggml/LICENSE"|"$root/graphit-runtime/licenses/broker/ggml/LICENSE-MIT"|"$root/graphit-runtime/licenses/broker/ggml/LICENSE-APACHE"|"$root/graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp") ;;
     "$root/graphit-runtime/broker/linux-libraries.json") [ "$platform" = linux-amd64 ] || fail 'Linux runtime on unsupported platform' ;;
     "$root/graphit-runtime/broker/macos-libraries.json") [ "$platform" = darwin-arm64 ] || fail 'macOS runtime on unsupported platform' ;;
     "$root/graphit-runtime/broker/licenses/darwin-arm64/OpenSSL-LICENSE.txt") [ "$platform" = darwin-arm64 ] || fail 'macOS runtime on unsupported platform' ;;
@@ -115,12 +117,12 @@ while IFS= read -r member; do
   esac
 done < "$tmp/entries"
 [ "$(sort "$tmp/entries" | uniq -d | wc -l)" -eq 0 ] || fail 'duplicate archive member'
-tar -tvzf "$tmp/$archive" > "$tmp/types" || fail 'could not inspect archive'
+tar -tvJf "$tmp/$archive" > "$tmp/types" || fail 'could not inspect archive'
 while IFS= read -r member; do
   case "$member" in -*) ;; *) fail 'archive members must be regular files' ;; esac
 done < "$tmp/types"
 mkdir "$tmp/extracted"
-tar -xzf "$tmp/$archive" -C "$tmp/extracted" || fail 'could not extract archive'
+tar -xJf "$tmp/$archive" -C "$tmp/extracted" || fail 'could not extract archive'
 payload="$tmp/extracted/$root"
 for notice in licenses/broker/LICENSE licenses/broker/ggml/LICENSE licenses/broker/ggml/LICENSE-MIT licenses/broker/ggml/LICENSE-APACHE licenses/broker/ggml/licenses/LICENSE-jsonhpp; do
   [ -s "$payload/graphit-runtime/$notice" ] || fail 'required native license missing'
@@ -130,13 +132,10 @@ if [ "$platform" = linux-amd64 ]; then
   for library in "$payload/graphit-runtime/broker/lib/"*; do
     [ -e "$library" ] || continue
     name=${library##*/}
-    # The Cargo engine license was validated above; the CUDA runtime needs NVIDIA's
-    # license, and OS libraries use distribution copyright files and the GCC notice.
+    # The llama.cpp engine and its backend modules use the Cargo engine license validated
+    # above; OS libraries use distribution copyright files and the GCC notice.
     case "$name" in
-      libllama.so|libggml.so|libggml-base.so|libggml-cpu.so) continue ;;
-      libggml-cuda.so|libcudart.so.12|libcublas.so.12|libcublasLt.so.12|libcudart.so.13|libcublas.so.13|libcublasLt.so.13)
-        [ -s "$payload/graphit-runtime/licenses/broker/nvidia/LICENSE" ] || fail 'required native license missing'
-        continue ;;
+      libllama.so|libggml.so|libggml-*.so) continue ;;
     esac
     [ -s "$payload/graphit-runtime/licenses/broker/linux/$name.copyright" ] &&
       [ -s "$payload/graphit-runtime/licenses/broker/linux/GPL-3" ] || fail 'Linux runtime license missing'

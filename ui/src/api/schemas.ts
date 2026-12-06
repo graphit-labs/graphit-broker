@@ -203,7 +203,14 @@ export type Assignments = z.infer<typeof assignments>
 export const config = z.object({ source: z.string(), restart_required: z.boolean(), yaml: z.string() })
 
 const health = z.enum(['ok', 'error', 'disabled', 'stopped'])
-const model = z.object({ status: health, model: z.string().nullish(), protocol: z.string().nullish(), local: z.boolean().nullish() })
+const model = z.object({
+  status: health,
+  model: z.string().nullish(),
+  protocol: z.string().nullish(),
+  local: z.boolean().nullish(),
+  /** The llama.cpp backend of a loaded local model: cpu, vulkan or metal. */
+  backend: z.string().nullish(),
+})
 export const status = z.object({
   version: z.string(),
   started_at: z.string(),

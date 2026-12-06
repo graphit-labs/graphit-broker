@@ -237,7 +237,7 @@ fn aws_hub_storage_sts_s3_contract() {
 #[test]
 fn native_build_and_package_preserve_artifacts_on_failure() {
     let fixture = package_fixture(
-        "[package]\nname = \"broker-server\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[[bin]]\nname = \"graphit-broker\"\npath = \"src/main.rs\"\n",
+        "[package]\nname = \"broker-server\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[[bin]]\nname = \"graphit-broker\"\npath = \"src/main.rs\"\n[features]\nvulkan = []\n",
     );
     let root = fixture.path();
     let source = root.join("src/main.rs");
@@ -290,8 +290,35 @@ fn native_build_and_package_preserve_artifacts_on_failure() {
             .contains("intentional native build failure")
     );
     fs::write(&source, "fn main() {}\n").unwrap();
-    let invalid_version = runner(root)
+    // A self-built package takes the llama.cpp engine from the same Cargo build.
+    let no_engine = runner(root)
         .args(["package", "--debug", "--output"])
+        .arg(&package_output)
+        .output()
+        .unwrap();
+    assert!(!no_engine.status.success());
+    assert!(!package_output.exists());
+    assert!(
+        String::from_utf8_lossy(&no_engine.stderr)
+            .contains("expected one Cargo llama engine build output")
+    );
+    let unversioned = root.join(if cfg!(windows) {
+        "unversioned.exe"
+    } else {
+        "unversioned"
+    });
+    assert!(
+        runner(root)
+            .args(["build", "--debug", "--output"])
+            .arg(&unversioned)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let invalid_version = runner(root)
+        .args(["package", "--binary"])
+        .arg(&unversioned)
+        .arg("--output")
         .arg(&package_output)
         .output()
         .unwrap();

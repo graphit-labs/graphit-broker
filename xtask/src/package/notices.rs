@@ -104,9 +104,10 @@ pub(super) struct RuntimeInputs {
     /// The `llama-cpp-sys-2` version whose build produced the engine libraries.
     pub(super) engine_version: Option<String>,
     pub(super) engine: Option<PathBuf>,
-    /// The engine was built with CUDA, whose runtime it links statically on Linux.
-    pub(super) cuda: bool,
-    pub(super) toolkit: Option<PathBuf>,
+    /// Backend modules llama.cpp loads at run time (`dynamic-backends` builds): the CPU
+    /// variants and Vulkan. Nothing links them, so packages add them explicitly.
+    pub(super) backends: Vec<PathBuf>,
+    /// Where the engine's shared libraries are, to resolve the unpackaged executable.
     pub(super) search: Vec<PathBuf>,
 }
 pub(super) fn runtime_inputs(
@@ -160,30 +161,23 @@ pub(super) fn runtime_inputs(
             .as_str()
             .ok_or_else(|| io::Error::other("Cargo engine output missing"))?,
     )?;
-    let needs_cuda = builds[0]["linked_libs"].as_array().is_some_and(|libs| {
-        libs.iter()
-            .any(|lib| lib.as_str().is_some_and(|name| name.ends_with("ggml-cuda")))
-    });
-    let toolkit = if needs_cuda {
-        std::env::var_os("CUDA_PATH")
-            .map(fs::canonicalize)
-            .transpose()?
-    } else {
-        None
-    };
-    let mut candidates = vec![engine.join("lib"), engine.join("lib64")];
-    if let Some(toolkit) = &toolkit {
-        candidates.extend([
-            toolkit.join("lib64"),
-            toolkit.join("targets/x86_64-linux/lib"),
-        ]);
-    }
+    let candidates = [engine.join("lib"), engine.join("lib64"), engine.join("bin")];
     let search = candidates.into_iter().filter(|p| p.is_dir()).collect();
+    let module = if cfg!(windows) { ".dll" } else { ".so" };
+    let mut backends = Vec::new();
+    if let Ok(entries) = fs::read_dir(engine.join("backends")) {
+        for entry in entries {
+            let path = entry?.path();
+            if path.is_file() && path.to_string_lossy().ends_with(module) {
+                backends.push(path);
+            }
+        }
+    }
+    backends.sort();
     Ok(RuntimeInputs {
         engine_version: package_id.rsplit_once('@').map(|(_, v)| v.to_owned()),
         engine: Some(engine),
-        cuda: needs_cuda,
-        toolkit,
+        backends,
         search,
     })
 }
@@ -220,8 +214,22 @@ mod tests {
         let selected = runtime_inputs(Some(&receipt), &binary, "selected-llama").unwrap();
         let engine = fs::canonicalize(root.join("engine")).unwrap();
         assert_eq!(selected.search, vec![engine.join("lib")]);
-        assert_eq!(selected.engine, Some(engine));
-        assert!(selected.toolkit.is_none());
+        assert_eq!(selected.engine, Some(engine.clone()));
+        assert!(selected.backends.is_empty());
+        // Runtime-loaded backend modules are recorded; other files are not.
+        fs::create_dir_all(root.join("engine/backends")).unwrap();
+        let module = if cfg!(windows) {
+            "ggml-cpu-x64.dll"
+        } else {
+            "libggml-cpu-x64.so"
+        };
+        fs::write(root.join("engine/backends").join(module), "module").unwrap();
+        fs::write(root.join("engine/backends/notes.txt"), "other").unwrap();
+        let selected = runtime_inputs(Some(&receipt), &binary, "selected-llama").unwrap();
+        assert_eq!(
+            selected.backends,
+            vec![engine.join("backends").join(module)]
+        );
         assert!(runtime_inputs(Some(&receipt), &binary, "other-llama").is_err());
         let mut duplicate = messages.clone();
         duplicate.insert(2, messages[1].clone());

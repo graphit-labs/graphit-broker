@@ -24,18 +24,32 @@ cargo run --locked -p xtask -- build              # release build, writes ./grap
 cargo run --locked -p xtask -- build --debug --output .build/graphit-broker
 ```
 
-`make build` does the same. With the CUDA backend (needs the CUDA toolkit; set `CUDA_PATH`):
+`make build` does the same, with llama.cpp linked statically and CPU-only.
+
+Release packages for Linux and Windows build the `vulkan` feature: llama.cpp becomes shared
+libraries whose backends load at run time, the CPU code in one variant per processor
+generation and the Vulkan backend, which loads only when the host has a Vulkan loader and
+driver. It needs the Vulkan headers and loader, `glslc` and the SPIR-V headers: the LunarG
+Vulkan SDK (`VULKAN_SDK`, what the qualification workflow installs) or, on Ubuntu 24.04,
+`libvulkan-dev glslc spirv-headers`. On Windows build with `CMAKE_GENERATOR=Ninja` and a short
+`CARGO_TARGET_DIR` (the workflow uses `C:\t`): ggml's nested shader-generator project fails
+under MSBuild and passes the path length limit under `target\release\build`.
+`xtask package` builds it on those platforms; to package a separate build, pass its Cargo
+messages so the package takes the engine libraries from that build:
 
 ```sh
-cargo build --release --locked -p broker-server --features cuda --bin graphit-broker \
+cargo build --release --locked -p broker-server --features vulkan --bin graphit-broker \
   --message-format=json-render-diagnostics > .build/artifacts.jsonl
 cargo run --release --locked -p xtask -- package --binary target/release/graphit-broker \
-  --cargo-artifacts .build/artifacts.jsonl --output .build/cuda-package
+  --cargo-artifacts .build/artifacts.jsonl --output .build/installer-package
 ```
 
 ### Packages
 
-`xtask package` writes an installer archive and its `.sha256` into a new directory. The
+`xtask package` writes an installer archive and its `.sha256` into a new directory: an xz
+tarball (`.tar.xz`, `xz -9`) on Linux and macOS, whose large dictionary also compresses
+across the near-identical CPU backend variants, and a gzip tarball (`.tar.gz`) on Windows,
+whose built-in `tar.exe` reads no xz on Windows 10 and Server 2022. The
 archive holds the executable, its non-system runtime libraries under `graphit-runtime/` and
 license notices:
 
@@ -96,7 +110,7 @@ Hooks are declared under `githooks` in `.graphit/project.json` and installed by
   Windows, and the console's lint, type checks, tests and build, failing when the committed
   page differs from the fresh build.
 - **Native qualification** (`qualification.yml`) runs `xtask qualify`, builds the Linux
-  (with CUDA), macOS and Windows packages and tests the installed packages. Run it manually
+  and Windows (with Vulkan) and macOS (with Metal) packages and tests the installed packages. Run it manually
   with `gh workflow run qualification.yml -f platform=linux-amd64` (or `darwin-arm64`,
   `windows-amd64`, `all`).
 - **Release** (`release.yml`) runs on a `vX.Y.Z` tag. It requires qualification for the tagged

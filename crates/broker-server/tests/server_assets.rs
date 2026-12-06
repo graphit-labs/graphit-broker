@@ -202,7 +202,7 @@ fn unix_installer_checks_real_archive_and_preserves_previous_binary() {
         "linux-amd64"
     };
     let entry = format!("graphit-broker-{platform}/graphit-broker");
-    let archive_name = format!("graphit-broker-{platform}.tar.gz");
+    let archive_name = format!("graphit-broker-{platform}.tar.xz");
     let source = root.path().join("source");
     fs::create_dir_all(source.join(format!("graphit-broker-{platform}"))).unwrap();
     fs::copy(env!("CARGO_BIN_EXE_graphit-broker"), source.join(&entry)).unwrap();
@@ -211,7 +211,6 @@ fn unix_installer_checks_real_archive_and_preserves_previous_binary() {
         "graphit-runtime/licenses/broker/ggml/LICENSE",
         "graphit-runtime/licenses/broker/ggml/LICENSE-MIT",
         "graphit-runtime/licenses/broker/ggml/LICENSE-APACHE",
-        "graphit-runtime/licenses/broker/nvidia/LICENSE",
         "graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp",
     ];
     for notice in notices {
@@ -256,7 +255,7 @@ fn unix_installer_checks_real_archive_and_preserves_previous_binary() {
     let archive = root.path().join("archive");
     assert!(
         Command::new("tar")
-            .arg("-czf")
+            .arg("-cJf")
             .arg(&archive)
             .arg("-C")
             .arg(&source)

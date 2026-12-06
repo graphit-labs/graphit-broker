@@ -1,7 +1,7 @@
 //! Native executable build used by contributors and CI.
 use std::{
     env, fs,
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
@@ -60,11 +60,17 @@ fn publish(artifact: &Path, output: &Path) -> io::Result<()> {
 
 // Cargo documents one JSON object per stdout line, including compiler-artifact.executable.
 // Keep diagnostics on stderr and retain/reap the process before any result is published.
-fn artifact(reader: impl BufRead) -> io::Result<PathBuf> {
+// Every message line is also copied to `receipt`, the package's record of the native build.
+fn artifact(reader: impl BufRead, mut receipt: Option<&mut fs::File>) -> io::Result<PathBuf> {
     let mut executable = None;
     let mut invalid = false;
     for line in reader.lines() {
         let line = line?;
+        if let Some(receipt) = receipt.as_deref_mut()
+            && line.starts_with('{')
+        {
+            writeln!(receipt, "{line}")?;
+        }
         if !line.starts_with('{') {
             continue;
         }
@@ -98,7 +104,12 @@ fn artifact(reader: impl BufRead) -> io::Result<PathBuf> {
     executable.ok_or_else(|| io::Error::other("Cargo did not produce the Broker executable"))
 }
 
-fn build_with_target(debug: bool, output: &Path, native: bool) -> io::Result<()> {
+fn build_with_target(
+    debug: bool,
+    output: &Path,
+    native: bool,
+    receipt: Option<&Path>,
+) -> io::Result<PathBuf> {
     let target = env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| "target".into());
@@ -116,13 +127,18 @@ fn build_with_target(debug: bool, output: &Path, native: bool) -> io::Result<()>
     command.arg(&target);
     if native {
         command.args(["--target", "host-tuple"]);
+        // Release packages for Linux and Windows carry the Vulkan GPU backend.
+        if cfg!(any(target_os = "linux", target_os = "windows")) {
+            command.args(["--features", "vulkan"]);
+        }
     }
     if !debug {
         command.arg("--release");
     }
+    let mut receipt = receipt.map(fs::File::create).transpose()?;
     let mut child = command.stdout(Stdio::piped()).spawn()?;
     let captured = match child.stdout.take() {
-        Some(stdout) => artifact(BufReader::new(stdout)),
+        Some(stdout) => artifact(BufReader::new(stdout), receipt.as_mut()),
         None => Err(io::Error::other("Cargo artifact stream unavailable")),
     };
     // Parsing drains stdout. If its I/O failed, dropping the reader closes the pipe;
@@ -131,15 +147,19 @@ fn build_with_target(debug: bool, output: &Path, native: bool) -> io::Result<()>
     if !status.success() {
         return Err(io::Error::other("native Broker build failed"));
     }
-    publish(&captured?, output)
+    let captured = captured?;
+    publish(&captured, output)?;
+    Ok(captured)
 }
 
 pub fn build(debug: bool, output: &Path) -> io::Result<()> {
-    build_with_target(debug, output, false)
+    build_with_target(debug, output, false, None).map(drop)
 }
 
-pub(crate) fn build_native(debug: bool, output: &Path) -> io::Result<()> {
-    build_with_target(debug, output, true)
+/// The release-package build; `receipt` receives Cargo's message stream. Returns the
+/// executable Cargo produced, which `output` copies.
+pub(crate) fn build_native(debug: bool, output: &Path, receipt: &Path) -> io::Result<PathBuf> {
+    build_with_target(debug, output, true, Some(receipt))
 }
 
 #[cfg(test)]
@@ -158,7 +178,7 @@ mod tests {
             "\n"
         );
         assert_eq!(
-            artifact(Cursor::new(input)).unwrap(),
+            artifact(Cursor::new(input), None).unwrap(),
             PathBuf::from("/configured-target/host/debug/graphit-broker")
         );
         for invalid in [
@@ -166,9 +186,9 @@ mod tests {
             "{broken}\n",
             r#"{"reason":"compiler-artifact","target":{"name":"graphit-broker","kind":["bin"]},"executable":null}"#,
         ] {
-            assert!(artifact(Cursor::new(invalid)).is_err());
+            assert!(artifact(Cursor::new(invalid), None).is_err());
         }
         let duplicate = input.to_owned() + input;
-        assert!(artifact(Cursor::new(duplicate)).is_err());
+        assert!(artifact(Cursor::new(duplicate), None).is_err());
     }
 }

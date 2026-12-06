@@ -184,6 +184,13 @@ impl RerankBackend {
     pub fn local_identity(&self) -> Option<&str> {
         matches!(self.inner, Inner::Local(_)).then_some(self.identity.as_str())
     }
+    /// The backend a local model runs on while it is loaded.
+    pub fn local_backend(&self) -> Option<crate::Backend> {
+        match &self.inner {
+            Inner::Local(model) => model.backend(),
+            _ => None,
+        }
+    }
     pub fn closed(&self) -> bool {
         self.closed.is_cancelled()
     }

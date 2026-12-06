@@ -2,4 +2,4 @@
 !Dockerfile
 !docker-entrypoint.sh
 !installer-package/
-!installer-package/graphit-broker-linux-amd64.tar.gz
+!installer-package/graphit-broker-linux-amd64.tar.xz

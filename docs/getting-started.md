@@ -37,8 +37,8 @@ make install PREFIX=$HOME/.local/bin            # build, package and install
 ```
 
 On Windows, enable Git long paths (`git config --global core.longpaths true`) before
-fetching. Add `--features cuda` to a Cargo build to include the CUDA backend; see
-[CONTRIBUTING](../CONTRIBUTING.md).
+fetching. Release packages for Linux and Windows add the Vulkan GPU backend (Cargo feature
+`vulkan`); see [CONTRIBUTING](../CONTRIBUTING.md).
 
 ### Docker
 
@@ -86,8 +86,25 @@ in file-name order as UID 10001; `.sh` files run with `/bin/sh`, other files mus
 executable. A failing hook stops startup. Hooks run on every container start, so make them
 repeatable.
 
-For GPU inference, build a CUDA package, install the NVIDIA Container Toolkit on the host and
-start the container with `--gpus all`.
+The image runs local models on the CPU unless the container can reach a Vulkan driver. It
+carries the Vulkan loader but no driver:
+
+- NVIDIA: install the NVIDIA Container Toolkit and start the container with
+  `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics`; the toolkit mounts the
+  host driver, including its Vulkan driver, into the container.
+- AMD and Intel (Mesa): build an image on top of the release that adds the Mesa Vulkan
+  drivers, and pass the GPU with `--device /dev/dri`:
+
+  ```dockerfile
+  FROM ghcr.io/graphit-labs/graphit-broker:latest
+  USER root
+  RUN apt-get update && apt-get install -y --no-install-recommends mesa-vulkan-drivers \
+      && rm -rf /var/lib/apt/lists/*
+  USER graphit:graphit
+  ```
+
+Then set `upstream.device: auto` (or `vulkan`). The administration console's status page and
+the startup log show the backend a loaded model runs on.
 
 ## Prepare keys and secrets
 
@@ -142,7 +159,10 @@ are verified and loaded on the first uncached request and unloaded after
 [local models](configuration.md#local-models) for how they run.
 
 `upstream.device` is `cpu` by default. `auto` uses a supported GPU when one is available
-and falls back to CPU; `cuda` and `metal` require that backend. `threads` defaults to half
+and falls back to CPU; `vulkan` (Linux and Windows) and `metal` (macOS) require that backend.
+The Linux and Windows packages load the Vulkan backend only when the host has a Vulkan
+loader and driver (installed with the GPU driver); without them the Broker starts normally
+and runs models on the CPU, with the CPU code chosen for the processor at startup. `threads` defaults to half
 the logical CPUs. Changing device or threads does not change the cache identity, so you can
 move a model between CPU and GPU without re-embedding.
 

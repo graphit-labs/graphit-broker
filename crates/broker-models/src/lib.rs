@@ -11,8 +11,8 @@ mod rerank;
 pub use embed::{EmbeddingBackend, GoogleFamily, Outcome, RemoteEmbeddings};
 pub use http::{HttpClient, HttpOptions};
 pub use local::{
-    DOCUMENT_PREFIX, Device, LocalModel, LocalOptions, Precision, QUERY_PREFIX, ScoreTransform,
-    Task,
+    Backend, DOCUMENT_PREFIX, Device, LocalModel, LocalOptions, Precision, QUERY_PREFIX,
+    ScoreTransform, Task,
 };
 pub use manifest::{Manifest, ManifestLimits};
 pub use rerank::{RemoteRerank, RerankBackend, RerankResult};

@@ -13,7 +13,7 @@ name = "graphit-broker"
 path = "src/main.rs"
 
 [features]
-cuda = ["broker-models/cuda"]
+vulkan = ["broker-models/vulkan"]
 
 [dependencies]
 totp-rs = { version = "=6.0.0", default-features = false, features = ["alloc", "otpauth"] }

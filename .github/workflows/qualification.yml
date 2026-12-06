@@ -78,7 +78,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Set up installer and CUDA tooling
+      - name: Set up installer tooling
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -91,6 +91,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential gcc-13 g++-13 cmake llvm libclang-dev libssl-dev pkg-config protobuf-compiler libprotobuf-dev patchelf
           docker info
+      # The Vulkan backend's build inputs (loader, headers, glslc, SPIR-V headers) come from
+      # the pinned LunarG SDK; its SHA-256 is LunarG's published digest.
+      - name: Install the Vulkan SDK for the Vulkan backend build
+        env:
+          VULKAN_SDK_VERSION: 1.4.363.1
+          VULKAN_SDK_SHA256: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
+        run: |
+          archive="$RUNNER_TEMP/vulkan-sdk.tar.xz"
+          curl --fail --location --show-error --silent --retry 3 --output "$archive" \
+            "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/linux/vulkansdk-linux-x86_64-$VULKAN_SDK_VERSION.tar.xz"
+          printf '%s  %s\n' "$VULKAN_SDK_SHA256" "$archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/vulkan-sdk"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/vulkan-sdk" --strip-components=1
+          rm "$archive"
+          echo "VULKAN_SDK=$RUNNER_TEMP/vulkan-sdk/x86_64" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/vulkan-sdk/x86_64/bin" >> "$GITHUB_PATH"
       - name: Identify compiled cache ABI
         id: build-context
         run: |
@@ -102,7 +118,7 @@ jobs:
             rustc -vV
             cargo -vV
             printf '%s\n' "${RUNNER_OS:?}" "${RUNNER_ARCH:?}" "${ImageOS:?}" "${ImageVersion:?}"
-            env | LC_ALL=C sort | sed -n -E '/^(CC|CXX|CFLAGS|CPPFLAGS|CXXFLAGS|LDFLAGS|CC_.*|CXX_.*|CFLAGS_.*|CPPFLAGS_.*|CXXFLAGS_.*|LDFLAGS_.*|RUSTFLAGS|RUSTDOCFLAGS|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_TARGET|CARGO_INCREMENTAL|CARGO_PROFILE_.*|CARGO_TARGET_.*_(RUSTFLAGS|LINKER)|HOST_CC|HOST_CXX|TARGET_CC|TARGET_CXX|CMAKE_.*|GGML_.*|LLAMA_.*|CUDA.*|CUDNN.*|OPENSSL_.*|PKG_CONFIG.*|LIBCLANG_PATH)=/p'
+            env | LC_ALL=C sort | sed -n -E '/^(CC|CXX|CFLAGS|CPPFLAGS|CXXFLAGS|LDFLAGS|CC_.*|CXX_.*|CFLAGS_.*|CPPFLAGS_.*|CXXFLAGS_.*|LDFLAGS_.*|RUSTFLAGS|RUSTDOCFLAGS|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_TARGET|CARGO_INCREMENTAL|CARGO_PROFILE_.*|CARGO_TARGET_.*_(RUSTFLAGS|LINKER)|HOST_CC|HOST_CXX|TARGET_CC|TARGET_CXX|CMAKE_.*|GGML_.*|LLAMA_.*|VULKAN.*|OPENSSL_.*|PKG_CONFIG.*|LIBCLANG_PATH)=/p'
             cmake --version
             cc --version
             c++ --version
@@ -201,26 +217,18 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "true"
         run: cargo run --locked --offline --target host-tuple -p xtask -- hook pre-push
-      - name: Install CUDA compiler for the Cargo backend
-        uses: Jimver/cuda-toolkit@21aaab8dcb4e9329ae86f60cf6586a9ef3effbea # v0.2.32
-        with:
-          cuda: '12.9.1'
-          method: network
-          sub-packages: '["nvcc", "cudart-dev", "cccl"]'
-          non-cuda-sub-packages: '["libcublas-dev"]'
-      - name: Identify CUDA Release cache ABI
-        id: cuda-context
+      - name: Identify Vulkan Release cache ABI
+        id: vulkan-context
         run: |
-          identity=$(mktemp "$RUNNER_TEMP/broker-cuda-abi.XXXXXX")
+          identity=$(mktemp "$RUNNER_TEMP/broker-vulkan-abi.XXXXXX")
           trap 'rm -f "$identity"' EXIT
           {
-            printf '%s\n' '${{ steps.build-context.outputs.abi }}' 'release' 'broker-server/cuda'
-            printf '%s\n' "CMAKE_CUDA_HOST_COMPILER=$(command -v g++-13)" 'CMAKE_CUDA_ARCHITECTURES=75-real;80-real;86-real;89-real;90-virtual'
-            nvcc --version
-            env | LC_ALL=C sort | sed -n -E '/^(CUDA.*|CUDNN.*|CUDACXX|CMAKE_.*|GGML_.*|LLAMA_.*)=/p'
+            printf '%s\n' '${{ steps.build-context.outputs.abi }}' 'release' 'broker-server/vulkan'
+            glslc --version
+            env | LC_ALL=C sort | sed -n -E '/^(VULKAN.*|CMAKE_.*|GGML_.*|LLAMA_.*)=/p'
           } > "$identity"
           printf 'abi=%s\n' "$(git hash-object --stdin < "$identity")" >> "$GITHUB_OUTPUT"
-      - name: Restore compiled CUDA Release artifacts
+      - name: Restore compiled Vulkan Release artifacts
         id: release-cache
         uses: actions/cache/restore@v4
         with:
@@ -234,13 +242,13 @@ jobs:
             graphit-broker/target/release/deps/*.a
             graphit-broker/target/release/deps/graphit_broker-*
             graphit-broker/target/release/graphit-broker
-          key: broker-qualification-release-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-context.outputs.host }}-${{ steps.cuda-context.outputs.abi }}-${{ hashFiles('graphit-broker/Cargo.lock', 'graphit-broker/Cargo.toml', 'graphit-broker/crates/*/Cargo.toml', 'graphit-broker/xtask/Cargo.toml', 'graphit-broker/.cargo/config.toml', 'graphit-broker/.github/workflows/qualification.yml') }}-${{ github.sha }}
-          restore-keys: broker-qualification-release-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-context.outputs.host }}-${{ steps.cuda-context.outputs.abi }}-${{ hashFiles('graphit-broker/Cargo.lock', 'graphit-broker/Cargo.toml', 'graphit-broker/crates/*/Cargo.toml', 'graphit-broker/xtask/Cargo.toml', 'graphit-broker/.cargo/config.toml', 'graphit-broker/.github/workflows/qualification.yml') }}-
-      - name: Build the native Cargo CUDA backend
+          key: broker-qualification-release-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-context.outputs.host }}-${{ steps.vulkan-context.outputs.abi }}-${{ hashFiles('graphit-broker/Cargo.lock', 'graphit-broker/Cargo.toml', 'graphit-broker/crates/*/Cargo.toml', 'graphit-broker/xtask/Cargo.toml', 'graphit-broker/.cargo/config.toml', 'graphit-broker/.github/workflows/qualification.yml') }}-${{ github.sha }}
+          restore-keys: broker-qualification-release-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-context.outputs.host }}-${{ steps.vulkan-context.outputs.abi }}-${{ hashFiles('graphit-broker/Cargo.lock', 'graphit-broker/Cargo.toml', 'graphit-broker/crates/*/Cargo.toml', 'graphit-broker/xtask/Cargo.toml', 'graphit-broker/.cargo/config.toml', 'graphit-broker/.github/workflows/qualification.yml') }}-
+      - name: Build the native Cargo Vulkan backend
         run: |
           mkdir -p .build
-          CMAKE_CUDA_HOST_COMPILER="$(command -v g++-13)" CMAKE_CUDA_ARCHITECTURES='75-real;80-real;86-real;89-real;90-virtual' cargo build --release --locked --offline -p broker-server --features cuda --bin graphit-broker --message-format=json-render-diagnostics > .build/broker-release-artifacts.jsonl
-      - name: Save completed CUDA Release artifacts before qualification
+          cargo build --release --locked --offline -p broker-server --features vulkan --bin graphit-broker --message-format=json-render-diagnostics > .build/broker-release-artifacts.jsonl
+      - name: Save completed Vulkan Release artifacts before qualification
         if: steps.release-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -259,8 +267,8 @@ jobs:
         run: |
           cargo run --release --locked --offline -p xtask -- package --binary target/release/graphit-broker --cargo-artifacts .build/broker-release-artifacts.jsonl --output installer-package
           (cd installer-package && sha256sum -c graphit-broker-linux-amd64.sha256)
-          printf 'GRAPHIT_BROKER_CONTAINER_PACKAGE=%s\n' "$PWD/installer-package/graphit-broker-linux-amd64.tar.gz" >> "$GITHUB_ENV"
-          tar -xzf installer-package/graphit-broker-linux-amd64.tar.gz
+          printf 'GRAPHIT_BROKER_CONTAINER_PACKAGE=%s\n' "$PWD/installer-package/graphit-broker-linux-amd64.tar.xz" >> "$GITHUB_ENV"
+          tar -xJf installer-package/graphit-broker-linux-amd64.tar.xz
           cp -R graphit-broker-linux-amd64/. .
           version="$(./graphit-broker --version)"
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v${version#graphit-broker }" ]; then
@@ -274,7 +282,7 @@ jobs:
           name: graphit-broker-linux-amd64-built
           path: |
             graphit-broker/source.txt
-            graphit-broker/installer-package/graphit-broker-linux-amd64.tar.gz
+            graphit-broker/installer-package/graphit-broker-linux-amd64.tar.xz
             graphit-broker/installer-package/graphit-broker-linux-amd64.sha256
           if-no-files-found: error
           retention-days: 1
@@ -298,7 +306,7 @@ jobs:
             graphit-broker/graphit-broker
             graphit-broker/graphit-runtime/
             graphit-broker/source.txt
-            graphit-broker/installer-package/graphit-broker-linux-amd64.tar.gz
+            graphit-broker/installer-package/graphit-broker-linux-amd64.tar.xz
             graphit-broker/installer-package/graphit-broker-linux-amd64.sha256
           if-no-files-found: error
           retention-days: 1
@@ -347,7 +355,7 @@ jobs:
         run: |
           cargo run --release --locked --offline -p xtask -- package --output installer-package
           (cd installer-package && shasum -a 256 -c graphit-broker-darwin-arm64.sha256)
-          tar -xzf installer-package/graphit-broker-darwin-arm64.tar.gz
+          tar -xJf installer-package/graphit-broker-darwin-arm64.tar.xz
           version="$(./graphit-broker-darwin-arm64/graphit-broker --version)"
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v${version#graphit-broker }" ]; then
             echo "::error::Release tag does not match the native Darwin Broker version."
@@ -360,7 +368,7 @@ jobs:
           cargo test --release --target host-tuple --locked --offline -p broker-server --test server_assets unix_installer_checks_real_archive_and_preserves_previous_binary -- --ignored --exact
       - name: Install and exercise the relocated Darwin package
         run: |
-          sh install.sh --archive installer-package/graphit-broker-darwin-arm64.tar.gz --install-dir .build/installed
+          sh install.sh --archive installer-package/graphit-broker-darwin-arm64.tar.xz --install-dir .build/installed
           mv .build/installed '.build/relocated α'
           env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH PATH=/usr/bin:/bin:/usr/sbin:/sbin '.build/relocated α/graphit-broker' --version
           codesign --verify --strict '.build/relocated α/graphit-broker'
@@ -373,7 +381,7 @@ jobs:
           name: graphit-broker-darwin-arm64-ci
           path: |
             graphit-broker/source.txt
-            graphit-broker/installer-package/graphit-broker-darwin-arm64.tar.gz
+            graphit-broker/installer-package/graphit-broker-darwin-arm64.tar.xz
             graphit-broker/installer-package/graphit-broker-darwin-arm64.sha256
           if-no-files-found: error
           retention-days: 1
@@ -423,6 +431,36 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native dependency installation failed.' }
           "PKG_CONFIG=$vcpkg/installed/x64-windows/tools/pkgconf/pkgconf.exe" >> $env:GITHUB_ENV
           Get-Command dumpbin.exe, node.exe, cmake.exe | Format-Table Name, Source
+      # ggml's Vulkan shader generator is a nested CMake project: under MSBuild its install
+      # step races its configure step and its files pass MAX_PATH under target\release\build.
+      # Ninja orders the steps; C:\t is a junction to the same target directory.
+      - name: Use Ninja and a short Cargo target path
+        run: |
+          choco install ninja --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Ninja installation failed.' }
+          New-Item -ItemType Directory -Force target | Out-Null
+          New-Item -ItemType Junction -Path C:\t -Target (Resolve-Path target).Path | Out-Null
+          "CARGO_TARGET_DIR=C:\t" >> $env:GITHUB_ENV
+          "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
+      - name: Install the Vulkan SDK for the Vulkan backend build
+        env:
+          VULKAN_SDK_VERSION: 1.4.363.1
+          # LunarG's published digest for vulkansdk-windows-X64-1.4.363.1.exe.
+          VULKAN_SDK_SHA256: c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a
+        run: |
+          $name = "vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe"
+          $installer = Join-Path $env:RUNNER_TEMP $name
+          curl.exe --fail --location --silent --show-error --retry 3 -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/$name"
+          if ($LASTEXITCODE -ne 0) { throw 'Vulkan SDK download failed.' }
+          if ((Get-FileHash -Algorithm SHA256 $installer).Hash -ine $env:VULKAN_SDK_SHA256) { throw 'Vulkan SDK digest mismatch.' }
+          $root = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+          $setup = Start-Process -FilePath $installer -ArgumentList @('--root', $root, '--accept-licenses', '--default-answer', '--confirm-command', 'install') -Wait -PassThru -NoNewWindow
+          if ($setup.ExitCode -ne 0) { throw 'Vulkan SDK installation failed.' }
+          Remove-Item -LiteralPath $installer
+          "VULKAN_SDK=$root" >> $env:GITHUB_ENV
+          "$root\Bin" >> $env:GITHUB_PATH
+          & "$root\Bin\glslc.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'glslc unavailable.' }
       - name: Build and verify native Windows installer pair
         run: |
           cargo fetch --locked

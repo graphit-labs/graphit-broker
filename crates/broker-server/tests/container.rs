@@ -207,7 +207,7 @@ async fn broker_native_container_contract() {
         }
         let package = std::env::var_os("GRAPHIT_BROKER_CONTAINER_PACKAGE")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| root.join("installer-package/graphit-broker-linux-amd64.tar.gz"));
+            .unwrap_or_else(|| root.join("installer-package/graphit-broker-linux-amd64.tar.xz"));
         assert!(
             package.is_file(),
             "prepare the real installer package before the container test: xtask package \
@@ -218,7 +218,7 @@ async fn broker_native_container_contract() {
         fs::create_dir(&package_dir).unwrap();
         fs::copy(
             package,
-            package_dir.join("graphit-broker-linux-amd64.tar.gz"),
+            package_dir.join("graphit-broker-linux-amd64.tar.xz"),
         )
         .unwrap();
         success(

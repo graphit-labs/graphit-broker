@@ -1,4 +1,5 @@
-//! Linux loader closure for the Broker installer; glibc and the GPU driver stay on the host.
+//! Linux loader closure for the Broker installer; glibc and the Vulkan loader and driver
+//! stay on the host.
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +19,8 @@ const HOST: &[&str] = &[
     "librt.so.1",
     "libresolv.so.2",
     "libutil.so.1",
-    "libcuda.so.1",
+    // Only the runtime-loaded Vulkan backend links it; hosts without it run on the CPU.
+    "libvulkan.so.1",
 ];
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
@@ -71,7 +73,7 @@ fn dependencies(
     let listing = String::from_utf8(captured.stdout).map_err(io::Error::other)?;
     let mut result = BTreeMap::new();
     for line in listing.lines().map(str::trim) {
-        if line == "libcuda.so.1 => not found" {
+        if line == "libvulkan.so.1 => not found" {
             continue;
         }
         if let Some((name, rest)) = line.split_once(" => ") {
@@ -113,38 +115,18 @@ fn package_provenance(
     soname: &str,
     runtime: &super::notices::RuntimeInputs,
 ) -> io::Result<(serde_json::Value, Vec<PathBuf>)> {
-    let engine = matches!(
-        soname,
-        "libllama.so" | "libggml.so" | "libggml-base.so" | "libggml-cpu.so" | "libggml-cuda.so"
-    );
-    let nvidia = matches!(
-        soname,
-        "libcudart.so.12"
-            | "libcublas.so.12"
-            | "libcublasLt.so.12"
-            | "libcudart.so.13"
-            | "libcublas.so.13"
-            | "libcublasLt.so.13"
-    );
-    if engine || nvidia {
-        let origin = if engine {
-            &runtime.engine
-        } else {
-            &runtime.toolkit
-        };
-        if !origin
+    if engine_library(soname) {
+        if !runtime
+            .engine
             .as_ref()
             .is_some_and(|prefix| source.starts_with(prefix))
         {
             return Err(invalid(
-                "native runtime is outside the selected Cargo build/toolkit; supply --cargo-artifacts and CUDA_PATH",
+                "native engine is outside the selected Cargo build; supply --cargo-artifacts",
             ));
         }
-        let origin = if engine {
-            json!({"kind":"cargo", "package":"llama-cpp-sys-2", "version":runtime.engine_version})
-        } else {
-            json!({"kind":"nvidia", "file": source.file_name().and_then(|s| s.to_str())})
-        };
+        let origin =
+            json!({"kind":"cargo", "package":"llama-cpp-sys-2", "version":runtime.engine_version});
         return Ok((origin, Vec::new()));
     }
 
@@ -189,6 +171,26 @@ fn package_provenance(
     ))
 }
 
+/// llama.cpp's libraries: `libllama.so`, `libggml.so`, `libggml-base.so` and the backend
+/// modules `libggml-<backend>[-<variant>].so`.
+fn engine_library(name: &str) -> bool {
+    name == "libllama.so"
+        || name
+            .strip_prefix("libggml")
+            .and_then(|rest| rest.strip_suffix(".so"))
+            .is_some_and(|rest| {
+                rest.is_empty()
+                    || rest.strip_prefix('-').is_some_and(|parts| {
+                        parts.split('-').all(|part| {
+                            !part.is_empty()
+                                && part.bytes().all(|b| {
+                                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
+                                })
+                        })
+                    })
+            })
+}
+
 pub(super) fn prepare(
     root: &Path,
     original: &Path,
@@ -211,8 +213,27 @@ pub(super) fn prepare(
         ));
     }
     let loader = Path::new(interpreter);
+    // Hosts without a Vulkan loader must still start the Broker; only the runtime-loaded
+    // Vulkan backend may link it.
+    let needed = run("patchelf", &["--print-needed".as_ref(), binary.as_os_str()])?;
+    if needed.lines().any(|line| line.trim() == "libvulkan.so.1") {
+        return Err(invalid(
+            "the Broker executable must not link the Vulkan loader",
+        ));
+    }
     let original = fs::canonicalize(original)?;
     let mut roots = vec![original];
+    // Nothing links the runtime-loaded backends; they and their libraries ship explicitly.
+    for module in &runtime.backends {
+        let name = module.file_name().and_then(OsStr::to_str).unwrap_or("");
+        if !safe_name(name) || !engine_library(name) {
+            return Err(invalid(format!(
+                "unexpected llama.cpp backend module: {name}"
+            )));
+        }
+        roots.push(fs::canonicalize(module)?);
+    }
+    let modules = roots.len();
     roots.extend(
         assets
             .iter()
@@ -220,6 +241,16 @@ pub(super) fn prepare(
             .map(|p| root.join(p)),
     );
     let mut resolved = BTreeMap::new();
+    let mut loadable = BTreeSet::new();
+    for module in &roots[1..modules] {
+        let name = module
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap()
+            .to_owned();
+        loadable.insert(name.clone());
+        resolved.insert(name, module.clone());
+    }
     for file in &roots {
         for (name, source) in dependencies(loader, file, &runtime.search)? {
             if HOST.contains(&name.as_str()) || source.starts_with(root) {
@@ -234,7 +265,8 @@ pub(super) fn prepare(
     }
     fs::create_dir_all(root.join(LIB))?;
     let mut entries = Vec::new();
-    // Validation after patching uses the staged executable, not its input.
+    // Validation after patching uses the staged files, not their inputs.
+    roots.truncate(1);
     roots[0] = binary.to_path_buf();
     let mut records = Vec::new();
     let mut glibc = BTreeSet::new();
@@ -244,8 +276,15 @@ pub(super) fn prepare(
         let (provenance, notices) = package_provenance(root, &source, &name, runtime)?;
         entries.extend(notices);
         fs::copy(&source, &target)?;
+        if engine_library(&name) {
+            // CMake's Release build keeps the symbol tables; loading needs only the
+            // dynamic symbols. Distribution libraries arrive stripped.
+            run("strip", &["--strip-unneeded".as_ref(), target.as_os_str()])?;
+        }
+        // Backend modules are loaded by path and have no SONAME.
         let soname = run("patchelf", &["--print-soname".as_ref(), target.as_os_str()])?;
-        if soname.trim() != name {
+        let expected = if loadable.contains(&name) { "" } else { &name };
+        if soname.trim() != expected {
             return Err(invalid("Linux runtime SONAME mismatch"));
         }
         run(
@@ -262,20 +301,10 @@ pub(super) fn prepare(
         roots.push(target);
         entries.push(relative);
     }
-    if runtime.cuda
-        || records
-            .iter()
-            .any(|record| record["distribution"]["kind"] == "nvidia")
+    if records
+        .iter()
+        .any(|record| record["distribution"]["source_package"].is_string())
     {
-        // The CUDA runtime (static or shared) is redistributed under NVIDIA's license;
-        // toolkit installs made from individual packages carry no EULA of their own.
-        entries.push(copy_notice(
-            root,
-            "graphit-runtime/licenses/broker/nvidia/LICENSE",
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("licenses/NVIDIA-CUDA-LICENSE"),
-        )?);
-    }
-    if !records.is_empty() {
         // Debian GCC runtime copyright refers to the full GPL text here.
         entries.push(copy_notice(
             root,
@@ -325,52 +354,69 @@ mod tests {
     use crate::package::notices::RuntimeInputs;
 
     #[test]
-    fn cuda_12_and_13_provenance_uses_only_the_selected_toolkit() {
-        let fixture = tempfile::tempdir().unwrap();
-        let toolkit = fixture.path().join("toolkit");
-        let runtime = RuntimeInputs {
-            toolkit: Some(toolkit.clone()),
-            ..RuntimeInputs::default()
-        };
-        for major in [12, 13] {
-            for library in ["libcudart", "libcublas", "libcublasLt"] {
-                let soname = format!("{library}.so.{major}");
-                let source = toolkit.join("lib64").join(&soname);
-                let (origin, notices) =
-                    package_provenance(fixture.path(), &source, &soname, &runtime).unwrap();
-                assert_eq!(origin, json!({"kind":"nvidia", "file":soname}));
-                assert!(notices.is_empty());
-            }
+    fn engine_libraries_and_backend_modules_are_named_by_llama_cpp() {
+        for name in [
+            "libllama.so",
+            "libggml.so",
+            "libggml-base.so",
+            "libggml-vulkan.so",
+            "libggml-cpu-x64.so",
+            "libggml-cpu-sapphirerapids.so",
+        ] {
+            assert!(engine_library(name), "{name}");
+        }
+        for name in [
+            "libggml-.so",
+            "libggml--cpu.so",
+            "libggml-cpu-.so",
+            "libggml-Vulkan.so",
+            "libggml-cpu.so.1",
+            "libvulkan.so.1",
+            "libstdc++.so.6",
+        ] {
+            assert!(!engine_library(name), "{name}");
         }
     }
 
     #[test]
-    fn cuda_provenance_rejects_missing_or_unrelated_toolkit_even_inside_engine() {
+    fn engine_provenance_requires_the_selected_cargo_build() {
         let fixture = tempfile::tempdir().unwrap();
-        let toolkit = fixture.path().join("toolkit");
         let engine = fixture.path().join("engine");
-        for major in [12, 13] {
-            for library in ["libcudart", "libcublas", "libcublasLt"] {
-                let soname = format!("{library}.so.{major}");
-                for selected in [None, Some(toolkit.clone())] {
-                    let runtime = RuntimeInputs {
-                        engine: Some(engine.clone()),
-                        toolkit: selected,
-                        ..RuntimeInputs::default()
-                    };
-                    for source in [
-                        engine.join(&soname),
-                        fixture.path().join("toolkit-unrelated").join(&soname),
-                    ] {
-                        let error = package_provenance(fixture.path(), &source, &soname, &runtime)
-                            .unwrap_err();
-                        assert!(
-                            error
-                                .to_string()
-                                .contains("outside the selected Cargo build/toolkit")
-                        );
-                    }
-                }
+        let selected = RuntimeInputs {
+            engine: Some(engine.clone()),
+            engine_version: Some("0.1.161".into()),
+            ..RuntimeInputs::default()
+        };
+        for name in [
+            "libggml-base.so",
+            "libggml-vulkan.so",
+            "libggml-cpu-haswell.so",
+        ] {
+            let (origin, notices) = package_provenance(
+                fixture.path(),
+                &engine.join("backends").join(name),
+                name,
+                &selected,
+            )
+            .unwrap();
+            assert_eq!(
+                origin,
+                json!({"kind":"cargo", "package":"llama-cpp-sys-2", "version":"0.1.161"})
+            );
+            assert!(notices.is_empty());
+            for runtime in [&selected, &RuntimeInputs::default()] {
+                let error = package_provenance(
+                    fixture.path(),
+                    &fixture.path().join("elsewhere").join(name),
+                    name,
+                    runtime,
+                )
+                .unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("outside the selected Cargo build")
+                );
             }
         }
     }

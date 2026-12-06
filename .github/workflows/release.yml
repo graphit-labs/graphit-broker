@@ -176,7 +176,8 @@ jobs:
               if any(not value or record[key] != value for key, value in expected.items()):
                   raise SystemExit(f"Source, version or platform mismatch: {platform}")
               package = root / "installer-package"
-              archive_name = f"graphit-broker-{platform}.tar.gz"
+              compression = "gz" if platform == "windows-amd64" else "xz"
+              archive_name = f"graphit-broker-{platform}.tar.{compression}"
               archive = package / archive_name
               with archive.open("rb") as payload:
                   digest = hashlib.file_digest(payload, "sha256").hexdigest()
@@ -191,9 +192,7 @@ jobs:
                   "graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp",
               )}
               if platform == "linux-amd64":
-                  # The Linux release is the CUDA build, which carries the NVIDIA runtime.
                   required.add(prefix + "graphit-runtime/broker/linux-libraries.json")
-                  required.add(prefix + "graphit-runtime/licenses/broker/nvidia/LICENSE")
               platform_manifest = None
               if platform != "linux-amd64":
                   platform_manifest = prefix + "graphit-runtime/broker/" + ("macos" if platform == "darwin-arm64" else "windows") + "-libraries.json"
@@ -203,7 +202,7 @@ jobs:
               digests = {}
               runtime_manifest = None
               linux_libraries = set()
-              with tarfile.open(archive, "r:gz") as contents:
+              with tarfile.open(archive, f"r:{compression}") as contents:
                   for member in contents:
                       mode = 0o755 if member.name == prefix + executable else 0o644
                       runtime = member.name.removeprefix(prefix)
@@ -230,12 +229,8 @@ jobs:
               if not required <= seen:
                   raise SystemExit(f"Required installer files missing: {platform}")
               for library in linux_libraries:
-                  if re.fullmatch(r"lib(?:llama|ggml(?:-base|-cpu)?)\.so", library):
-                      continue  # Covered by the required Cargo notices above.
-                  if re.fullmatch(r"libggml-cuda\.so|lib(?:cudart|cublas|cublasLt)\.so\.(?:12|13)", library):
-                      if prefix + "graphit-runtime/licenses/broker/nvidia/LICENSE" not in seen:
-                          raise SystemExit(f"NVIDIA runtime notice missing: {platform}")
-                      continue
+                  if re.fullmatch(r"lib(?:llama|ggml(?:-[a-z0-9_]+)*)\.so", library):
+                      continue  # The llama.cpp engine and backends: the required Cargo notices above.
                   if prefix + "graphit-runtime/licenses/broker/linux/" + library + ".copyright" not in seen or prefix + "graphit-runtime/licenses/broker/linux/GPL-3" not in seen:
                       raise SystemExit(f"Linux runtime notice missing: {platform}")
               if platform_manifest:
@@ -265,9 +260,9 @@ jobs:
           response="$(mktemp)"
           trap 'rm -f "$response"' EXIT
           assets=(
-            release-assets/linux-amd64/installer-package/graphit-broker-linux-amd64.tar.gz
+            release-assets/linux-amd64/installer-package/graphit-broker-linux-amd64.tar.xz
             release-assets/linux-amd64/installer-package/graphit-broker-linux-amd64.sha256
-            release-assets/darwin-arm64/installer-package/graphit-broker-darwin-arm64.tar.gz
+            release-assets/darwin-arm64/installer-package/graphit-broker-darwin-arm64.tar.xz
             release-assets/darwin-arm64/installer-package/graphit-broker-darwin-arm64.sha256
             release-assets/windows-amd64/installer-package/graphit-broker-windows-amd64.tar.gz
             release-assets/windows-amd64/installer-package/graphit-broker-windows-amd64.sha256

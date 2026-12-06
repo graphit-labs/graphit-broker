@@ -16,13 +16,12 @@ REPO = Path(__file__).resolve().parents[1]
 CPU = ["graphit-broker", "graphit-runtime/licenses/broker/LICENSE",
        "graphit-runtime/licenses/broker/ggml/LICENSE", "graphit-runtime/licenses/broker/ggml/LICENSE-MIT", "graphit-runtime/licenses/broker/ggml/LICENSE-APACHE",
        "graphit-runtime/licenses/broker/ggml/licenses/LICENSE-jsonhpp"]
-NVIDIA = "graphit-runtime/licenses/broker/nvidia/LICENSE"
-LINUX = [NVIDIA, "graphit-runtime/broker/linux-libraries.json", "graphit-runtime/broker/lib/libstdc++.so.6",
+LINUX = ["graphit-runtime/broker/linux-libraries.json", "graphit-runtime/broker/lib/libstdc++.so.6",
          "graphit-runtime/broker/lib/libgcc_s.so.1", "graphit-runtime/licenses/broker/linux/libstdc++.so.6.copyright",
          "graphit-runtime/licenses/broker/linux/libgcc_s.so.1.copyright", "graphit-runtime/licenses/broker/linux/GPL-3"] + [
     "graphit-runtime/broker/lib/" + name for name in
-    ["libllama.so", "libggml.so", "libggml-base.so", "libggml-cpu.so", "libggml-cuda.so",
-     "libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"]]
+    ["libllama.so", "libggml.so", "libggml-base.so", "libggml-cpu-x64.so", "libggml-cpu-haswell.so",
+     "libggml-vulkan.so"]]
 
 
 
@@ -89,10 +88,7 @@ class Installer(unittest.TestCase):
     def test_local_archive_and_make_install_use_the_same_validated_payload(self):
         self.install_case(local=True)
 
-    def test_cuda_13_local_archive_keeps_notices_and_installation_boundaries(self):
-        self.install_case(local=True, cuda_major=13)
-
-    def install_case(self, local, cuda_major=12):
+    def install_case(self, local):
         with tempfile.TemporaryDirectory(prefix="broker-install-") as directory:
             root = Path(directory)
             tools = root / "tools"
@@ -109,7 +105,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$url" in
-  *.tar.gz) cp "$FIXTURE_ARCHIVE" "$output" ;;
+  *.tar.xz) cp "$FIXTURE_ARCHIVE" "$output" ;;
   *.sha256) cp "$FIXTURE_CHECKSUM" "$output" ;;
   *) exit 1 ;;
 esac
@@ -125,17 +121,17 @@ esac
             other_runtime = destination / "graphit-runtime/lib/unrelated.so"
             other_runtime.parent.mkdir(parents=True)
             other_runtime.write_text("keep")
-            archive = root / "graphit-broker-linux-amd64.tar.gz"
+            archive = root / "graphit-broker-linux-amd64.tar.xz"
             checksum = root / "graphit-broker-linux-amd64.sha256"
             environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
                                FIXTURE_ARCHIVE=str(archive), FIXTURE_CHECKSUM=str(checksum))
             environment.pop("VERSION", None)
-            for index, invalid in enumerate([None, "digest", "missing-notice", "missing-engine-notice", "missing-nvidia-notice", None]):
-                with tarfile.open(archive, "w:gz") as output:
-                    for name in CPU + [name.replace(".so.12", f".so.{cuda_major}") for name in LINUX]:
+            for index, invalid in enumerate([None, "digest", "missing-notice", "missing-engine-notice", "missing-gcc-notice", None]):
+                with tarfile.open(archive, "w:xz") as output:
+                    for name in CPU + LINUX:
                         missing = {"missing-notice": CPU[-1],
                                    "missing-engine-notice": "graphit-runtime/licenses/broker/ggml/LICENSE-MIT",
-                                   "missing-nvidia-notice": "graphit-runtime/licenses/broker/nvidia/LICENSE"}
+                                   "missing-gcc-notice": "graphit-runtime/licenses/broker/linux/GPL-3"}
                         if name == missing.get(invalid):
                             continue
                         data = f"release {index}: {name}\n".encode()
@@ -152,7 +148,8 @@ esac
                                         env=environment, capture_output=True, text=True)
                 if invalid:
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("SHA-256 mismatch" if invalid == "digest" else "required native license missing", result.stderr)
+                    expected = {"digest": "SHA-256 mismatch", "missing-gcc-notice": "Linux runtime license missing"}
+                    self.assertIn(expected.get(invalid, "required native license missing"), result.stderr)
                     self.assertEqual(before, {path.relative_to(destination): path.read_bytes()
                                             for path in destination.rglob("*") if path.is_file()})
                     continue
@@ -176,7 +173,7 @@ esac
 for arg do output=$arg; done
 mkdir -p "$(dirname "$output")"
 mkdir "$output"
-cp "$FIXTURE_ARCHIVE" "$output/graphit-broker-linux-amd64.tar.gz"
+cp "$FIXTURE_ARCHIVE" "$output/graphit-broker-linux-amd64.tar.xz"
 cp "$FIXTURE_CHECKSUM" "$output/graphit-broker-linux-amd64.sha256"
 printf '%s' "$output" > "$FIXTURE_PACKAGE_RECORD"
 """)
@@ -207,13 +204,13 @@ esac
 for arg do output=$arg; done
 mkdir -p "$(dirname "$output")"
 mkdir "$output"
-printf 'controlled package input' > "$output/graphit-broker-linux-amd64.tar.gz"
+printf 'controlled package input' > "$output/graphit-broker-linux-amd64.tar.xz"
 """)
             (tools / "docker").write_text("""#!/bin/sh
 set -eu
 [ "$1 $2 $3" = 'build -t graphit-broker:dev' ]
 context=$4
-for file in Dockerfile .dockerignore docker-entrypoint.sh installer-package/graphit-broker-linux-amd64.tar.gz; do
+for file in Dockerfile .dockerignore docker-entrypoint.sh installer-package/graphit-broker-linux-amd64.tar.xz; do
   [ -s "$context/$file" ]
 done
 printf '%s' "$context" > "$FIXTURE_CONTEXT_RECORD"
@@ -327,20 +324,14 @@ function Invoke-RestMethod { throw 'Offline fixture attempted discovery.' }
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("This qualification requires native Windows.", result.stdout + result.stderr)
 
-    def test_release_validator_accepts_complete_cpu_and_rejects_invalid_layouts(self):
-        self.release_validator_case(cuda_major=12)
-
-    def test_release_validator_cuda_13_retains_license_and_layout_rejections(self):
-        self.release_validator_case(cuda_major=13)
-
-    def release_validator_case(self, cuda_major):
+    def test_release_validator_accepts_complete_packages_and_rejects_invalid_layouts(self):
         workflow = (REPO / ".github/workflows/release.yml").read_text()
         step = workflow.split("- name: Verify every native pair before release mutation", 1)[1]
         code = textwrap.dedent(step.split("python3 - <<'PY'\n", 1)[1].split("          PY\n", 1)[0])
         with tempfile.TemporaryDirectory(prefix="broker-release-contract-") as directory:
             root = Path(directory)
             environment = dict(os.environ, BROKER_COMMIT="broker-fixture", GITHUB_REF_NAME="v1.2.0")
-            for issue in [None, "missing-notice", "missing-nvidia-notice", "unknown", "escape",
+            for issue in [None, "missing-notice", "missing-gcc-notice", "unknown", "escape",
                           "duplicate", "symlink", "wrong-mode", "wrong-platform",
                           "windows-missing-dll", "windows-missing-notice", "windows-digest", "windows-case-duplicate", "macos-manifest"]:
                 for platform in ["linux-amd64", "darwin-arm64", "windows-amd64"]:
@@ -348,12 +339,14 @@ function Invoke-RestMethod { throw 'Offline fixture attempted discovery.' }
                     package.mkdir(parents=True, exist_ok=True)
                     (package.parent / "source.txt").write_text(
                         f"broker_commit=broker-fixture\nplatform={platform}\nversion=1.2.0\n")
-                    archive = package / f"graphit-broker-{platform}.tar.gz"
+                    compression = "gz" if platform == "windows-amd64" else "xz"
+                    archive = package / f"graphit-broker-{platform}.tar.{compression}"
                     executable = "graphit-broker.exe" if platform == "windows-amd64" else "graphit-broker"
                     names = [executable] + CPU[1:]
-                    if platform == "linux-amd64": names += [name.replace(".so.12", f".so.{cuda_major}") for name in LINUX]
+                    if platform == "linux-amd64": names += LINUX
                     elif platform == "darwin-arm64": names += ["graphit-runtime/broker/macos-libraries.json", "graphit-runtime/broker/lib/libcrypto.3.dylib", "graphit-runtime/broker/licenses/darwin-arm64/OpenSSL-LICENSE.txt"]
-                    else: names += ["graphit-runtime/broker/windows-libraries.json", "vcruntime140.dll", "msvcp140.dll", "graphit-runtime/broker/licenses/windows-amd64/Microsoft-VC-REDIST-NOTICE.txt"]
+                    else: names += ["graphit-runtime/broker/windows-libraries.json", "vcruntime140.dll", "msvcp140.dll", "graphit-runtime/broker/licenses/windows-amd64/Microsoft-VC-REDIST-NOTICE.txt",
+                                    "llama.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu-x64.dll", "ggml-cpu-haswell.dll", "ggml-vulkan.dll"]
                     payloads = {name: b"controlled release fixture\n" for name in names}
                     if platform != "linux-amd64":
                         manifest_name = "graphit-runtime/broker/" + ("macos" if platform == "darwin-arm64" else "windows") + "-libraries.json"
@@ -364,7 +357,7 @@ function Invoke-RestMethod { throw 'Offline fixture attempted discovery.' }
                     affected = platform == "linux-amd64"
                     if affected:
                         if issue == "missing-notice": names.remove(CPU[-1])
-                        if issue == "missing-nvidia-notice": names.remove(NVIDIA)
+                        if issue == "missing-gcc-notice": names.remove("graphit-runtime/licenses/broker/linux/GPL-3")
                         if issue == "unknown": names += ["unrecognized.so"]
                         if issue == "escape": names += ["../outside"]
                         if issue == "duplicate": names += [CPU[-1]]
@@ -373,7 +366,7 @@ function Invoke-RestMethod { throw 'Offline fixture attempted discovery.' }
                         if issue == "windows-missing-notice": names.remove("graphit-runtime/broker/licenses/windows-amd64/Microsoft-VC-REDIST-NOTICE.txt")
                         if issue == "windows-digest": payloads[executable] = b"wrong executable"
                         if issue == "windows-case-duplicate": names += ["VCRUNTIME140.dll"]
-                    with tarfile.open(archive, "w:gz") as output:
+                    with tarfile.open(archive, f"w:{compression}") as output:
                         for name in names:
                             selected = "darwin-arm64" if affected and issue == "wrong-platform" else platform
                             entry = tarfile.TarInfo(f"graphit-broker-{selected}/" + name)
@@ -394,9 +387,9 @@ function Invoke-RestMethod { throw 'Offline fixture attempted discovery.' }
 
     def test_container_copies_the_complete_installer_payload(self):
         dockerfile = (REPO / "Dockerfile").read_text()
-        self.assertIn("ADD installer-package/graphit-broker-linux-amd64.tar.gz /package/", dockerfile)
+        self.assertIn("ADD installer-package/graphit-broker-linux-amd64.tar.xz /package/", dockerfile)
         self.assertIn("/package/graphit-broker-linux-amd64/ /usr/local/bin/", dockerfile)
-        self.assertIn("!installer-package/graphit-broker-linux-amd64.tar.gz", (REPO / ".dockerignore").read_text())
+        self.assertIn("!installer-package/graphit-broker-linux-amd64.tar.xz", (REPO / ".dockerignore").read_text())
 
 
 if __name__ == "__main__":

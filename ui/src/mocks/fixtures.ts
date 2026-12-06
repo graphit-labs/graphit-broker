@@ -127,7 +127,7 @@ export function status(): Status {
     database: { status: 'ok', engine: 'postgres', latency_ms: 3 },
     storage: { status: 'ok', routes: ['archive', 'primary'], default_route: 'primary' },
     models: {
-      embeddings: { status: 'ok', model: 'embeddinggemma-300m', protocol: 'graphit', local: true },
+      embeddings: { status: 'ok', model: 'embeddinggemma-300m', protocol: 'graphit', local: true, backend: 'vulkan' },
       rerank: { status: 'disabled' },
     },
     realtime: { status: 'ok' },

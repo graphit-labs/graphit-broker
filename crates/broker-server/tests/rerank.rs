@@ -100,8 +100,11 @@ fn config(
     private(&path, &serde_json::to_vec(&value).unwrap());
     (path, issuer)
 }
+/// The Broker under test: `GRAPHIT_TEST_BROKER_BINARY` (an installed package) or this build.
 fn command(path: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_graphit-broker"));
+    let binary = std::env::var_os("GRAPHIT_TEST_BROKER_BINARY")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_graphit-broker").into());
+    let mut command = Command::new(binary);
     command.kill_on_drop(true);
     command.env("GRAPHIT_GLOBAL_DIR", path.parent().unwrap().join("global"));
     command
@@ -543,9 +546,20 @@ fn private_model_bundle(root: &std::path::Path, source: &std::path::Path) -> std
     bundle
 }
 
+/// `upstream.device` of the GGUF tests: `GRAPHIT_TEST_MODEL_DEVICE` (`vulkan`, `auto`, ...) or `cpu`.
+fn model_device() -> String {
+    std::env::var("GRAPHIT_TEST_MODEL_DEVICE").unwrap_or_else(|_| "cpu".into())
+}
+
+/// `request_timeout` of the GGUF tests: `GRAPHIT_TEST_MODEL_REQUEST_TIMEOUT` or `30s`. A software
+/// Vulkan driver (lavapipe) needs minutes for the first embedding batch.
+fn model_request_timeout() -> String {
+    std::env::var("GRAPHIT_TEST_MODEL_REQUEST_TIMEOUT").unwrap_or_else(|_| "30s".into())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs GRAPHIT_TEST_RERANK_BUNDLE GGUF weights"]
-async fn compiled_rerank_gguf_cpu_manifest_sdk_and_load_on_first_request() {
+async fn compiled_rerank_gguf_manifest_sdk_and_load_on_first_request() {
     let source_bundle = std::fs::canonicalize(
         std::env::var_os("GRAPHIT_TEST_RERANK_BUNDLE").expect("explicit verified BGE GGUF bundle"),
     )
@@ -559,9 +573,9 @@ async fn compiled_rerank_gguf_cpu_manifest_sdk_and_load_on_first_request() {
     let address = address();
     let (path, issuer) = config(root.path(), address, None, "http://127.0.0.1:1/unused");
     let mut prepared: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    prepared["services"]["rerank"]["request_timeout"] = json!("30s");
+    prepared["services"]["rerank"]["request_timeout"] = json!(model_request_timeout());
     prepared["database"]["startup_timeout"] = json!("60s");
-    prepared["services"]["rerank"]["upstream"] = json!({"protocol":"gguf-bge-reranker-v2-m3","model":"bge-reranker-v2-m3","directory":bundle,"manifest_file":manifest_path,"max_artifact_bytes":1200000000u64,"threads":2,"queue_capacity":2,"device":"cpu","device_id":0,
+    prepared["services"]["rerank"]["upstream"] = json!({"protocol":"gguf-bge-reranker-v2-m3","model":"bge-reranker-v2-m3","directory":bundle,"manifest_file":manifest_path,"max_artifact_bytes":1200000000u64,"threads":2,"queue_capacity":2,"device":model_device(),"device_id":0,
         "manifest_limits":{"max_manifest_bytes":8192,"max_artifacts":8,"max_role_bytes":64,"max_relative_path_bytes":256,"max_id_bytes":128,"max_revision_bytes":128,"max_dimension":768,"max_tokens":8192}});
     prepared["services"]["rerank"]["upstream"]["idle_timeout_seconds"] = json!(1);
     // Invalid declarations fail before loading weights or opening the listener.
@@ -667,7 +681,7 @@ async fn compiled_rerank_gguf_cpu_manifest_sdk_and_load_on_first_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs GRAPHIT_TEST_GEMMA_BUNDLE GGUF weights"]
-async fn compiled_embeddings_gguf_cpu_sdk_cache_and_authority() {
+async fn compiled_embeddings_gguf_sdk_cache_and_authority() {
     let source_bundle = std::fs::canonicalize(
         std::env::var_os("GRAPHIT_TEST_GEMMA_BUNDLE").expect("explicit verified Gemma GGUF bundle"),
     )
@@ -683,13 +697,13 @@ async fn compiled_embeddings_gguf_cpu_sdk_cache_and_authority() {
     prepared["services"]["rerank"] = json!({"enabled":false});
     prepared["database"]["startup_timeout"] = json!("60s");
     let embedding = &mut prepared["services"]["embeddings"];
-    embedding["request_timeout"] = json!("30s");
+    embedding["request_timeout"] = json!(model_request_timeout());
     embedding["dimensions"] = json!(768);
     embedding["max_input_bytes"] = json!(65536);
     embedding["request_body_bytes"] = json!(131072);
     embedding["response_body_bytes"] = json!(65536);
     embedding["vector_json_bytes"] = json!(65536);
-    embedding["upstream"] = json!({"protocol":"gguf-embeddinggemma2","model":"embeddinggemma2","directory":bundle,"manifest_file":bundle.join("model.json"),"max_artifact_bytes":600000000u64,"threads":2,"queue_capacity":2,"device":"cpu",
+    embedding["upstream"] = json!({"protocol":"gguf-embeddinggemma2","model":"embeddinggemma2","directory":bundle,"manifest_file":bundle.join("model.json"),"max_artifact_bytes":600000000u64,"threads":2,"queue_capacity":2,"device":model_device(),
         "manifest_limits":{"max_manifest_bytes":8192,"max_artifacts":8,"max_role_bytes":64,"max_relative_path_bytes":256,"max_id_bytes":128,"max_revision_bytes":128,"max_dimension":768,"max_tokens":8192}});
     prepared["services"]["embeddings"]["upstream"]["idle_timeout_seconds"] = json!(1);
     private(&path, &serde_json::to_vec(&prepared).unwrap());
