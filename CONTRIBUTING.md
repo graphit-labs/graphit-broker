@@ -30,8 +30,9 @@ Release packages for Linux and Windows build the `vulkan` feature: llama.cpp bec
 libraries whose backends load at run time, the CPU code in one variant per processor
 generation and the Vulkan backend, which loads only when the host has a Vulkan loader and
 driver. It needs the Vulkan headers and loader, `glslc` and the SPIR-V headers: the LunarG
-Vulkan SDK (`VULKAN_SDK`, what the qualification workflow installs) or, on Ubuntu 24.04,
-`libvulkan-dev glslc spirv-headers`. On Windows build with `CMAKE_GENERATOR=Ninja` and a short
+Vulkan SDK (`VULKAN_SDK`, what the qualification workflow installs; on Linux add the distribution's
+`libvulkan-dev`, as the SDK tarball has no loader) or, on Ubuntu 24.04, `libvulkan-dev glslc
+spirv-headers`. On Windows build with `CMAKE_GENERATOR=Ninja` and a short
 `CARGO_TARGET_DIR` (the workflow uses `C:\t`): ggml's nested shader-generator project fails
 under MSBuild and passes the path length limit under `target\release\build`.
 `xtask package` builds it on those platforms; to package a separate build, pass its Cargo
