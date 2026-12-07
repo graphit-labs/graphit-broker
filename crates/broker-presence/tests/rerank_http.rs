@@ -64,8 +64,12 @@ async fn upstream(State(s): State<Arc<PeerState>>, Json(body): Json<Value>) -> J
     assert!(body.get("model").is_none());
     s.hits.fetch_add(1, Ordering::SeqCst);
     if s.hold.load(Ordering::SeqCst) {
+        // Wait for a release sent after this request was seen as entered. The test releases
+        // with `notify_waiters`, so a release meant for a request the Broker already dropped
+        // leaves nothing behind for a later one.
+        let released = s.release.notified();
         s.entered.notify_one();
-        s.release.notified().await;
+        released.await;
     }
     if s.malformed.swap(false, Ordering::SeqCst) {
         return Json(
@@ -321,7 +325,7 @@ async fn revocation_applies_to_the_next_request() {
         } else {
             grants(&f, "embeddings", "authenticated");
         }
-        p.state.release.notify_one();
+        p.state.release.notify_waiters();
         let reply = request.await.unwrap();
         assert_eq!(reply.status.as_u16(), 200, "{}", reply.json());
         assert_eq!(reply.headers["x-graphit-cache"], "MISS");
@@ -443,7 +447,7 @@ async fn initial_authentication_expiry_http_drop_and_backend_stop_do_not_publish
         .unwrap();
     error(&expired, 401, "unauthenticated");
     p.state.hold.store(false, Ordering::SeqCst);
-    p.state.release.notify_one();
+    p.state.release.notify_waiters();
     f.db()
         .execute(
             "UPDATE local_tokens SET expires_at=?1 WHERE token_id='alice'",
@@ -469,7 +473,7 @@ async fn initial_authentication_expiry_http_drop_and_backend_stop_do_not_publish
         // The actual HTTP service future is dropped here; its request cancellation guard runs.
     }
     p.state.hold.store(false, Ordering::SeqCst);
-    p.state.release.notify_one();
+    p.state.release.notify_waiters();
     let reply = send(&server, Some(&auth), dropped_body).await;
     assert_eq!(reply.status.as_u16(), 200, "{}", reply.json());
     assert_eq!(reply.headers["x-graphit-cache"], "MISS");
@@ -486,7 +490,7 @@ async fn initial_authentication_expiry_http_drop_and_backend_stop_do_not_publish
         .unwrap();
     backend.stop();
     error(&pending.await.unwrap(), 503, "upstream_failed");
-    p.state.release.notify_one();
+    p.state.release.notify_waiters();
     assert_eq!(p.hits(), 5);
     drop(service);
     Arc::try_unwrap(server).ok().unwrap().close().await;
