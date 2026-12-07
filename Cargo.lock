@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "broker-control"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "backon",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "broker-models"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "http",
  "llama-cpp-2",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "broker-now-wire"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "broker-presence"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "broker-security"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -963,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "broker-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "broker-storage"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "aws-config",
@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "broker-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "broker-test-support",
  "rusqlite",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "broker-test-support"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5551,7 +5551,7 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "flate2",

@@ -20,7 +20,7 @@ Options:
   -Help                  Show this help without downloading or installing
 
 Examples:
-  ./install.ps1 -Version v0.2.0
+  ./install.ps1 -Version v0.3.0
   ./install.ps1 -Archive ./graphit-broker-windows-amd64.tar.gz -InstallDir ./bin
 '@
     return
