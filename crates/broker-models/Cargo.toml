@@ -21,7 +21,7 @@ llama-cpp-sys-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "42
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
 http = "=1.5.0"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.151", features = ["raw_value"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
 sha2 = "=0.11.0"
 url = "=2.5.9"
 tokio = { version = "=1.53.3", default-features = false, features = ["rt", "time", "sync", "macros"] }
