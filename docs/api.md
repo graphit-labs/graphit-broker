@@ -288,16 +288,20 @@ entries are listed, in the administrator's order, and the list is empty when non
 ```json
 {"v":1,"artifacts":[
   {"producer":"01ARZ3NDEKTSV4RRFFQ69G5FAV","artifact_type":"skill","id":"code-review","version":"latest","exact":false},
-  {"producer":"01ARZ3NDEKTSV4RRFFQ69G5FAV","artifact_type":"hook","id":"secrets.pre-commit","version":"2.1","exact":false}
+  {"producer":"01ARZ3NDEKTSV4RRFFQ69G5FAV","artifact_type":"hook","id":"secrets.pre-commit.md","version":"2.1","exact":false}
 ]}
 ```
 
 `producer` is the publishing project's ULID. `artifact_type` is one of `skill`, `command`,
-`workflow`, `agent`, `rule`, `mcp`, `ast`, `knowledge`, `language`, `power` or `hook` (an
-executable git hook `<name>.<event>` installed under `.graphit/hooks/`). `version` is `latest`,
-a release line `MAJOR` or `MAJOR.MINOR`, or, when `exact` is `true`, one concrete version.
-Graphit Code installs and updates these on every `graphit init` and `graphit sync` and refuses
-to remove them.
+`workflow`, `agent`, `rule`, `mcp`, `ast`, `knowledge`, `language`, `power` (a set of other
+artifacts installed together, from its `POWER.json`) or `hook` (a git hook installed under
+`.graphit/hooks/`, whose ID ends in `<name>.<event>.sh`, a shell script, or `<name>.<event>.md`,
+instructions the client's default agent checks each change against; any other hook ID is
+refused). `version` is `latest`, a release line `MAJOR` or `MAJOR.MINOR`, or, when `exact` is
+`true`, one concrete version. Graphit Code installs and updates these on every `graphit init`
+and `graphit sync` and refuses to remove them; a required power keeps its members installed the
+same way. When an entry is no longer required, clients stop protecting the artifact but leave it
+installed.
 
 ## Repository indexing
 

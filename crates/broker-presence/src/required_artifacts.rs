@@ -27,6 +27,58 @@ const ARTIFACT_TYPES: [&str; 11] = [
     "hook",
 ];
 
+/// Git hook events a `hook` artifact may be named for (Graphit Code's `git_hooks::Event`).
+const GIT_EVENTS: [&str; 28] = [
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+];
+
+/// A hook artifact's file name, the ID's last part: `<name>.<event>.sh` (a shell script) or
+/// `<name>.<event>.md` (instructions the client's default agent checks). Events that speak a
+/// protocol with Git take no `.md` hook.
+fn valid_hook(id: &str) -> bool {
+    let file = id.rsplit('/').next().unwrap_or(id);
+    let Some((rest, runner)) = file.rsplit_once('.') else {
+        return false;
+    };
+    let Some((name, event)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    !name.is_empty()
+        && GIT_EVENTS.contains(&event)
+        && match runner {
+            "sh" => true,
+            "md" => !matches!(event, "proc-receive" | "fsmonitor-watchman"),
+            _ => false,
+        }
+}
+
 /// The stored list, in the administrator's order.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,6 +174,12 @@ impl StoredDocument for Document {
                     "id must be a Hub artifact name: /-separated components without \\ < > : \" | ? *, control characters, surrounding spaces, a trailing dot or reserved device names",
                 ));
             }
+            if entry.artifact_type == "hook" && !valid_hook(&entry.id) {
+                return Err(invalid(
+                    index,
+                    "a hook id ends in <name>.<event>.sh or <name>.<event>.md, with a Git hook event such as pre-commit",
+                ));
+            }
             valid_version(&entry.version, entry.exact)
                 .map_err(|message| invalid(index, message))?;
             if !seen.insert((&entry.producer, &entry.artifact_type, &entry.id)) {
@@ -189,7 +247,7 @@ mod tests {
         let stored = document(vec![
             entry("zeta", "latest", false, true),
             entry("alpha", "1.2.3", true, false),
-            json!({"producer":PRODUCER,"artifact_type":"hook","id":"lint.pre-commit","version":"2","exact":false,"enabled":true}),
+            json!({"producer":PRODUCER,"artifact_type":"hook","id":"lint.pre-commit.sh","version":"2","exact":false,"enabled":true}),
             entry("beta", "1.4", false, true),
         ]);
         stored.validate().unwrap();
@@ -197,7 +255,7 @@ mod tests {
             stored.projection(),
             json!({"v":1,"artifacts":[
                 {"producer":PRODUCER,"artifact_type":"skill","id":"zeta","version":"latest","exact":false},
-                {"producer":PRODUCER,"artifact_type":"hook","id":"lint.pre-commit","version":"2","exact":false},
+                {"producer":PRODUCER,"artifact_type":"hook","id":"lint.pre-commit.sh","version":"2","exact":false},
                 {"producer":PRODUCER,"artifact_type":"skill","id":"beta","version":"1.4","exact":false},
             ]})
         );
@@ -221,6 +279,16 @@ mod tests {
             rejected(vec![entry("ok", "1", false, true), kind])
                 .contains("artifact 2: artifact_type")
         );
+        for id in [
+            "lint.pre-commit",
+            "lint.nope.sh",
+            "a/x.pre-commit.txt",
+            "x.proc-receive.md",
+        ] {
+            let mut hook = entry(id, "1", false, true);
+            hook["artifact_type"] = json!("hook");
+            assert!(rejected(vec![hook]).contains("a hook id ends in"), "{id:?}");
+        }
         for id in ["", "a//b", "a/", "con", "x.", "a|b", " a", "a\u{7}"] {
             assert!(
                 rejected(vec![entry(id, "latest", false, true)]).contains("id must"),

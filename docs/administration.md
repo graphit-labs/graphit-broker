@@ -166,7 +166,7 @@ Each row names one artifact:
 | Column | Meaning |
 |---|---|
 | Producer | The ULID of the Hub project that publishes the artifact |
-| Type | `skill`, `command`, `workflow`, `agent`, `rule`, `mcp`, `ast`, `knowledge`, `language`, `power` or `hook`. A `hook` is an executable git hook named `<name>.<event>` (for example `secrets.pre-commit`) that clients install under `.graphit/hooks/` |
+| Type | `skill`, `command`, `workflow`, `agent`, `rule`, `mcp`, `ast`, `knowledge`, `language`, `power` or `hook`. A `power` installs a set of other artifacts together, and its members stay installed with it. A `hook` is a git hook that clients install under `.graphit/hooks/`; its ID ends in `<name>.<event>.sh` (a shell script, for example `lint.pre-commit.sh`) or `<name>.<event>.md` (instructions the client's default agent checks each change against, for example `secrets.pre-commit.md`) |
 | Artifact ID | The artifact's Hub name: `/`-separated parts, each a valid Hub name (no `\ < > : " \| ? *`, control characters, surrounding spaces, trailing dot or reserved names such as `CON`) |
 | Version | `latest`; a release line `MAJOR` or `MAJOR.MINOR` (the newest stable release in it); or, with **Exact** on, one concrete version such as `2.1.3`. `latest` is never exact |
 | Exact | The version is a concrete version, not a release line |

@@ -25,7 +25,7 @@ describe('required artifacts', () => {
     await user.type(screen.getByLabelText('Producer, row 4'), PROJECT.broker)
     await user.click(screen.getByRole('combobox', { name: 'Type, row 4' }))
     await user.click(await screen.findByRole('option', { name: 'hook' }))
-    await user.type(screen.getByLabelText('Artifact ID, row 4'), 'lint.pre-push')
+    await user.type(screen.getByLabelText('Artifact ID, row 4'), 'lint.pre-push.sh')
     await user.clear(screen.getByLabelText('Version, row 4'))
     await user.type(screen.getByLabelText('Version, row 4'), '3.1')
     await user.click(screen.getByRole('button', { name: 'Move row 4 up' }))
@@ -37,7 +37,7 @@ describe('required artifacts', () => {
     await waitFor(() => expect(screen.queryByText('Unsaved')).not.toBeInTheDocument())
     expect(sent!.artifacts).toEqual([
       { producer: PROJECT.code, artifact_type: 'skill', id: 'code-review', version: 'latest', exact: false, enabled: false },
-      { producer: PROJECT.broker, artifact_type: 'hook', id: 'lint.pre-push', version: '3.1', exact: false, enabled: true },
+      { producer: PROJECT.broker, artifact_type: 'hook', id: 'lint.pre-push.sh', version: '3.1', exact: false, enabled: true },
       { producer: PROJECT.docs, artifact_type: 'rule', id: 'style/writing', version: '2.3.1', exact: true, enabled: false },
     ])
     server.events.removeAllListeners()
@@ -74,6 +74,9 @@ describe('required artifacts', () => {
     expect(check({ version: '2.1.3', exact: true }).version).toBeUndefined()
     expect(check({ version: 'Latest', exact: true }).version).toBe('latestExact')
     expect(check({ version: '1 2', exact: true }).version).toBe('version')
+    const hook = (id: string) => problems([{ ...row, artifact_type: 'hook', id }])[0]!.id
+    for (const id of ['lint.pre-commit', 'lint.nope.sh', 'team/x.pre-commit.txt', 'x.proc-receive.md']) expect(hook(id), id).toBe('hookId')
+    for (const id of ['team/lint.pre-commit.sh', 'review.pre-push.md', 'x.proc-receive.sh']) expect(hook(id), id).toBeUndefined()
     expect(problems([row, { ...row, version: '2', enabled: false }])[1]!.duplicate).toBe(true)
     expect(problems([row, { ...row, artifact_type: 'rule' }])[1]!.duplicate).toBeUndefined()
   })

@@ -171,7 +171,7 @@ async fn required_artifacts_are_edited_by_admins_and_served_to_clients(backend: 
     let document = json!({"artifacts":[
         {"producer":PRODUCER,"artifact_type":"skill","id":"review","version":"latest","exact":false,"enabled":true},
         {"producer":PRODUCER,"artifact_type":"rule","id":"team/style","version":"1.2.3","exact":true,"enabled":false},
-        {"producer":PRODUCER,"artifact_type":"hook","id":"lint.pre-commit","version":"2.1","exact":false,"enabled":true},
+        {"producer":PRODUCER,"artifact_type":"hook","id":"lint.pre-commit.sh","version":"2.1","exact":false,"enabled":true},
     ]});
     let reply = call(
         &base,
@@ -216,7 +216,7 @@ async fn required_artifacts_are_edited_by_admins_and_served_to_clients(backend: 
         reply.body,
         json!({"v":1,"artifacts":[
             {"producer":PRODUCER,"artifact_type":"skill","id":"review","version":"latest","exact":false},
-            {"producer":PRODUCER,"artifact_type":"hook","id":"lint.pre-commit","version":"2.1","exact":false},
+            {"producer":PRODUCER,"artifact_type":"hook","id":"lint.pre-commit.sh","version":"2.1","exact":false},
         ]})
     );
     // A bearer is not an admin cookie.

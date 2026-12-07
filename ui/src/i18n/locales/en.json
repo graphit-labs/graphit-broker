@@ -808,7 +808,8 @@
       "id": "Use the artifact's Hub name: parts separated by /, without spaces at the ends, a trailing dot, \\ < > : \" | ? * or reserved names such as CON.",
       "version": "Use latest, 2 or 2.1, or turn on Exact for a concrete version.",
       "latestExact": "latest can't be exact. Turn off Exact or give a concrete version.",
-      "duplicate": "This producer, type and ID is already listed above."
+      "duplicate": "This producer, type and ID is already listed above.",
+      "hookId": "A hook's ID ends in <name>.<event>.sh (a shell script) or <name>.<event>.md (instructions the agent checks), with a Git event such as pre-commit."
     },
     "empty": {
       "title": "No required artifacts",

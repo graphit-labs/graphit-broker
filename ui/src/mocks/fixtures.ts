@@ -123,7 +123,7 @@ export const instructions: Instructions = {
 export const requiredArtifacts: RequiredArtifacts = {
   artifacts: [
     { producer: PROJECT.code, artifact_type: 'skill', id: 'code-review', version: 'latest', exact: false, enabled: true },
-    { producer: PROJECT.code, artifact_type: 'hook', id: 'secrets.pre-commit', version: '1', exact: false, enabled: true },
+    { producer: PROJECT.code, artifact_type: 'hook', id: 'secrets.pre-commit.md', version: '1', exact: false, enabled: true },
     { producer: PROJECT.docs, artifact_type: 'rule', id: 'style/writing', version: '2.3.1', exact: true, enabled: false },
   ],
 }
