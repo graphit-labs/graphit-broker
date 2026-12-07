@@ -27,13 +27,13 @@ Every signed-in identity has the built-in `user` role. Further roles come from:
 |---|---|---|---|
 | `session.read` | yes | yes | Read your own console session |
 | `projects.read` | yes | yes | List the projects your grants cover |
-| `configuration.read` | | yes | Read the redacted configuration, read agent instructions |
+| `configuration.read` | | yes | Read the redacted configuration, agent instructions and required artifacts |
 | `grants.read`, `grants.write` | | yes | Read and change resource grants |
 | `roles.read`, `roles.write` | | yes | Read and change roles and assignments |
 | `users.read`, `users.write` | | yes | Read and change local users, MFA and service credentials |
 
 Built-in roles cannot be changed or deleted. Custom roles pick any set of these actions.
-Editing agent instructions needs the `admin` role. The last explicitly assigned
+Editing agent instructions or required artifacts needs the `admin` role. The last explicitly assigned
 administrator cannot be removed.
 
 ## Resource grants

@@ -219,6 +219,7 @@ be omitted. Keys marked "optional" turn a feature on when present.
 | `shutdown_timeout` | `15s` | Drain budget after SIGTERM/SIGINT |
 | `body_bytes` | 4 MiB | Default request body cap |
 | `instruction_overrides_file` | `agent-instructions.json` | Where the console stores agent-instruction overrides |
+| `required_artifacts_file` | `required-artifacts.json` | Where the console stores the [required Hub artifacts](administration.md#required-artifacts) |
 
 ### `database`
 

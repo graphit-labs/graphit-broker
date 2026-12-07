@@ -176,7 +176,7 @@ pub fn branch_artifact_id(branch: &str) -> String {
     format!("branch/{}", components.join("/"))
 }
 /// The Hub's artifact-name rule for one path component.
-fn hub_name(value: &str) -> bool {
+pub fn hub_name(value: &str) -> bool {
     if value.is_empty()
         || value.trim() != value
         || value.len() > 255

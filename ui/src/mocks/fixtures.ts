@@ -1,4 +1,4 @@
-import type { ApiTokens, Assignments, Branch, GrantRule, IndexingJob, Instructions, LocalUser, Repository, Status, Workers } from '@/api/schemas'
+import type { ApiTokens, Assignments, Branch, GrantRule, IndexingJob, Instructions, LocalUser, Repository, RequiredArtifacts, Status, Workers } from '@/api/schemas'
 import { PRESETS } from '@/lib/access'
 
 /*
@@ -118,6 +118,14 @@ export const instructions: Instructions = {
     'policy/mandates/task-coordinator.md': { enabled: true, markdown: '# Task coordination\n\nAlways link work to a task session.\n' },
     'roles/scout.md': { enabled: false, markdown: '# Scout\n\nPrefer Memory before reading files.\n' },
   },
+}
+
+export const requiredArtifacts: RequiredArtifacts = {
+  artifacts: [
+    { producer: PROJECT.code, artifact_type: 'skill', id: 'code-review', version: 'latest', exact: false, enabled: true },
+    { producer: PROJECT.code, artifact_type: 'hook', id: 'secrets.pre-commit', version: '1', exact: false, enabled: true },
+    { producer: PROJECT.docs, artifact_type: 'rule', id: 'style/writing', version: '2.3.1', exact: true, enabled: false },
+  ],
 }
 
 export function status(): Status {

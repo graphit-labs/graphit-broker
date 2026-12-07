@@ -5,6 +5,7 @@ server:
   public_url: https://broker.example.test
   # Optional writable path for overrides edited in the administration console.
   # instruction_overrides_file: agent-instructions.json
+  # required_artifacts_file: required-artifacts.json
 database:
   # `backend: mysql` (MySQL 8 or MariaDB) takes the same keys, usually with port 3306.
   # `backend: sqlite` uses one private file instead; see examples/health-only.yaml.

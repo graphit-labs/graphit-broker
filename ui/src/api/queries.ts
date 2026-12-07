@@ -170,7 +170,7 @@ export const useSaveRole = () =>
   useRbacWrite(({ name, permissions }: { name: string; permissions: string[] }) => send('PUT', `${s.API}/roles/${enc(name)}`, { permissions }, s.empty))
 export const useDeleteRole = () => useRbacWrite((name: string) => send('DELETE', `${s.API}/roles/${enc(name)}`, undefined, s.empty))
 
-// ── Platform & instructions ─────────────────────────────────────────────────
+// ── Platform, instructions & required artifacts ─────────────────────────────
 
 export function useStatus() {
   return useQuery({ queryKey: ['status'], queryFn: ({ signal }) => get(`${s.API}/status`, s.status, signal), refetchInterval: 30_000 })
@@ -189,6 +189,18 @@ export function useSaveInstructions() {
   return useMutation({
     mutationFn: (doc: s.Instructions) => send('PUT', `${s.API}/agent-instructions`, doc, s.instructions),
     onSuccess: (doc) => client.setQueryData(['instructions'], doc),
+  })
+}
+
+export function useRequiredArtifacts() {
+  return useQuery({ queryKey: ['required-artifacts'], queryFn: ({ signal }) => get(`${s.API}/required-artifacts`, s.requiredArtifacts, signal) })
+}
+
+export function useSaveRequiredArtifacts() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (doc: s.RequiredArtifacts) => send('PUT', `${s.API}/required-artifacts`, doc, s.requiredArtifacts),
+    onSuccess: (doc) => client.setQueryData(['required-artifacts'], doc),
   })
 }
 

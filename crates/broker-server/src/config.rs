@@ -614,6 +614,7 @@ pub(crate) struct Server {
     pub address: SocketAddr,
     public_url: String,
     instruction_overrides_file: Option<PathBuf>,
+    required_artifacts_file: Option<PathBuf>,
     #[serde(default = "read_timeout")]
     read_timeout: Budget,
     #[serde(default = "write_timeout")]
@@ -1214,6 +1215,7 @@ pub struct PreparedConfig {
     pub(crate) rerank: Option<rerank_config::PreparedRerank>,
     pub(crate) configuration_yaml: Option<String>,
     pub(crate) instruction_overrides_file: PathBuf,
+    pub(crate) required_artifacts_file: PathBuf,
     pub(crate) indexing: Option<PreparedIndexing>,
 }
 impl PreparedConfig {
@@ -1725,6 +1727,13 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
             .clone()
             .unwrap_or_else(|| "agent-instructions.json".into()),
     )?;
+    let required_artifacts_file = resolve(
+        base,
+        server
+            .required_artifacts_file
+            .clone()
+            .unwrap_or_else(|| "required-artifacts.json".into()),
+    )?;
     let mut prepared = PreparedConfig {
         server,
         database,
@@ -1750,6 +1759,7 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
         rerank,
         configuration_yaml: None,
         instruction_overrides_file,
+        required_artifacts_file,
         indexing,
     };
     if let Some(view) = configuration_view {

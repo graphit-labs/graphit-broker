@@ -260,6 +260,23 @@ export type Status = z.infer<typeof status>
 export const instructions = z.object({ templates: z.record(z.string(), z.object({ markdown: z.string(), enabled: z.boolean() })) })
 export type Instructions = z.infer<typeof instructions>
 
+/** Mirror of the client's `ArtifactType` (graphit-code crates/graphit-hub/src/source.rs). */
+export const ARTIFACT_TYPES = ['skill', 'command', 'workflow', 'agent', 'rule', 'mcp', 'ast', 'knowledge', 'language', 'power', 'hook'] as const
+export type ArtifactType = (typeof ARTIFACT_TYPES)[number]
+
+// crates/broker-presence/src/required_artifacts.rs
+export const requiredArtifact = z.object({
+  producer: z.string(),
+  artifact_type: z.enum(ARTIFACT_TYPES),
+  id: z.string(),
+  version: z.string(),
+  exact: z.boolean(),
+  enabled: z.boolean(),
+})
+export type RequiredArtifact = z.infer<typeof requiredArtifact>
+export const requiredArtifacts = z.object({ artifacts: z.array(requiredArtifact) })
+export type RequiredArtifacts = z.infer<typeof requiredArtifacts>
+
 export const empty = z.unknown()
 
 // ── Repository indexing (crates/broker-presence/src/admin/indexing.rs) ─────────

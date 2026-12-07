@@ -49,6 +49,7 @@ include tokens, provider responses or secrets.
 | PUT | `/v1/instances/{id}/inventory` | `presence` | Register an instance's inventory |
 | GET | `/v1/realtime` | `presence` | WebSocket for live project state |
 | GET | `/v1/agent-instructions` | `administration.cookie` | Active agent-instruction overrides |
+| GET | `/v1/hub/required-artifacts` | `administration.cookie` | Hub artifacts every client must install and keep |
 | PUT | `/v1/indexing/workers/{worker_id}` | `indexing` | Register or refresh an indexing worker |
 | POST | `/v1/indexing/jobs/lease` | `indexing` | Lease the next job (long poll) |
 | POST | `/v1/indexing/jobs/{id}/heartbeat`, `/v1/indexing/jobs/{id}/complete` | `indexing` | Renew a lease; finish a job |
@@ -276,6 +277,27 @@ change. On lost authorization the server sends an error frame and closes with co
 ```json
 {"templates":{"skills/ast/entry.md":"..."}}
 ```
+
+## Required artifacts
+
+`GET /v1/hub/required-artifacts` returns the Hub artifacts an administrator requires in every
+project (see [administration](administration.md#required-artifacts)). It takes any bearer the
+Broker authenticates, like `/v1/agent-instructions`; without one it answers `401`. Only enabled
+entries are listed, in the administrator's order, and the list is empty when none are set:
+
+```json
+{"v":1,"artifacts":[
+  {"producer":"01ARZ3NDEKTSV4RRFFQ69G5FAV","artifact_type":"skill","id":"code-review","version":"latest","exact":false},
+  {"producer":"01ARZ3NDEKTSV4RRFFQ69G5FAV","artifact_type":"hook","id":"secrets.pre-commit","version":"2.1","exact":false}
+]}
+```
+
+`producer` is the publishing project's ULID. `artifact_type` is one of `skill`, `command`,
+`workflow`, `agent`, `rule`, `mcp`, `ast`, `knowledge`, `language`, `power` or `hook` (an
+executable git hook `<name>.<event>` installed under `.graphit/hooks/`). `version` is `latest`,
+a release line `MAJOR` or `MAJOR.MINOR`, or, when `exact` is `true`, one concrete version.
+Graphit Code installs and updates these on every `graphit init` and `graphit sync` and refuses
+to remove them.
 
 ## Repository indexing
 

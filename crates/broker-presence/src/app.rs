@@ -1,7 +1,7 @@
 //! The one router the server mounts: every route group over one shared [`Control`].
 use crate::{
     AdminHttpConfig, AdminLocalLoginHttpConfig, BrokerProjectAuthorizationHttpConfig,
-    EmbeddingsHttpConfig, HubCatalogHttpConfig, InstructionHttpConfig, InventoryPublishConfig,
+    DocumentHttpConfig, EmbeddingsHttpConfig, HubCatalogHttpConfig, InventoryPublishConfig,
     OidcBrowserHttpConfig, OidcDeviceHttpConfig, OidcEndSessionHttpConfig,
     OidcIntrospectionHttpConfig, OidcRegistrationHttpConfig, OidcRevocationHttpConfig,
     OidcTokenHttpConfig, OidcUserInfoHttpConfig, RealtimeHttpConfig, RealtimeHub, RerankHttpConfig,
@@ -35,13 +35,16 @@ pub struct OidcHttp {
     pub discovery: Router,
     pub cors: Option<CorsLayer>,
 }
-/// The administration API, its local sign-in and the agent-instruction overrides.
+/// The administration API, its local sign-in, the agent-instruction overrides and the
+/// required Hub artifacts.
 pub struct AdminHttp {
     pub api: AdminHttpConfig,
     pub passwords: Arc<LocalPasswordEngine>,
     pub local_login: AdminLocalLoginHttpConfig,
     /// Served with cookie sessions only.
-    pub instructions: Option<InstructionHttpConfig>,
+    pub instructions: Option<DocumentHttpConfig>,
+    /// Served with cookie sessions only.
+    pub required_artifacts: Option<DocumentHttpConfig>,
 }
 /// Instance inventory and the realtime socket.
 pub struct PresenceHttp {
@@ -189,12 +192,17 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
         platform.rerank = rerank.as_ref().map(|(_, backend)| backend.clone());
         platform.realtime = presence.as_ref().map(|presence| presence.hub.clone());
         platform.local_login = local_login.clone();
-        let instructions = match admin.instructions {
-            Some(config) if admin.local_login.cookie.is_some() => {
-                crate::instruction_overrides_router(control.clone(), config)
+        let mut documents = Router::new();
+        if admin.local_login.cookie.is_some() {
+            if let Some(config) = admin.instructions {
+                documents =
+                    documents.merge(crate::instruction_overrides_router(control.clone(), config));
             }
-            _ => Router::new(),
-        };
+            if let Some(config) = admin.required_artifacts {
+                documents =
+                    documents.merge(crate::required_artifacts_router(control.clone(), config));
+            }
+        }
         let login = admin.local_login.cookie.and(local_login.clone());
         app = app
             .merge(crate::admin_router(
@@ -207,7 +215,7 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
                 admin.local_login,
                 login,
             )?)
-            .merge(instructions);
+            .merge(documents);
     }
     if let Some((indexing, config)) = indexing {
         app = app.merge(crate::indexing_router(indexing, config)?.reset_fallback());

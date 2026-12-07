@@ -1,7 +1,8 @@
 # Administration
 
 The console at `/admin/` manages everything that lives in the database: local users, service
-credentials, roles, resource grants and agent instructions. It also shows platform health.
+credentials, roles, resource grants, agent instructions and required Hub artifacts. It also
+shows platform health.
 Deployment settings live in `config.yaml` and are read-only here.
 
 Enable it with an `administration` section and a cookie transport (see
@@ -151,12 +152,41 @@ Overrides are stored in `server.instruction_overrides_file` (default
 `agent-instructions.json` next to the config). Replicas must share the file on a volume that
 supports atomic rename. Viewing needs `configuration.read`; editing needs the `admin` role.
 
+### Required artifacts
+
+A Broker-wide list of Hub artifacts that every Graphit Code client connected to the Broker
+must have in each of its projects. On every `graphit init` and `graphit sync`, clients install
+each enabled entry that is missing, update it to the version the entry names, and refuse to
+remove it from the project while it is required. Disabled entries are kept in the list but
+ignored by clients, so an artifact can be paused without losing its row. Clients receive the
+entries in the order of the table; use the arrows to reorder rows.
+
+Each row names one artifact:
+
+| Column | Meaning |
+|---|---|
+| Producer | The ULID of the Hub project that publishes the artifact |
+| Type | `skill`, `command`, `workflow`, `agent`, `rule`, `mcp`, `ast`, `knowledge`, `language`, `power` or `hook`. A `hook` is an executable git hook named `<name>.<event>` (for example `secrets.pre-commit`) that clients install under `.graphit/hooks/` |
+| Artifact ID | The artifact's Hub name: `/`-separated parts, each a valid Hub name (no `\ < > : " \| ? *`, control characters, surrounding spaces, trailing dot or reserved names such as `CON`) |
+| Version | `latest`; a release line `MAJOR` or `MAJOR.MINOR` (the newest stable release in it); or, with **Exact** on, one concrete version such as `2.1.3`. `latest` is never exact |
+| Exact | The version is a concrete version, not a release line |
+| Enabled | Clients apply the row; turn it off to keep the row without requiring the artifact |
+
+A producer, type and ID may appear only once. The list holds at most 256 entries and 512 KiB.
+Clients still need Hub read access to the producer project (see
+[authorization](authorization.md#resource-grants)) to download a required artifact.
+
+The list is stored in `server.required_artifacts_file` (default `required-artifacts.json` next
+to the config), written atomically like the agent instructions; replicas must share it the same
+way. Viewing needs `configuration.read`; editing needs the `admin` role. Every authenticated
+client can read the enabled entries.
+
 ## Administration API
 
 The console uses this API; scripts can call it too. Authenticate with the console cookie (and
 `X-CSRF-Token` on writes) or with a bearer token (see
-[authentication](authentication.md#console-sign-in)); `agent-instructions` takes the cookie
-only. All paths are under `/admin/api/v1/`.
+[authentication](authentication.md#console-sign-in)); `agent-instructions` and
+`required-artifacts` take the cookie only. All paths are under `/admin/api/v1/`.
 
 | Method and path | Action needed | Purpose |
 |---|---|---|
@@ -182,6 +212,7 @@ only. All paths are under `/admin/api/v1/`.
 | `POST local-users/{username}/credentials` | `users.write` | Issue one: `{"scopes":[...],"expires_in":SECONDS}` |
 | `DELETE local-users/{username}/credentials/{id}` | `users.write` | Revoke one |
 | `GET agent-instructions`, `PUT agent-instructions` | `configuration.read`, `admin` | Read or replace the override collection |
+| `GET required-artifacts`, `PUT required-artifacts` | `configuration.read`, `admin` | Read or replace the required Hub artifact list |
 | `GET repositories`, `POST repositories` | `repositories.read`, `repositories.write` | List or register repositories: `{"name","url","provider?","branches?":{"include","exclude","max"},"api_url?","api_token?","options?":{"submodules","partial_clone"}}` (`url` is SSH or HTTPS); `provider` is `github`, `gitlab`, `bitbucket_cloud`, `bitbucket_dc`, `gitea` (Gitea and Forgejo) or `generic`. Registering answers the webhook `{"url","secret","signature_header","signing_token?"}` once, creates the webhook through the provider API when a token applies, and queues a probe |
 | `GET repositories/{id}`, `PUT repositories/{id}`, `DELETE repositories/{id}` | `repositories.read`, `repositories.write` | Repository (with its `webhook` state: `active`, `failed` or `manual`, its `options` and `deleting_since`), its branches and newest jobs; edit `{"name?","branches?","enabled?","api_url?","options?"}` (changed filters queue a scan; turning `submodules` on or off rebuilds every indexed branch); delete it with its jobs, managed grant and managed hook: `{"state":"deleted","webhook":{"state":"deleted\|manual\|delete_failed","error"}}`. `?retire=true` first retires every branch: `202 {"state":"retiring",…}`, the repository shows `deleting` and goes once the payloads are purged |
 | `POST repositories/{id}/webhook` | `repositories.write` | Create (or retry) the webhook through the provider API: `{"webhook"}` |
@@ -249,6 +280,19 @@ curl -X POST https://broker.example.com/admin/api/v1/grants \
 Agent instruction documents look like
 `{"templates":{"skills/ast/entry.md":{"enabled":true,"markdown":"..."}}}`. A `PUT` replaces the
 whole collection, and the last write wins. The collection is limited to 512 KiB.
+
+Required-artifact documents keep the console's order:
+
+```json
+{"artifacts":[{"producer":"01ARZ3NDEKTSV4RRFFQ69G5FAV","artifact_type":"skill","id":"code-review",
+               "version":"latest","exact":false,"enabled":true}]}
+```
+
+A `PUT` replaces the whole list, and the last write wins. Every member is required and unknown
+members are refused. An invalid entry is refused with `400 invalid_required_artifact` and a
+message that names the entry (counted from 1) and the rule it breaks, for example
+`artifact 2: producer must be a project ULID`; more than 256 entries is
+`too_many_required_artifacts`.
 
 ## Recovery
 

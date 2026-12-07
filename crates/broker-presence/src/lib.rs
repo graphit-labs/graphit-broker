@@ -7,8 +7,12 @@ mod rerank;
 pub use rerank::{RerankHttpConfig, disabled_rerank_router, rerank_router};
 mod embeddings;
 pub use embeddings::{EmbeddingsHttpConfig, disabled_embeddings_router, embeddings_router};
+mod stored_document;
+pub use stored_document::DocumentHttpConfig;
 mod instruction_overrides;
-pub use instruction_overrides::{InstructionHttpConfig, instruction_overrides_router};
+pub use instruction_overrides::instruction_overrides_router;
+mod required_artifacts;
+pub use required_artifacts::required_artifacts_router;
 mod admin;
 pub use admin::{
     AdminCatalog, AdminCookieHttpConfig, AdminHttpConfig, AdminPlatform, admin_cookie_header,

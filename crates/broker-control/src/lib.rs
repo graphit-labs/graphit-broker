@@ -77,6 +77,7 @@ mod flow;
 mod hub_access;
 mod identity;
 mod instance_registry;
+pub use instance_registry::canonical_project_id;
 mod instances;
 mod local_bearer;
 mod local_users;
@@ -155,7 +156,7 @@ mod now_channel;
 pub use now_channel::{NowChannelAccess, NowProjectAccess, NowReadMask, PresenceChannel};
 
 pub mod indexing;
-pub use indexing::{Indexing, IndexingConfig};
+pub use indexing::{Indexing, IndexingConfig, hub_name};
 
 mod device;
 pub use device::{

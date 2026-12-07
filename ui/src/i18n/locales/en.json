@@ -29,6 +29,9 @@
     "invalid_instruction_syntax": "The template has a syntax error. Check that every tag and variable is closed.",
     "instruction_document_too_large": "The instructions are larger than the Broker accepts (512 KiB in all).",
     "instructions_forbidden": "Only administrators can change agent instructions.",
+    "required_artifacts_forbidden": "Only administrators can change required artifacts.",
+    "too_many_required_artifacts": "The Broker accepts at most 256 required artifacts.",
+    "required_artifacts_too_large": "The list is larger than the Broker accepts (512 KiB in all).",
     "service_identity_not_found": "This service doesn't exist any more.",
     "credentials_read_failed": "The tokens couldn't be read right now.",
     "server": "The Broker hit a problem answering. Retry in a moment; if it keeps failing, check the Broker's log."
@@ -46,6 +49,7 @@
     "admins": "Admins",
     "platform": "Platform status",
     "instructions": "Agent instructions",
+    "artifacts": "Required artifacts",
     "more": "More",
     "collapse": "Collapse sidebar",
     "expand": "Expand sidebar",
@@ -56,6 +60,7 @@
       "admins": "Admins",
       "platform": "Status",
       "instructions": "Instructions",
+      "artifacts": "Artifacts",
       "repositories": "Repos"
     },
     "repositories": "Repositories"
@@ -766,6 +771,48 @@
     "empty": {
       "title": "No overrides",
       "body": "Graphit agents use the built-in instructions. Add an override to change one template for everyone."
+    }
+  },
+  "requiredArtifacts": {
+    "title": "Required artifacts",
+    "description": "Hub artifacts every Graphit client on this Broker installs and keeps in each project.",
+    "how": {
+      "sync": "On every graphit init and graphit sync, clients install the enabled artifacts below, update them to the version given, and refuse to remove them from the project.",
+      "version": "Version is latest, a release line such as 2 or 2.1, or an exact version (such as 2.1.3) with Exact turned on.",
+      "disabled": "Disabled rows are kept here but ignored by clients."
+    },
+    "readOnly": "You can read these, but only an administrator can change them.",
+    "list": "Required artifacts",
+    "columns": {
+      "producer": "Producer",
+      "type": "Type",
+      "id": "Artifact ID",
+      "version": "Version",
+      "exact": "Exact",
+      "enabled": "Enabled",
+      "actions": "Actions"
+    },
+    "cell": "{{field}}, row {{row}}",
+    "add": "Add artifact",
+    "save": "Save",
+    "discard": "Discard changes",
+    "unsaved": "Unsaved",
+    "up": "Move row {{row}} up",
+    "down": "Move row {{row}} down",
+    "remove": "Remove row {{row}}",
+    "saved": "Required artifacts saved",
+    "failed": "The required artifacts weren't saved",
+    "error": "The required artifacts didn't load",
+    "errors": {
+      "producer": "Producer must be the project's ULID: 26 characters, such as 01J8Z3K4M5N6P7Q8R9S0T1V2W3.",
+      "id": "Use the artifact's Hub name: parts separated by /, without spaces at the ends, a trailing dot, \\ < > : \" | ? * or reserved names such as CON.",
+      "version": "Use latest, 2 or 2.1, or turn on Exact for a concrete version.",
+      "latestExact": "latest can't be exact. Turn off Exact or give a concrete version.",
+      "duplicate": "This producer, type and ID is already listed above."
+    },
+    "empty": {
+      "title": "No required artifacts",
+      "body": "Clients install only what each project asks for. Add an artifact to require it in every project."
     }
   },
   "repositories": {

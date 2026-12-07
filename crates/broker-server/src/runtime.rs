@@ -4,7 +4,7 @@ use axum::{Json, Router, http::StatusCode, routing::get};
 use broker_control::{Control, LocalLogin, LocalPasswordEngine};
 use broker_presence::{
     AdminHttp, AdminHttpConfig, AdminLocalLoginHttpConfig, AdminUpstreamLoginHttpConfig,
-    HttpConfig, HubCatalogHttpConfig, InstructionHttpConfig, OidcHttp, OidcUpstreamLoginHttpConfig,
+    DocumentHttpConfig, HttpConfig, HubCatalogHttpConfig, OidcHttp, OidcUpstreamLoginHttpConfig,
     PresenceHttp, RealtimeHub, StorageCredentialsHttpConfig, StorageHttp, UpstreamLoginHttpConfig,
 };
 use hyper::server::conn::http1;
@@ -190,6 +190,7 @@ async fn serve_inner(
         rerank,
         configuration_yaml,
         instruction_overrides_file,
+        required_artifacts_file,
         indexing,
     } = config;
     let public_url = server.public_url().to_owned();
@@ -428,8 +429,13 @@ async fn serve_inner(
         };
         let administration = match administration {
             Some(config) => Some(AdminHttp {
-                instructions: Some(InstructionHttpConfig {
+                instructions: Some(DocumentHttpConfig {
                     file: instruction_overrides_file,
+                    timeout: config.request_timeout,
+                    audience: audience.clone(),
+                }),
+                required_artifacts: Some(DocumentHttpConfig {
+                    file: required_artifacts_file,
                     timeout: config.request_timeout,
                     audience: audience.clone(),
                 }),

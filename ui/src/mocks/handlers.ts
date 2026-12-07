@@ -1,6 +1,7 @@
 import { delay, http, HttpResponse } from 'msw'
 import { API, type GrantRule, type IndexingJob, type LocalUser, type Repository, type RepositoryInput, type RepositoryUpdate, type UserInput } from '@/api/schemas'
 import { allProjects, GRANT_ID } from '@/lib/access'
+import { hasProblems, MAX_ENTRIES, problems } from '@/features/artifacts/validate'
 import { mockScenario, mockUser, setMockUser } from './control'
 import { callerFor, callerOf, evaluate } from './evaluate'
 import * as f from './fixtures'
@@ -17,6 +18,7 @@ const fresh = () => ({
   roles: structuredClone(f.roles),
   assignments: structuredClone(f.assignments),
   instructions: structuredClone(f.instructions),
+  requiredArtifacts: structuredClone(f.requiredArtifacts),
   passwords: new Map<string, string>(),
   repositories: structuredClone(f.repositories),
   branches: structuredClone(f.repositoryBranches),
@@ -538,6 +540,21 @@ export const handlers = [
         return fail(400, 'invalid_instruction_syntax', 'invalid instruction template syntax')
       }
       db.instructions = doc
+      return HttpResponse.json(doc)
+    }),
+  ),
+
+  http.get(`${API}/required-artifacts`, admin('configuration.read', () => HttpResponse.json(isEmpty() ? { artifacts: [] } : db.requiredArtifacts))),
+  http.put(
+    `${API}/required-artifacts`,
+    admin('configuration.read', async (request) => {
+      if (!signedIn()!.roles.includes('admin')) return fail(403, 'required_artifacts_forbidden', 'access denied')
+      const doc = await body<typeof db.requiredArtifacts>(request)
+      if (!Array.isArray(doc.artifacts)) return fail(400, 'invalid_json', 'the request body is not valid')
+      if (doc.artifacts.length > MAX_ENTRIES) return fail(400, 'too_many_required_artifacts', `at most ${MAX_ENTRIES} required artifacts are allowed`)
+      const bad = problems(doc.artifacts).findIndex(hasProblems)
+      if (bad >= 0) return fail(400, 'invalid_required_artifact', `artifact ${bad + 1}: invalid entry`)
+      db.requiredArtifacts = doc
       return HttpResponse.json(doc)
     }),
   ),

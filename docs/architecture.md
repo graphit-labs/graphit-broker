@@ -69,5 +69,5 @@ client ──HTTPS──> broker-presence router
   issues short-lived STS credentials scoped to the caller's grants; clients talk to S3 directly.
 - **Memory** holds the rerank response cache, upstream JWKS caches, the realtime hub and the
   password-hashing queue. All are rebuilt after a restart.
-- **Files**: `config.yaml`, the signing key, CA files, local model bundles and the
-  agent-instruction overrides file.
+- **Files**: `config.yaml`, the signing key, CA files, local model bundles, the
+  agent-instruction overrides file and the required-artifacts file.

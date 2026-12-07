@@ -37,9 +37,9 @@ It answers three questions for every Graphit client:
   through STS, and proxies embeddings and rerank requests to a provider or a local GGUF model,
   so API keys and permanent storage credentials stay on the server.
 
-It also serves a web console at `/admin/` for users, roles, project access and agent
-instructions, and a realtime channel that Graphit installations use to share live project
-state.
+It also serves a web console at `/admin/` for users, roles, project access, agent
+instructions and the Hub artifacts every project must keep, and a realtime channel that
+Graphit installations use to share live project state.
 
 The Broker is built and released on its own: it shares no code with Graphit Code, and the
 two meet only over the [HTTP API](docs/api.md). Local GGUF models run in-process on
@@ -77,7 +77,7 @@ llama.cpp, so no separate model server is needed.
 | [Configuration](docs/configuration.md) | Annotated `config.yaml` and every key with its default |
 | [Authentication](docs/authentication.md) | Sign-in methods, OAuth/OIDC endpoints, MFA, device flow, upstream IdPs |
 | [Authorization](docs/authorization.md) | Roles, resource grants, storage credentials, AI and presence access |
-| [Administration](docs/administration.md) | The `/admin/` console and the administration API |
+| [Administration](docs/administration.md) | The `/admin/` console, agent instructions, required Hub artifacts and the administration API |
 | [Repository indexing](docs/indexing.md) | Registering Git repositories, webhooks, indexing workers and the job API |
 | [HTTP API](docs/api.md) | Every endpoint, with request and response shapes |
 | [Operations](docs/operations.md) | Databases, deployment hardening, backups, monitoring, troubleshooting |

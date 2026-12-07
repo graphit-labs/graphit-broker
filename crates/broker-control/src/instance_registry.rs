@@ -49,7 +49,8 @@ pub(crate) fn valid_owner_value(value: &str, characters: usize) -> bool {
         && !value.contains('\0')
         && value.chars().take(characters + 1).count() <= characters
 }
-pub(crate) fn canonical_project_id(value: &str) -> bool {
+/// A canonical (upper-case Crockford), nonzero project ULID.
+pub fn canonical_project_id(value: &str) -> bool {
     let Ok(id) = ulid::Ulid::from_string(value) else {
         return false;
     };

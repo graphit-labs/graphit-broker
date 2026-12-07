@@ -29,6 +29,9 @@
     "invalid_instruction_syntax": "O modelo tem um erro de sintaxe. Confira se toda tag e variável está fechada.",
     "instruction_document_too_large": "As instruções passam do limite do Broker (512 KiB no total).",
     "instructions_forbidden": "Só administradores podem alterar as instruções de agentes.",
+    "required_artifacts_forbidden": "Só administradores podem alterar os artefatos obrigatórios.",
+    "too_many_required_artifacts": "O Broker aceita no máximo 256 artefatos obrigatórios.",
+    "required_artifacts_too_large": "A lista é maior do que o Broker aceita (512 KiB no total).",
     "service_identity_not_found": "Este serviço não existe mais.",
     "credentials_read_failed": "Os tokens não puderam ser lidos agora.",
     "server": "O Broker teve um problema ao responder. Tente de novo em instantes; se continuar falhando, verifique o log do Broker."
@@ -46,6 +49,7 @@
     "admins": "Administradores",
     "platform": "Status da plataforma",
     "instructions": "Instruções dos agentes",
+    "artifacts": "Artefatos obrigatórios",
     "more": "Mais",
     "collapse": "Recolher menu",
     "expand": "Expandir menu",
@@ -56,6 +60,7 @@
       "admins": "Admins",
       "platform": "Status",
       "instructions": "Instruções",
+      "artifacts": "Artefatos",
       "repositories": "Repos"
     },
     "repositories": "Repositórios"
@@ -766,6 +771,48 @@
     "empty": {
       "title": "Nenhuma substituição",
       "body": "Os agentes do Graphit usam as instruções embutidas. Adicione uma substituição para mudar um modelo para todos."
+    }
+  },
+  "requiredArtifacts": {
+    "title": "Artefatos obrigatórios",
+    "description": "Artefatos do Hub que todo cliente Graphit deste Broker instala e mantém em cada projeto.",
+    "how": {
+      "sync": "A cada graphit init e graphit sync, os clientes instalam os artefatos ativos abaixo, atualizam para a versão indicada e se recusam a removê-los do projeto.",
+      "version": "A versão é latest, uma linha de release como 2 ou 2.1, ou uma versão exata (como 2.1.3) com Exata ligada.",
+      "disabled": "Linhas desativadas ficam guardadas aqui, mas os clientes as ignoram."
+    },
+    "readOnly": "Você pode ler, mas só um administrador pode alterar.",
+    "list": "Artefatos obrigatórios",
+    "columns": {
+      "producer": "Produtor",
+      "type": "Tipo",
+      "id": "ID do artefato",
+      "version": "Versão",
+      "exact": "Exata",
+      "enabled": "Ativo",
+      "actions": "Ações"
+    },
+    "cell": "{{field}}, linha {{row}}",
+    "add": "Adicionar artefato",
+    "save": "Salvar",
+    "discard": "Descartar alterações",
+    "unsaved": "Não salvo",
+    "up": "Mover a linha {{row}} para cima",
+    "down": "Mover a linha {{row}} para baixo",
+    "remove": "Remover a linha {{row}}",
+    "saved": "Artefatos obrigatórios salvos",
+    "failed": "Os artefatos obrigatórios não foram salvos",
+    "error": "Os artefatos obrigatórios não carregaram",
+    "errors": {
+      "producer": "O produtor deve ser o ULID do projeto: 26 caracteres, como 01J8Z3K4M5N6P7Q8R9S0T1V2W3.",
+      "id": "Use o nome do artefato no Hub: partes separadas por /, sem espaços nas pontas, ponto no final, \\ < > : \" | ? * ou nomes reservados como CON.",
+      "version": "Use latest, 2 ou 2.1, ou ligue Exata para uma versão específica.",
+      "latestExact": "latest não pode ser exata. Desligue Exata ou informe uma versão específica.",
+      "duplicate": "Este produtor, tipo e ID já aparece acima."
+    },
+    "empty": {
+      "title": "Nenhum artefato obrigatório",
+      "body": "Os clientes instalam só o que cada projeto pede. Adicione um artefato para exigi-lo em todos os projetos."
     }
   },
   "repositories": {
