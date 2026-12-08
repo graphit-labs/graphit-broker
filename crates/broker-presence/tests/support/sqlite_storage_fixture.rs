@@ -236,11 +236,13 @@ pub fn scopes() -> Vec<StorageScope> {
         Module::Memory,
         Module::Knowledge,
         Module::Ast,
+        Module::Answer,
     ]
     .into_iter()
     .map(|module| StorageScope::project(A, module).unwrap())
     .chain([
-        StorageScope::user_memory("Install-A").unwrap(),
+        StorageScope::user_corpus("Install-A", Module::Memory).unwrap(),
+        StorageScope::user_corpus("Install-A", Module::Answer).unwrap(),
         StorageScope::GlobalHub,
     ])
     .collect()

@@ -547,7 +547,7 @@ async fn reads_assemble_documents_from_rows(backend: Backend) {
         .await;
     f.bearer("gb_at_alice", "alice", LOCAL_AUDIENCE, &[], HOUR)
         .await;
-    let mut hub = grant("hub", "authenticated", &["hub", "task:read"]);
+    let mut hub = grant("hub", "authenticated", &["answer:read", "hub", "task:read"]);
     hub.projects = vec![B.into(), A.into()];
     f.control
         .write_grant(AdminGrantRequest::Create(&hub), &routes)
@@ -579,9 +579,10 @@ async fn reads_assemble_documents_from_rows(backend: Backend) {
     })
     .await;
     assert_eq!(projects["projects"][0]["id"], A);
+    // The Answer module reads like the other modules.
     assert_eq!(
         projects["projects"][0]["capabilities"],
-        json!(["hub", "task:read"])
+        json!(["answer:read", "hub", "task:read"])
     );
     assert_eq!(projects["provider_command"], "graphit login");
     let config = read(AdminReadRequest::Configuration { yaml: "a: 1" }).await;

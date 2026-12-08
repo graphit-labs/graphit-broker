@@ -511,8 +511,9 @@ async fn the_console_reads_rights_removal_impact_status_and_field_errors(backend
     );
     assert_eq!(find("task:write")["grants"], json!(["bob-tasks"]));
     assert_eq!(find("memory:read")["allowed"], true);
+    assert_eq!(find("answer:read")["allowed"], false);
     assert_eq!(find("hub")["allowed"], false);
-    assert_eq!(caps.len(), 17);
+    assert_eq!(caps.len(), 19);
     let reply = call(
         &base,
         Method::GET,

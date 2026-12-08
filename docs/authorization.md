@@ -74,7 +74,7 @@ Grants add up; there is no deny rule. A request that no grant matches is refused
 |---|---|
 | `hub` | Project discovery (`/v1/hub/catalog/projects`), Hub storage scopes, project Hub reads |
 | `s3`, or `s3:read`, `s3:write`, `s3:publish`, `s3:delete` | Storage credentials. The suffixed forms grant one operation |
-| `task:read`, `task:write`, `memory:read`, `memory:write`, `knowledge:read`, `knowledge:write`, `ast:read`, `ast:write` | `/v1/project/access/authorize` checks for project modules |
+| `task:read`, `task:write`, `memory:read`, `memory:write`, `knowledge:read`, `knowledge:write`, `ast:read`, `ast:write`, `answer:read`, `answer:write` | `/v1/project/access/authorize` checks for project modules (`answer` is Graphit's saved and shared Live search answers) |
 | `embeddings` | `/v1/embeddings` |
 | `rerank` | `/v1/rerank` (separate from `embeddings`) |
 | `presence:read`, `presence:publish` | Instance inventory and realtime |
@@ -96,8 +96,8 @@ checks for that level of work; **AI search** adds `embeddings` and `rerank`.
 
 | Preset | Capabilities | Storage operations |
 |---|---|---|
-| Read | `hub`, `s3`, `task:read`, `memory:read`, `knowledge:read`, `ast:read`, `presence:read` | `read` |
-| Contribute | Read, plus `task:write`, `memory:write`, `knowledge:write`, `ast:write`, `presence:publish` | `read`, `write` |
+| Read | `hub`, `s3`, `task:read`, `memory:read`, `knowledge:read`, `ast:read`, `answer:read`, `presence:read` | `read` |
+| Contribute | Read, plus `task:write`, `memory:write`, `knowledge:write`, `ast:write`, `answer:write`, `presence:publish` | `read`, `write` |
 | Maintain | Same capabilities as Contribute | `read`, `write`, `publish`, `delete` |
 
 Storage is checked only against the grant being saved: a grant with storage capabilities and no
@@ -107,7 +107,8 @@ either way. A grant written earlier that no longer fits the storage configuratio
 grant, or one made before storage changed) never blocks saving another grant: a grant that only
 gives `embeddings` and `rerank` does not depend on storage. **Advanced** exposes every field
 above. Grants that match no preset are shown as **Custom** and can be upgraded to the nearest
-preset after reviewing the difference.
+preset after reviewing the difference; a grant saved from a preset before the Answer module
+existed lacks `answer:read` (and `answer:write`) and shows as Custom until it is upgraded.
 
 ### A Graphit Code server
 
@@ -133,15 +134,15 @@ the scope and module; the Broker decides everything else from the caller's grant
 
 | Scope | Request | Object roots under the route's `base_prefix` |
 |---|---|---|
-| Project module | `{"scope":"project","project_id":ID,"module":M}`, `M` = `task`, `memory`, `knowledge`, `ast` | `v1/projects/{id}/corpora/{M}` |
+| Project module | `{"scope":"project","project_id":ID,"module":M}`, `M` = `task`, `memory`, `knowledge`, `ast`, `answer` | `v1/projects/{id}/corpora/{M}` |
 | Project Hub | same with `"module":"hub"` | `v1/projects/{id}/registry`, `/artifacts`, `/hub/metadata`, `/hub/events` |
-| User memory | `{"scope":"user","module":"memory","installation_id":ID}` | `v1/installations/{id}/users/{user}/corpora/memory` |
+| User corpus | `{"scope":"user","module":M,"installation_id":ID}`, `M` = `memory`, `answer` | `v1/installations/{id}/users/{user}/corpora/{M}` |
 | Global Hub | `{"scope":"hub","module":"hub"}` | `v1/hub/global/registry`, `v1/hub/global/rules` |
 
 How the Broker decides:
 
 1. Find the grants that match the caller, have `s3` (or an `s3:<op>`) and cover the project.
-   User memory and global Hub need grants that cover all projects (`[]` or `*`); global Hub
+   User corpora and global Hub need grants that cover all projects (`[]` or `*`); global Hub
    also needs `hub`.
 2. Collect the allowed operations. If `s3_prefixes` are set, intersect them with the roots
    above; a prefix can only narrow access, never widen it.
@@ -170,9 +171,9 @@ needs `write`; deleting one, compaction and pruning need `publish` or `delete`.
 
 `POST /v1/project/access/authorize` answers "may this caller do this on this project?" for
 services that hold a Broker access token. The body names a project, a module (`task`,
-`memory`, `knowledge`, `ast` or `hub`) and an action (`read` or `write`; Hub is read-only).
-One grant must match the caller, the project and the exact capability (`memory:read`, ...,
-or `hub`). Read and write are independent.
+`memory`, `knowledge`, `ast`, `answer` or `hub`) and an action (`read` or `write`; Hub is
+read-only). One grant must match the caller, the project and the exact capability
+(`memory:read`, ..., or `hub`). Read and write are independent.
 
 ## Embeddings and rerank
 

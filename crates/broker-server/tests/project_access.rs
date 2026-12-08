@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 const PROJECT: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const OTHER: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
 const ROUTE: &str = "/v1/project/access/authorize";
-const MODULES: [&str; 4] = ["task", "memory", "knowledge", "ast"];
+const MODULES: [&str; 5] = ["task", "memory", "knowledge", "ast", "answer"];
 fn base_yaml(address: SocketAddr, pg: u16) -> String {
     // The listener is local while the configured HTTPS issuer models the public origin.
     let base = include_str!("fixtures/broker-server.yaml")
@@ -313,6 +313,15 @@ async fn broker_project_access_http_contract() {
                 "forbidden",
             )
             .await;
+            // A module's grant reaches no other module (Answer is not Memory).
+            for other in MODULES.into_iter().filter(|other| *other != module) {
+                error(
+                    authorize(addr, &access, PROJECT, other, action).await,
+                    403,
+                    "forbidden",
+                )
+                .await;
+            }
         }
     }
     clear(&mut f).await;

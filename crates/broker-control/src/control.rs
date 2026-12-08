@@ -171,6 +171,7 @@ pub enum Module {
     Memory,
     Knowledge,
     Ast,
+    Answer,
     Hub,
 }
 impl Module {
@@ -180,6 +181,7 @@ impl Module {
             Self::Memory => "memory",
             Self::Knowledge => "knowledge",
             Self::Ast => "ast",
+            Self::Answer => "answer",
             Self::Hub => "hub",
         }
     }
@@ -194,6 +196,8 @@ impl Module {
             (Self::Knowledge, Action::Write) => "knowledge:write",
             (Self::Ast, Action::Read) => "ast:read",
             (Self::Ast, Action::Write) => "ast:write",
+            (Self::Answer, Action::Read) => "answer:read",
+            (Self::Answer, Action::Write) => "answer:write",
             (Self::Hub, Action::Read) => "hub",
             (Self::Hub, Action::Write) => return None,
         })

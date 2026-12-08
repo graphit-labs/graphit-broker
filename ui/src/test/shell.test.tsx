@@ -26,7 +26,7 @@ describe('shell', () => {
     setMockUser('bruno.lima')
     renderApp('/projects')
     expect(await screen.findByRole('heading', { name: 'field-app' })).toBeInTheDocument()
-    expect(screen.getByText('Write tasks, memory and docs')).toBeInTheDocument()
+    expect(screen.getByText('Write tasks, memory, answers and docs')).toBeInTheDocument()
     expect(screen.getByText(/graphit login --provider/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Copy both' })).toBeInTheDocument()
   })

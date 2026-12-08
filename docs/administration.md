@@ -31,8 +31,8 @@ your administrator.
 ### My projects
 
 The projects your grants cover, by name, with what you can do there in plain words (find and
-download from the Hub, upload or publish, read or write tasks, memory, docs and code, see or
-share who is working now, use AI search). The connect card holds the two Graphit CLI commands
+download from the Hub, upload or publish, read or write tasks, memory, answers, docs and code,
+see or share who is working now, use AI search). The connect card holds the two Graphit CLI commands
 (`graphit provider add …` and `graphit login …`) with copy buttons. If your access covers all
 projects, the page says so.
 
@@ -50,8 +50,8 @@ Filter by person, team, project or grant name.
 
 | Preset | Gives |
 |---|---|
-| **Read** | Hub discovery and downloads, reading tasks, memory, docs and code, seeing who is working |
-| **Contribute** | Read, plus uploads, writing tasks, memory, docs and code, and sharing your own activity |
+| **Read** | Hub discovery and downloads, reading tasks, memory, answers, docs and code, seeing who is working |
+| **Contribute** | Read, plus uploads, writing tasks, memory, answers, docs and code, and sharing your own activity |
 | **Maintain** | Contribute, plus publishing to the Hub and deleting published artifacts |
 
 **Advanced** shows the raw capabilities, storage operations, storage prefixes and route (see

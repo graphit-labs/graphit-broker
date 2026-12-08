@@ -104,10 +104,12 @@ for the vectors it stores, so a model change shows up as a new space.
 ```json
 {"scope":"project","project_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","module":"task"}
 {"scope":"user","module":"memory","installation_id":"laptop-1"}
+{"scope":"user","module":"answer","installation_id":"laptop-1"}
 {"scope":"hub","module":"hub"}
 ```
 
-Project modules are `task`, `memory`, `knowledge`, `ast` and `hub`. See
+Project modules are `task`, `memory`, `knowledge`, `ast`, `answer` and `hub`; user (per-caller)
+corpora are `memory` and `answer`. Any other module is `400 invalid_scope`. See
 [authorization](authorization.md#storage-credentials) for how the grant decides the result.
 
 ```json
@@ -171,8 +173,8 @@ bearer gets `401`.
 {"project_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","module":"memory","action":"write"}
 ```
 
-204 with no body means allowed; 403 `forbidden` means no grant matches. `hub` accepts only
-`read`.
+Modules are `task`, `memory`, `knowledge`, `ast`, `answer` and `hub`. 204 with no body means
+allowed; 403 `forbidden` means no grant matches. `hub` accepts only `read`.
 
 ## Embeddings
 

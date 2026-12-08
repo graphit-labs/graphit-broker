@@ -13,9 +13,10 @@ pub enum StorageScope {
         project_id: String,
         module: Module,
     },
-    /// The caller's own memory corpus for one installation.
-    UserMemory {
+    /// The caller's own corpus of a user-scoped module (Memory or Answer) for one installation.
+    UserCorpus {
         installation_id: String,
+        module: Module,
     },
     GlobalHub,
 }
@@ -31,9 +32,11 @@ impl StorageScope {
         scope.validate()?;
         Ok(scope)
     }
-    pub fn user_memory(installation_id: &str) -> Result<Self, Error> {
-        let scope = Self::UserMemory {
+    /// The caller's own `module` corpus; only Memory and Answer have one.
+    pub fn user_corpus(installation_id: &str, module: Module) -> Result<Self, Error> {
+        let scope = Self::UserCorpus {
             installation_id: installation_id.into(),
+            module,
         };
         scope.validate()?;
         Ok(scope)
@@ -42,7 +45,10 @@ impl StorageScope {
     pub fn validate(&self) -> Result<(), Error> {
         let valid = match self {
             Self::Project { project_id, .. } => canonical_project_id(project_id),
-            Self::UserMemory { installation_id } => {
+            Self::UserCorpus {
+                installation_id,
+                module,
+            } => {
                 let bytes = installation_id.as_bytes();
                 (1..=128).contains(&bytes.len())
                     && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
@@ -50,6 +56,7 @@ impl StorageScope {
                     && bytes
                         .iter()
                         .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
+                    && matches!(module, Module::Memory | Module::Answer)
             }
             Self::GlobalHub => true,
         };
@@ -66,14 +73,16 @@ impl StorageScope {
     }
     pub fn installation_id(&self) -> Option<&str> {
         match self {
-            Self::UserMemory { installation_id } => Some(installation_id),
+            Self::UserCorpus {
+                installation_id, ..
+            } => Some(installation_id),
             _ => None,
         }
     }
     pub fn module(&self) -> Module {
         match self {
             Self::Project { module, .. } => *module,
-            Self::UserMemory { .. } => Module::Memory,
+            Self::UserCorpus { module, .. } => *module,
             Self::GlobalHub => Module::Hub,
         }
     }
@@ -96,9 +105,13 @@ impl StorageScope {
                 "v1/projects/{project_id}/corpora/{}",
                 module.as_str(),
             )],
-            Self::UserMemory { installation_id } => vec![format!(
-                "v1/installations/{installation_id}/users/{}/corpora/memory",
-                user_namespace(who.issuer, who.subject)
+            Self::UserCorpus {
+                installation_id,
+                module,
+            } => vec![format!(
+                "v1/installations/{installation_id}/users/{}/corpora/{}",
+                user_namespace(who.issuer, who.subject),
+                module.as_str(),
             )],
         }
     }

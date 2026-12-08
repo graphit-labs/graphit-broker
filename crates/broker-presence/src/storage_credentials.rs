@@ -139,13 +139,19 @@ impl CredentialsRequest {
                     "memory" => Module::Memory,
                     "knowledge" => Module::Knowledge,
                     "ast" => Module::Ast,
+                    "answer" => Module::Answer,
                     _ => return Err(invalid()),
                 };
                 StorageScope::project(project, module).map_err(|_| invalid())
             }
-            "user" if self.module == "memory" && self.project_id.is_none() => {
+            "user" if self.project_id.is_none() => {
+                let module = match self.module.as_str() {
+                    "memory" => Module::Memory,
+                    "answer" => Module::Answer,
+                    _ => return Err(invalid()),
+                };
                 let installation = self.installation_id.as_deref().ok_or_else(invalid)?;
-                StorageScope::user_memory(installation).map_err(|_| invalid())
+                StorageScope::user_corpus(installation, module).map_err(|_| invalid())
             }
             "hub"
                 if self.module == "hub"
@@ -242,7 +248,7 @@ mod tests {
     fn request_is_exact_object_and_scope_data() {
         let good =
             r#"{"scope":"project","project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ","module":"hub"}"#;
-        for module in ["hub", "task", "memory", "knowledge", "ast"] {
+        for module in ["hub", "task", "memory", "knowledge", "ast", "answer"] {
             let data = good.replace("hub", module);
             let MapOnly(v) = serde_json::from_str::<MapOnly<CredentialsRequest>>(&data).unwrap();
             let scope = v.into_scope().unwrap();
@@ -289,13 +295,16 @@ mod tests {
     }
     #[test]
     fn user_request_has_exact_canonical_data_and_rejects_null_incompatible_ids() {
-        for installation in ["a", "Install-A", "Install.B_2", &"A".repeat(128)] {
-            let data = serde_json::json!({"scope":"user","module":"memory","installation_id":installation});
-            let MapOnly(v) = serde_json::from_value::<MapOnly<CredentialsRequest>>(data).unwrap();
-            let scope = v.into_scope().unwrap();
-            assert_eq!(scope.project_id(), None);
-            assert_eq!(scope.installation_id(), Some(installation));
-            assert_eq!(scope.module(), Module::Memory);
+        for (name, module) in [("memory", Module::Memory), ("answer", Module::Answer)] {
+            for installation in ["a", "Install-A", "Install.B_2", &"A".repeat(128)] {
+                let data = serde_json::json!({"scope":"user","module":name,"installation_id":installation});
+                let MapOnly(v) =
+                    serde_json::from_value::<MapOnly<CredentialsRequest>>(data).unwrap();
+                let scope = v.into_scope().unwrap();
+                assert_eq!(scope.project_id(), None);
+                assert_eq!(scope.installation_id(), Some(installation));
+                assert_eq!(scope.module(), module);
+            }
         }
         for bad in [
             r#"{"scope":"user","module":"memory","installation_id":null}"#,
@@ -313,6 +322,13 @@ mod tests {
             serde_json::json!({"scope":"user","module":"memory","installation_id":"a","project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ"}),
             serde_json::json!({"scope":"project","module":"memory","project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ","installation_id":"a"}),
             serde_json::json!({"scope":"user","module":"hub","installation_id":"a"}),
+            serde_json::json!({"scope":"user","module":"task","installation_id":"a"}),
+            serde_json::json!({"scope":"user","module":"knowledge","installation_id":"a"}),
+            serde_json::json!({"scope":"user","module":"ast","installation_id":"a"}),
+            serde_json::json!({"scope":"user","module":"Answer","installation_id":"a"}),
+            serde_json::json!({"scope":"user","module":"answer"}),
+            serde_json::json!({"scope":"user","module":"answer","installation_id":"a","project_id":"01D39ZY06FGSCTVN4T2V9PKHFZ"}),
+            serde_json::json!({"scope":"user","module":"answer","installation_id":"a/escape"}),
             serde_json::json!({"scope":"USER","module":"memory","installation_id":"a"}),
             serde_json::json!({"scope":"hub","module":"memory"}),
             serde_json::json!({"scope":"user","module":"memory","installation_id":" a"}),

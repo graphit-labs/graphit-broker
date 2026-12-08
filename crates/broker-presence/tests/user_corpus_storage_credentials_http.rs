@@ -391,8 +391,13 @@ async fn exchange(
         challenge,
     }
 }
+/// The USER corpora: Memory and Answer, each under its own module root.
+const MODULES: [&str; 2] = ["memory", "answer"];
+fn corpus_body(module: &str, installation: &str) -> Body {
+    Body::from(json!({"scope":"user","module":module,"installation_id":installation}).to_string())
+}
 fn body(installation: &str) -> Body {
-    Body::from(json!({"scope":"user","module":"memory","installation_id":installation}).to_string())
+    corpus_body("memory", installation)
 }
 fn pending_body() -> Body {
     Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>())
@@ -506,7 +511,7 @@ const OWNER_KEYS: [&str; 5] = [
 
 #[tokio::test]
 #[ignore = "actual TCP, PostgreSQL TLS NOSUPERUSER, Native/opaque grants, SDK STS and signed S3 USER isolation"]
-async fn user_memory_storage_credentials_http_contract() {
+async fn user_corpus_storage_credentials_http_contract() {
     let f = Fixture::new(true).await;
     let mut c = f.connection().await;
     c.execute("CREATE ROLE hub_owner LOGIN NOSUPERUSER PASSWORD 'ephemeral-owner';DROP SCHEMA public CASCADE;CREATE SCHEMA public AUTHORIZATION hub_owner;GRANT CONNECT,TEMP ON DATABASE postgres TO hub_owner").await.unwrap();
@@ -685,6 +690,11 @@ async fn user_memory_storage_credentials_http_contract() {
             json!({"scope":"user","module":"memory","installation_id":"Install-A","project_id":A}),
             json!({"scope":"user","module":"hub","installation_id":"Install-A"}),
             json!({"scope":"user","module":"dream","installation_id":"Install-A"}),
+            json!({"scope":"user","module":"task","installation_id":"Install-A"}),
+            json!({"scope":"user","module":"knowledge","installation_id":"Install-A"}),
+            json!({"scope":"user","module":"Answer","installation_id":"Install-A"}),
+            json!({"scope":"user","module":"answer"}),
+            json!({"scope":"user","module":"answer","installation_id":"Install-A","project_id":A}),
             json!({"scope":"USER","module":"memory","installation_id":"Install-A"}),
             json!({"scope":"hub","module":"memory"}),
         ] {
@@ -694,12 +704,14 @@ async fn user_memory_storage_credentials_http_contract() {
                 "invalid_scope",
             );
         }
-        for installation in ["", " a", "a ", "-a", "a-", "a/b", "é", &"a".repeat(129)] {
-            error(
-                post(address, &[token], body(installation)).await,
-                StatusCode::BAD_REQUEST,
-                "invalid_scope",
-            );
+        for module in MODULES {
+            for installation in ["", " a", "a ", "-a", "a-", "a/b", "é", &"a".repeat(129)] {
+                error(
+                    post(address, &[token], corpus_body(module, installation)).await,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_scope",
+                );
+            }
         }
         error(
             post(address, &[token], Body::from(vec![b'x'; 20_000])).await,
@@ -721,18 +733,25 @@ async fn user_memory_storage_credentials_http_contract() {
     let installations = ["Install-A", "Install-B"];
     for installation in installations.into_iter().chain(["install-a"]) {
         for owner in OWNER_KEYS {
-            service.seed(&format!("tenant/v1/installations/{installation}/users/{owner}/corpora/memory/dataset/seed"),b"seed");
+            for module in MODULES {
+                service.seed(&format!("tenant/v1/installations/{installation}/users/{owner}/corpora/{module}/dataset/seed"),b"seed");
+            }
         }
     }
     for (actor, address, bearer, owner) in actors {
-        for installation in installations {
-            eprintln!("USER four operations {actor}/{installation}");
+        for (module, installation) in MODULES
+            .into_iter()
+            .flat_map(|module| installations.map(|installation| (module, installation)))
+        {
+            eprintln!("USER four operations {actor}/{module}/{installation}");
+            let body = |installation: &str| corpus_body(module, installation);
+            let sibling = MODULES.into_iter().find(|other| *other != module).unwrap();
             let root =
-                format!("tenant/v1/installations/{installation}/users/{owner}/corpora/memory");
+                format!("tenant/v1/installations/{installation}/users/{owner}/corpora/{module}");
             let seed = format!("{root}/dataset/seed");
             let foreign = [
                 format!(
-                    "tenant/v1/installations/{}/users/{owner}/corpora/memory/dataset/seed",
+                    "tenant/v1/installations/{}/users/{owner}/corpora/{module}/dataset/seed",
                     if installation == "Install-A" {
                         "Install-B"
                     } else {
@@ -740,10 +759,13 @@ async fn user_memory_storage_credentials_http_contract() {
                     }
                 ),
                 format!(
-                    "tenant/v1/installations/install-a/users/{owner}/corpora/memory/dataset/seed"
+                    "tenant/v1/installations/install-a/users/{owner}/corpora/{module}/dataset/seed"
                 ),
                 format!("{root}2/dataset/seed"),
-                format!("tenant/v1/projects/{A}/corpora/memory/dataset/seed"),
+                format!(
+                    "tenant/v1/installations/{installation}/users/{owner}/corpora/{sibling}/dataset/seed"
+                ),
+                format!("tenant/v1/projects/{A}/corpora/{module}/dataset/seed"),
                 format!("tenant/v1/projects/{B}/registry/seed"),
                 "tenant/v1/hub/global/registry/seed".into(),
             ];
@@ -797,7 +819,7 @@ async fn user_memory_storage_credentials_http_contract() {
                 &keys,
             );
             for other in OWNER_KEYS.into_iter().filter(|other| *other != owner) {
-                denied(read.get(&ObjectPath::from(format!("tenant/v1/installations/{installation}/users/{other}/corpora/memory/dataset/seed"))).await,&keys);
+                denied(read.get(&ObjectPath::from(format!("tenant/v1/installations/{installation}/users/{other}/corpora/{module}/dataset/seed"))).await,&keys);
             }
             restricted(&mut c, "write").await;
             let write_keys = success(

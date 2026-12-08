@@ -6,7 +6,7 @@ import type { AccessResult, GrantRule } from '@/api/schemas'
  * is never decided here: the Broker answers that (`GET access`, `GET grants/{id}/impact`).
  */
 
-export const MODULES = ['task', 'memory', 'knowledge', 'ast'] as const
+export const MODULES = ['task', 'memory', 'knowledge', 'ast', 'answer'] as const
 export const S3_OPS = ['read', 'write', 'publish', 'delete'] as const
 export type S3Op = (typeof S3_OPS)[number]
 

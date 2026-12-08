@@ -7,7 +7,7 @@ import { canUpgrade, detectPreset, grantId, nearestPreset, presetGrant, rightsFr
 describe('presets', () => {
   it('Read bundles Hub, downloads, module reads and presence reads', () => {
     expect(presetGrant('read', false)).toEqual({
-      capabilities: ['ast:read', 'hub', 'knowledge:read', 'memory:read', 'presence:read', 's3', 'task:read'],
+      capabilities: ['answer:read', 'ast:read', 'hub', 'knowledge:read', 'memory:read', 'presence:read', 's3', 'task:read'],
       s3_operations: ['read'],
     })
   })
@@ -15,7 +15,7 @@ describe('presets', () => {
   it('Contribute adds module writes, uploads and presence publishing; AI adds embeddings and rerank', () => {
     const grant = presetGrant('contribute', true)
     expect(grant.capabilities).toEqual(
-      expect.arrayContaining(['task:write', 'memory:write', 'knowledge:write', 'ast:write', 'presence:publish', 'embeddings', 'rerank']),
+      expect.arrayContaining(['task:write', 'memory:write', 'knowledge:write', 'ast:write', 'answer:write', 'presence:publish', 'embeddings', 'rerank']),
     )
     expect(grant.s3_operations).toEqual(['read', 'write'])
     expect(presetGrant('maintain', false).s3_operations).toEqual(['read', 'write', 'publish', 'delete'])
@@ -35,9 +35,18 @@ describe('upgrading an old grant', () => {
     expect(canUpgrade(old)).toBe(true)
     const up = nearestPreset(old)
     expect(up.preset).toBe('read')
-    expect(up.added).toEqual(['ast:read', 'knowledge:read', 'memory:read', 'presence:read', 'task:read'])
+    expect(up.added).toEqual(['answer:read', 'ast:read', 'knowledge:read', 'memory:read', 'presence:read', 'task:read'])
     expect(up.removed).toEqual([])
     expect(up.addedOps).toEqual([])
+  })
+
+  it('moves a Read grant without the Answer module to Read by adding only answer:read', () => {
+    const before = { capabilities: ['ast:read', 'hub', 'knowledge:read', 'memory:read', 'presence:read', 's3', 'task:read'], s3_operations: ['read' as const] }
+    expect(detectPreset(before).preset).toBe('custom')
+    const up = nearestPreset(before)
+    expect(up.preset).toBe('read')
+    expect(up.added).toEqual(['answer:read'])
+    expect(up.removed).toEqual([])
   })
 
   it('keeps AI and picks Maintain when the grant could already publish', () => {
@@ -61,7 +70,9 @@ describe('rights', () => {
   })
 
   it('groups the Broker answer into rights with the grants behind each', () => {
-    const rights = rightsFromAccess(answer({ hub: ['a'], 's3:read': ['a'], 'task:read': ['a'], 'memory:read': ['b'], 'knowledge:read': ['a'], 'ast:read': ['a'], rerank: ['ai'] }))
+    const rights = rightsFromAccess(
+      answer({ hub: ['a'], 's3:read': ['a'], 'task:read': ['a'], 'memory:read': ['b'], 'knowledge:read': ['a'], 'ast:read': ['a'], 'answer:read': ['a'], rerank: ['ai'] }),
+    )
     const by = Object.fromEntries(rights.map((r) => [r.right, r]))
     expect(by.hub!.state).toBe('yes')
     expect(by['modules:read']).toMatchObject({ state: 'yes', grants: ['a', 'b'] })

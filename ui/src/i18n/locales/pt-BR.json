@@ -173,8 +173,8 @@
     "storage:write": "Enviar artefatos",
     "storage:publish": "Publicar no Hub",
     "storage:delete": "Excluir artefatos publicados",
-    "modules:read": "Ler tarefas, memória, docs e código",
-    "modules:write": "Escrever tarefas, memória e docs",
+    "modules:read": "Ler tarefas, memória, respostas, docs e código",
+    "modules:write": "Escrever tarefas, memória, respostas e docs",
     "presence:read": "Ver quem está trabalhando agora",
     "presence:publish": "Compartilhar a própria atividade",
     "ai": "Busca com IA"
@@ -213,11 +213,11 @@
   "presets": {
     "read": {
       "name": "Leitura",
-      "body": "Encontrar e baixar do Hub, ler tarefas, memória, docs e código, e ver quem está trabalhando agora."
+      "body": "Encontrar e baixar do Hub, ler tarefas, memória, respostas, docs e código, e ver quem está trabalhando agora."
     },
     "contribute": {
       "name": "Contribuição",
-      "body": "Tudo da Leitura, mais enviar artefatos, escrever tarefas, memória e docs, e compartilhar a própria atividade."
+      "body": "Tudo da Leitura, mais enviar artefatos, escrever tarefas, memória, respostas e docs, e compartilhar a própria atividade."
     },
     "maintain": {
       "name": "Manutenção",
@@ -235,7 +235,7 @@
   "capGroups": {
     "hub": "Hub",
     "storage": "Armazenamento",
-    "modules": "Tarefas, memória, docs e código",
+    "modules": "Tarefas, memória, respostas, docs e código",
     "presence": "Presença (Agora)",
     "ai": "IA"
   },

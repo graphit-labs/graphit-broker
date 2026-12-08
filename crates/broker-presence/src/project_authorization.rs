@@ -103,6 +103,7 @@ enum ModuleRequest {
     Memory,
     Knowledge,
     Ast,
+    Answer,
     Hub,
 }
 impl From<ModuleRequest> for Module {
@@ -112,6 +113,7 @@ impl From<ModuleRequest> for Module {
             ModuleRequest::Memory => Self::Memory,
             ModuleRequest::Knowledge => Self::Knowledge,
             ModuleRequest::Ast => Self::Ast,
+            ModuleRequest::Answer => Self::Answer,
             ModuleRequest::Hub => Self::Hub,
         }
     }
@@ -182,6 +184,26 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<ProjectRequest>(raw).is_err());
         }
+    }
+    #[test]
+    fn project_request_names_every_module() {
+        for module in [
+            Module::Task,
+            Module::Memory,
+            Module::Knowledge,
+            Module::Ast,
+            Module::Answer,
+            Module::Hub,
+        ] {
+            let raw = format!(
+                r#"{{"project_id":"p","module":"{}","action":"read"}}"#,
+                module.as_str()
+            );
+            let request = serde_json::from_str::<ProjectRequest>(&raw).unwrap();
+            assert_eq!(Module::from(request.module), module);
+        }
+        let raw = r#"{"project_id":"p","module":"Answer","action":"read"}"#;
+        assert!(serde_json::from_str::<ProjectRequest>(raw).is_err());
     }
     #[test]
     fn broker_configuration_is_validated() {

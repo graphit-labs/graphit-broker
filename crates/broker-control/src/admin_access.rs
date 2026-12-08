@@ -13,7 +13,7 @@ use crate::{
 use std::collections::BTreeSet;
 
 /// Every capability the access view reports, in display order.
-pub const ACCESS_CAPABILITIES: [&str; 17] = [
+pub const ACCESS_CAPABILITIES: [&str; 19] = [
     "hub",
     "s3:read",
     "s3:write",
@@ -23,10 +23,12 @@ pub const ACCESS_CAPABILITIES: [&str; 17] = [
     "memory:read",
     "knowledge:read",
     "ast:read",
+    "answer:read",
     "task:write",
     "memory:write",
     "knowledge:write",
     "ast:write",
+    "answer:write",
     "presence:read",
     "presence:publish",
     "embeddings",
@@ -168,6 +170,7 @@ fn granted(policy: &Policy, who: Option<Who<'_>>, project: &str, capability: &st
         "memory" => Some(Module::Memory),
         "knowledge" => Some(Module::Knowledge),
         "ast" => Some(Module::Ast),
+        "answer" => Some(Module::Answer),
         _ => None,
     };
     match capability.split_once(':') {
@@ -508,6 +511,34 @@ mod tests {
         assert!(granted(&p, exact.who(), A, "hub"));
         assert!(granted(&p, exact.who(), A, "s3:read"));
         assert!(!granted(&p, exact.who(), A, "s3:write"));
+    }
+
+    #[test]
+    fn answer_rights_are_their_own_module() {
+        let p = policy(vec![rule(
+            "g",
+            "team",
+            "plat*",
+            &["answer:read", "*:write"],
+            &[A],
+        )]);
+        // A glob audience: storage stays out, so `*:write` names exactly the module writes.
+        let team = Caller::of(&AccessPrincipal::Team("platform".into()));
+        let rights: Vec<_> = ACCESS_CAPABILITIES
+            .iter()
+            .filter(|cap| granted(&p, team.who(), A, cap))
+            .collect();
+        assert_eq!(
+            rights,
+            [
+                &"answer:read",
+                &"task:write",
+                &"memory:write",
+                &"knowledge:write",
+                &"ast:write",
+                &"answer:write"
+            ]
+        );
     }
 
     #[test]

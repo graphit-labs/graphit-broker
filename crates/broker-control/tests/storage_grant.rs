@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 backend_test!(
     project_scopes_reach_their_module_roots,
     operations_and_prefix_templates_narrow_the_grant,
-    user_memory_is_namespaced_by_the_caller,
+    user_corpora_are_namespaced_by_the_caller_and_module,
     the_global_hub_needs_hub_and_one_route,
     hub_discovery_lists_selectors_and_routes,
 );
@@ -61,6 +61,21 @@ async fn project_scopes_reach_their_module_roots(backend: Backend) {
         task.prefixes(Op::Delete),
         [format!("v1/projects/{A}/corpora/task")]
     );
+    let answer = f
+        .control
+        .storage_grant(
+            &alice,
+            &StorageScope::project(A, Module::Answer).unwrap(),
+            "default",
+        )
+        .await
+        .unwrap();
+    for op in Op::ALL {
+        assert_eq!(
+            answer.prefixes(op),
+            [format!("v1/projects/{A}/corpora/answer")]
+        );
+    }
     let error = f
         .control
         .storage_grant(
@@ -117,28 +132,43 @@ async fn operations_and_prefix_templates_narrow_the_grant(backend: Backend) {
     grant.check().unwrap();
 }
 
-async fn user_memory_is_namespaced_by_the_caller(backend: Backend) {
+async fn user_corpora_are_namespaced_by_the_caller_and_module(backend: Backend) {
     let f = Fixture::new(backend).await;
     let alice = f.alice("alice", &[]).await;
     let bob = f.alice("bob", &[]).await;
     f.grants(&[rule("s", "authenticated", "", &["s3"], &[])])
         .await;
-    let scope = StorageScope::user_memory("laptop-1").unwrap();
-    let a = f
-        .control
-        .storage_grant(&alice, &scope, "default")
-        .await
-        .unwrap();
-    let b = f
-        .control
-        .storage_grant(&bob, &scope, "default")
-        .await
-        .unwrap();
-    let prefix = &a.prefixes(Op::Write)[0];
-    assert!(prefix.starts_with("v1/installations/laptop-1/users/"));
-    assert!(prefix.ends_with("/corpora/memory"));
-    assert_ne!(prefix, &b.prefixes(Op::Write)[0]);
-    assert!(StorageScope::user_memory("a/escape").is_err());
+    let mut namespaces = Vec::new();
+    for module in [Module::Memory, Module::Answer] {
+        let scope = StorageScope::user_corpus("laptop-1", module).unwrap();
+        assert_eq!(scope.module(), module);
+        assert_eq!(scope.installation_id(), Some("laptop-1"));
+        let a = f
+            .control
+            .storage_grant(&alice, &scope, "default")
+            .await
+            .unwrap();
+        let b = f
+            .control
+            .storage_grant(&bob, &scope, "default")
+            .await
+            .unwrap();
+        let prefix = &a.prefixes(Op::Write)[0];
+        assert_eq!(a.prefixes(Op::Write).len(), 1);
+        let namespace = prefix
+            .strip_prefix("v1/installations/laptop-1/users/")
+            .and_then(|rest| rest.strip_suffix(&format!("/corpora/{}", module.as_str())))
+            .unwrap();
+        assert_eq!(namespace.len(), 64);
+        assert_ne!(prefix, &b.prefixes(Op::Write)[0]);
+        namespaces.push(namespace.to_owned());
+        assert!(StorageScope::user_corpus("a/escape", module).is_err());
+    }
+    // One namespace per caller: the modules differ only in their last segment.
+    assert_eq!(namespaces[0], namespaces[1]);
+    for module in [Module::Task, Module::Knowledge, Module::Ast, Module::Hub] {
+        assert!(StorageScope::user_corpus("laptop-1", module).is_err());
+    }
 }
 
 async fn the_global_hub_needs_hub_and_one_route(backend: Backend) {

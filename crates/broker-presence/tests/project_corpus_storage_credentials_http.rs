@@ -632,16 +632,16 @@ async fn project_corpus_storage_credentials_http_contract() {
         ("access", local.address, access_auth.as_str()),
         ("service", local.address, service_auth.as_str()),
     ];
-    let modules = ["task", "memory", "knowledge", "ast"];
+    let modules = ["task", "memory", "knowledge", "ast", "answer"];
     for module in modules {
         let root = format!("tenant/v1/projects/{A}/corpora/{module}");
         let seed = format!("{root}/dataset/seed");
         let sibling = format!("tenant/v1/projects/{B}/corpora/{module}/dataset/seed");
         let boundary = format!("{root}2/dataset/seed");
         let hub = format!("tenant/v1/projects/{A}/artifacts/seed");
-        let user = "tenant/v1/installations/install/users/literal/corpora/memory/seed";
+        let user = format!("tenant/v1/installations/install/users/literal/corpora/{module}/seed");
         let global = "tenant/v1/hub/global/registry/seed";
-        for key in [&seed, &sibling, &boundary, &hub, user, global] {
+        for key in [&seed, &sibling, &boundary, &hub, &user, global] {
             service.seed(key, b"seed");
         }
         for other in modules.into_iter().filter(|other| *other != module) {
@@ -704,7 +704,7 @@ async fn project_corpus_storage_credentials_http_contract() {
                 &keys,
             );
             denied(read.delete(&ObjectPath::from(seed.clone())).await, &keys);
-            for other in [&sibling, &boundary, &hub, user, global] {
+            for other in [&sibling, &boundary, &hub, &user, global] {
                 eprintln!("corpus cross-root denial {module}/{actor}/{other}");
                 denied(read.get(&ObjectPath::from(other.to_owned())).await, &keys);
                 denied(

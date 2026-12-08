@@ -159,7 +159,7 @@ fn body(scope: &StorageScope) -> Body {
         if let Some(project) = scope.project_id() {
             json!({"scope":"project","project_id":project,"module":scope.module().as_str()})
         } else if let Some(installation) = scope.installation_id() {
-            json!({"scope":"user","module":"memory","installation_id":installation})
+            json!({"scope":"user","module":scope.module().as_str(),"installation_id":installation})
         } else {
             json!({"scope":"hub","module":"hub"})
         }
@@ -253,7 +253,7 @@ fn objects(keys: &Value) -> AmazonS3 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "real TCP SQLite admission and actual MinIO STS/S3 required"]
-async fn sqlite_storage_credentials_real_issuer_seven_scopes_and_fresh_acl() {
+async fn sqlite_storage_credentials_real_issuer_every_scope_and_fresh_acl() {
     let f = Fixture::new().await;
     f.grant("all", &Rule::all());
     let raw = f.signer.sign(&f.signer.claims());

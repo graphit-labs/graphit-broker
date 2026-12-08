@@ -173,8 +173,8 @@
     "storage:write": "Upload artifacts",
     "storage:publish": "Publish to the Hub",
     "storage:delete": "Delete published artifacts",
-    "modules:read": "Read tasks, memory, docs and code",
-    "modules:write": "Write tasks, memory and docs",
+    "modules:read": "Read tasks, memory, answers, docs and code",
+    "modules:write": "Write tasks, memory, answers and docs",
     "presence:read": "See who's working now",
     "presence:publish": "Share their own activity",
     "ai": "AI search"
@@ -213,11 +213,11 @@
   "presets": {
     "read": {
       "name": "Read",
-      "body": "Find and download from the Hub, read tasks, memory, docs and code, and see who's working now."
+      "body": "Find and download from the Hub, read tasks, memory, answers, docs and code, and see who's working now."
     },
     "contribute": {
       "name": "Contribute",
-      "body": "Everything in Read, plus upload artifacts, write tasks, memory and docs, and share their own activity."
+      "body": "Everything in Read, plus upload artifacts, write tasks, memory, answers and docs, and share their own activity."
     },
     "maintain": {
       "name": "Maintain",
@@ -235,7 +235,7 @@
   "capGroups": {
     "hub": "Hub",
     "storage": "Storage",
-    "modules": "Tasks, memory, docs and code",
+    "modules": "Tasks, memory, answers, docs and code",
     "presence": "Presence (Now)",
     "ai": "AI"
   },
