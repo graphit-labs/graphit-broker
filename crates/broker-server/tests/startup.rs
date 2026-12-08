@@ -171,7 +171,7 @@ async fn actual_cli_configuration_without_effects() {
     assert!(
         String::from_utf8(version.stdout)
             .unwrap()
-            .starts_with("graphit-broker 0.3.0")
+            .starts_with(concat!("graphit-broker ", env!("CARGO_PKG_VERSION")))
     );
     let default = native::command(BROKER)
         .env("GRAPHIT_BROKER_CONFIG", &path)
