@@ -13,12 +13,12 @@ verify its SHA-256 sidecar, and install the executable with its bundled runtime 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/graphit-labs/graphit-broker/main/install.sh
 sh install.sh                          # latest release into ~/.local/bin
-sh install.sh --version v0.5.0 --install-dir /opt/graphit/bin
+sh install.sh --version v0.5.1 --install-dir /opt/graphit/bin
 ```
 
 ```powershell
 ./install.ps1                          # latest release into %LOCALAPPDATA%\Programs\graphit-broker
-./install.ps1 -Version v0.5.0 -InstallDir C:\graphit\bin
+./install.ps1 -Version v0.5.1 -InstallDir C:\graphit\bin
 ```
 
 Both installers also accept a local archive (`--archive FILE` / `-Archive FILE`) that has its

@@ -12,7 +12,7 @@ workspace = true
 axum = { version = "=0.8.9", default-features = false, features = ["json"] }
 moka = { version = "=0.12.16", default-features = false, features = ["sync"] }
 rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
-broker-now-wire = { path = "../broker-now-wire", version = "=0.5.0" }
+broker-now-wire = { path = "../broker-now-wire", version = "=0.5.1" }
 oxide-auth = { version = "=0.6.1", default-features = false }
 openidconnect = { version = "=4.1.0", default-features = false }
 oauth2 = { version = "=5.0.0", default-features = false }
