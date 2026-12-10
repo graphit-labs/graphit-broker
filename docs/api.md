@@ -160,8 +160,7 @@ write the mesh.
 
 | Method and path | Needs |
 |---|---|
-| `PUT /v1/mesh/projects/{project_id}?version=V` | The indexing worker's credential (`indexing:work`, as for `/v1/indexing/workers/{worker}`); a registered repository pinned to the project; the project active in the Hub catalogue |
-| `DELETE /v1/mesh/projects/{project_id}?version=V` | The indexing worker's credential (`indexing:work`) |
+| `PUT /v1/mesh/projects/{project_id}?version=V` | The indexing worker's credential (`indexing:work`, as for `/v1/indexing/workers/{worker}`) holding the lease of branch `V`'s index job in the repository pinned to the project; the project active in the Hub catalogue |
 | `GET /v1/mesh?version=default\|all&kind=K` | an authenticated caller; systems without `mesh:read` are anonymous |
 | `GET /v1/mesh/projects/{project_id}?version=V` | `mesh:read` on the project |
 | `GET /v1/mesh/impact?project=P&version=V&kind=K&identity=I&depth=D` | `mesh:read` on the project |
@@ -192,15 +191,16 @@ dependencies `calls`, `subscribes`, `links`, `reads`, `writes`) and optionally `
 (`{"project": id or name, "version"?}`), `origin` (`extracted` by default, `declared`,
 `agent`), `confidence` (`high`, `medium` by default, `low`), `evidence` (at most 8
 repository-relative locations) and `note`. The answer is `204`, also when the document was
-already stored. Failures: `403 forbidden` (no `indexing:work`, or no registered repository
-pinned to the project), `400 invalid_version` (no or a bad `version`),
+already stored. Failures: `403 forbidden` (no `indexing:work`, or no live lease of this
+branch's index job held by a worker of this credential, in a registered repository pinned to
+the project), `400 invalid_version` (no or a bad `version`),
 `400 invalid_project`, `400 invalid_mesh_document` with `field` and `reason` (wrong format,
 another project or version, an unknown field, a bad digest, time, alias, role or evidence path,
 more than 100 000 items), `413 body_too_large`, `409 project_not_in_catalog`, `503
 catalog_unavailable`.
 
-**`DELETE`** the same path removes one version's document (a deleted branch): `204`, also
-when there was none.
+There is no `DELETE`: the Broker drops a document once its branch is no longer indexed (see
+[service mesh](mesh.md#who-feeds-it-and-who-reads-it)).
 
 **`GET /v1/mesh`** answers the graph. `version=default` (the default) draws edges from each
 system's default version, `version=all` from every version; `kind` keeps one kind's edges.

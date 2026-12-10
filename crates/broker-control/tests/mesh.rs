@@ -1,6 +1,7 @@
 //! The mesh store on every backend: documents persist with their resolution, a recompute only
-//! writes what changed, the catalogue decides which projects take part, concurrent pushes
-//! serialise, and grants decide which systems a caller reads.
+//! writes what changed, a document lives as long as its branch is indexed, the catalogue
+//! decides which projects take part, concurrent pushes serialise, only the worker indexing a
+//! branch pushes it, and grants decide which systems a caller reads.
 use broker_control::{
     Action, Listing, Mesh, MeshCatalog, Module,
     db::Value,
@@ -21,11 +22,12 @@ use std::{
 
 backend_test!(
     documents_persist_with_their_resolution,
+    documents_follow_their_branches,
     the_catalogue_decides_which_projects_take_part,
     concurrent_pushes_take_turns,
     large_documents_round_trip,
     grants_select_readable_systems,
-    pushes_follow_registered_repositories,
+    pushes_need_the_branch_lease,
 );
 
 const ORDERS: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
@@ -95,6 +97,47 @@ async fn push(mesh: &Mesh, catalog: &Catalog, document: &MeshDocument) -> bool {
         .unwrap();
     mesh.put(document, &listing).await.unwrap()
 }
+/// The repository id pinned to `project` by [`pin`].
+fn repository(n: u8) -> String {
+    format!("01D39ZY06FGSCTVN4T2V9PKJ{n:02}")
+}
+/// Registers repository `n` pinned to `project` with `branches` indexed, as the Broker's
+/// indexing does.
+async fn pin(f: &Fixture, n: u8, project: &str, branches: &[&str]) {
+    f.exec(
+        "INSERT INTO indexing_repositories(id,name,url,host,provider,project_id,project_name,\
+         default_branch,branch_include_json,branch_exclude_json,max_branches,\
+         webhook_secret_ciphertext,submodules,partial_clone,enabled,revision,webhook_state,\
+         created_by,created_at,updated_at) VALUES($1,$2,$3,'git.example','generic',$4,'x',\
+         'main','[]','[]',10,'sealed',0,0,1,1,'manual','local|admin',1,1)",
+        &[
+            repository(n).into(),
+            format!("repo-{n}").into(),
+            format!("git@git.example:team/repo-{n}.git").into(),
+            project.into(),
+        ],
+    )
+    .await;
+    for branch in branches {
+        f.exec(
+            "INSERT INTO indexing_branches(repository_id,branch_hash,branch,head_sha,\
+             indexed_sha,status,updated_at) VALUES($1,$2,$3,'a','a','indexed',1)",
+            &[
+                repository(n).into(),
+                format!("{branch:0>64}").into(),
+                (*branch).into(),
+            ],
+        )
+        .await;
+    }
+}
+async fn branch_status(f: &Fixture, branch: &str, status: &str) {
+    f.exec(
+        "UPDATE indexing_branches SET status=$2 WHERE branch=$1",
+        &[branch.into(), status.into()],
+    )
+    .await;
+}
 async fn count(f: &Fixture, table: &str) -> i64 {
     match f
         .scalar(&format!("SELECT COUNT(*) FROM {table}"), &[])
@@ -156,23 +199,73 @@ async fn documents_persist_with_their_resolution(backend: Backend) {
         mesh.document(ORDERS, "release/1").await.unwrap(),
         Some(orders("release/1"))
     );
-    // Deleting main leaves release/1 as the default; deleting it again finds nothing.
-    let listing = mesh.listing(&*catalog, None).await.unwrap();
-    assert!(mesh.delete(ORDERS, "main", &listing).await.unwrap());
-    assert!(!mesh.delete(ORDERS, "main", &listing).await.unwrap());
+    assert_eq!(count(&f, "mesh_documents").await, 3);
+}
+
+async fn documents_follow_their_branches(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let mesh = mesh(&f);
+    let catalog = Catalog::with(&[(ORDERS, "orders"), (SHOP, "shop")]);
+    pin(&f, 1, ORDERS, &["main", "release/1"]).await;
+    pin(&f, 2, SHOP, &["main"]).await;
+    push(&mesh, &catalog, &shop()).await;
+    push(&mesh, &catalog, &orders("main")).await;
+    push(&mesh, &catalog, &orders("release/1")).await;
+    // Every branch is indexed: nothing to drop.
+    assert!(!mesh.reconcile(&*catalog).await.unwrap());
+    // A branch being indexed again keeps its document.
+    branch_status(&f, "release/1", "pending").await;
+    assert!(!mesh.reconcile(&*catalog).await.unwrap());
+    // Deleted (before and after its retirement), retired or excluded, main's document goes and
+    // release/1 becomes the default version shop's call resolves to.
+    f.exec(
+        "UPDATE indexing_branches SET status='deleted' WHERE branch='main' AND repository_id=$1",
+        &[repository(1).into()],
+    )
+    .await;
+    assert!(mesh.reconcile(&*catalog).await.unwrap());
+    assert_eq!(mesh.document(ORDERS, "main").await.unwrap(), None);
     let snapshot = mesh.snapshot().await.unwrap();
-    assert_eq!(
-        snapshot.system(ORDERS).unwrap().default_version,
-        "release/1"
-    );
+    assert_eq!(snapshot.system(ORDERS).unwrap().versions, ["release/1"]);
     assert_eq!(snapshot.edges[0].to.as_ref().unwrap().version, "release/1");
-    assert_eq!(count(&f, "mesh_documents").await, 2);
+    assert!(!mesh.reconcile(&*catalog).await.unwrap());
+    for status in ["excluded", "no_marker", "ephemeral", "project_mismatch"] {
+        push(&mesh, &catalog, &orders("release/1")).await;
+        branch_status(&f, "release/1", status).await;
+        assert!(mesh.reconcile(&*catalog).await.unwrap(), "{status}");
+        assert_eq!(mesh.document(ORDERS, "release/1").await.unwrap(), None);
+        branch_status(&f, "release/1", "indexed").await;
+    }
+    let snapshot = mesh.snapshot().await.unwrap();
+    assert!(snapshot.system(ORDERS).is_none());
+    assert_eq!(snapshot.edges[0].status, EdgeStatus::Unresolved);
+    // A branch whose retirement finished is forgotten: its document goes too.
+    push(&mesh, &catalog, &orders("release/1")).await;
+    f.exec(
+        "DELETE FROM indexing_branches WHERE branch='release/1'",
+        &[],
+    )
+    .await;
+    assert!(mesh.reconcile(&*catalog).await.unwrap());
+    assert_eq!(count(&f, "mesh_documents").await, 1);
+    // A repository being deleted takes every document of its project with it.
+    f.exec(
+        "UPDATE indexing_repositories SET deleting_at=5 WHERE id=$1",
+        &[repository(2).into()],
+    )
+    .await;
+    assert!(mesh.reconcile(&*catalog).await.unwrap());
+    assert_eq!(count(&f, "mesh_documents").await, 0);
+    assert_eq!(count(&f, "mesh_systems").await, 0);
+    assert_eq!(count(&f, "mesh_edges").await, 0);
 }
 
 async fn the_catalogue_decides_which_projects_take_part(backend: Backend) {
     let f = Fixture::new(backend).await;
     let mesh = mesh(&f);
     let catalog = Catalog::with(&[(ORDERS, "orders"), (SHOP, "shop")]);
+    pin(&f, 1, ORDERS, &["main"]).await;
+    pin(&f, 2, SHOP, &["main"]).await;
     push(&mesh, &catalog, &orders("main")).await;
     push(&mesh, &catalog, &shop()).await;
     assert!(!mesh.reconcile(&*catalog).await.unwrap());
@@ -290,24 +383,61 @@ async fn grants_select_readable_systems(backend: Backend) {
     assert_eq!(write.code, "invalid_operation");
 }
 
-async fn pushes_follow_registered_repositories(backend: Backend) {
+async fn pushes_need_the_branch_lease(backend: Backend) {
     let f = Fixture::new(backend).await;
     let mesh = Mesh::new(f.control.clone(), Duration::from_secs(20));
-    assert!(!mesh.indexed(ORDERS).await.unwrap());
+    let owner = "local|worker-subject";
+    let leased =
+        async |version: &str, subject: &str| mesh.leased(ORDERS, version, subject).await.unwrap();
+    assert!(!leased("main", owner).await);
+    pin(&f, 1, ORDERS, &["main"]).await;
+    // A registered repository alone is not enough: a worker must hold the branch's index job.
+    assert!(!leased("main", owner).await);
     f.exec(
-        "INSERT INTO indexing_repositories(id,name,url,host,provider,project_id,project_name,\
-         default_branch,branch_include_json,branch_exclude_json,max_branches,\
-         webhook_secret_ciphertext,submodules,partial_clone,enabled,revision,webhook_state,\
-         created_by,created_at,updated_at) VALUES('01D39ZY06FGSCTVN4T2V9PKJ00','orders',\
-         'git@git.example:orders.git','git.example','generic',$1,'orders','main','[]','[]',10,\
-         'sealed',0,0,1,1,'manual','local|admin',1,1)",
-        &[ORDERS.into()],
+        "INSERT INTO indexing_workers(worker_id,owner_subject,hostname,code_version,capacity,\
+         active_jobs,ssh_public_keys_json,version_key,started_at,heartbeat_at) \
+         VALUES('worker-1',$1,'host','0.5.0',1,1,'[]',1,1,1)",
+        &[owner.into()],
     )
     .await;
-    assert!(mesh.indexed(ORDERS).await.unwrap());
-    assert!(!mesh.indexed(SHOP).await.unwrap());
+    f.exec(
+        "INSERT INTO indexing_jobs(id,repository_id,kind,branch,branch_hash,commit_sha,\
+         force_rebuild,state,priority,run_after,attempts,max_attempts,lease_owner,\
+         lease_expires_at,lock_key,trigger_source,requested_by,created_at) \
+         VALUES('01D39ZY06FGSCTVN4T2V9PKK00',$1,'index','main',$2,'a',0,'leased',30,1,1,3,\
+         'worker-1',$3,'lock','webhook','',1)",
+        &[
+            repository(1).into(),
+            format!("{:0>64}", "main").into(),
+            i64::MAX.into(),
+        ],
+    )
+    .await;
+    assert!(leased("main", owner).await);
+    // Another branch, another credential's subject or another project is refused.
+    assert!(!leased("release/1", owner).await);
+    assert!(!leased("main", "local|someone-else").await);
+    assert!(!mesh.leased(SHOP, "main", owner).await.unwrap());
+    // So is an expired lease, a job of another kind or a finished one.
+    f.exec("UPDATE indexing_jobs SET lease_expires_at=1", &[])
+        .await;
+    assert!(!leased("main", owner).await);
+    f.exec(
+        "UPDATE indexing_jobs SET lease_expires_at=$1,kind='retire'",
+        &[i64::MAX.into()],
+    )
+    .await;
+    assert!(!leased("main", owner).await);
+    f.exec(
+        "UPDATE indexing_jobs SET kind='index',state='succeeded'",
+        &[],
+    )
+    .await;
+    assert!(!leased("main", owner).await);
+    f.exec("UPDATE indexing_jobs SET state='leased'", &[]).await;
+    assert!(leased("main", owner).await);
     // A repository being deleted no longer feeds the mesh.
     f.exec("UPDATE indexing_repositories SET deleting_at=5", &[])
         .await;
-    assert!(!mesh.indexed(ORDERS).await.unwrap());
+    assert!(!leased("main", owner).await);
 }

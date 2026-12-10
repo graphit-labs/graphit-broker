@@ -1,5 +1,5 @@
-//! The mesh API over HTTP: indexing workers push (`indexing:work`, a registered repository
-//! pinned to the project, the Hub catalogue), document validation, `mesh:read` and the graph
+//! The mesh API over HTTP: indexing workers push (`indexing:work`, the branch's index job in
+//! the repository pinned to the project, the Hub catalogue), document validation, `mesh:read` and the graph
 //! with anonymous systems, system details, impact and the console's routes.
 use broker_control::{AdminGrantRoutes, Error, Mesh, MeshCatalog};
 use broker_presence::{AdminHttpConfig, MeshHttp, MeshHttpConfig, admin_router, mesh_router};
@@ -176,6 +176,32 @@ async fn pin(f: &Fixture, n: u8, project: &str) {
     )
     .await;
 }
+/// Registers the worker of `owner` and leases it the index job of `branch` in repository `n`,
+/// as the job API does.
+async fn lease(f: &Fixture, n: u8, branch: &str, owner: &str) {
+    f.exec(
+        "INSERT INTO indexing_workers(worker_id,owner_subject,hostname,code_version,capacity,\
+         active_jobs,ssh_public_keys_json,version_key,started_at,heartbeat_at) \
+         SELECT 'worker-1',$1,'host','0.5.0',4,1,'[]',1,1,1 WHERE NOT EXISTS \
+         (SELECT 1 FROM indexing_workers WHERE worker_id='worker-1')",
+        &[owner.into()],
+    )
+    .await;
+    f.exec(
+        "INSERT INTO indexing_jobs(id,repository_id,kind,branch,branch_hash,commit_sha,\
+         force_rebuild,state,priority,run_after,attempts,max_attempts,lease_owner,\
+         lease_expires_at,lock_key,trigger_source,requested_by,created_at) \
+         VALUES($1,$2,'index',$3,$4,'a',0,'leased',30,1,1,3,'worker-1',$5,$1,'webhook','',1)",
+        &[
+            format!("01D39ZY06FGSCTVN4T2V9PKK{n:02}").into(),
+            format!("01D39ZY06FGSCTVN4T2V9PKJ{n:02}").into(),
+            branch.into(),
+            format!("{branch:0>64}").into(),
+            i64::MAX.into(),
+        ],
+    )
+    .await;
+}
 async fn put(base: &str, token: &str, id: &str, version: &str, body: &Value) -> Reply {
     call(
         base,
@@ -199,6 +225,9 @@ async fn mesh_http_contract() {
     f.user("worker", "service", &[]).await;
     f.bearer("gb_sc_worker", "worker", LOCAL_AUDIENCE, &[], hour)
         .await;
+    f.user("other", "service", &[]).await;
+    f.bearer("gb_sc_other", "other", LOCAL_AUDIENCE, &[], hour)
+        .await;
     f.assign(&format!("local|{}", subject("alice")), "admin")
         .await;
     f.assign(&format!("local|{}", subject("bob")), "user").await;
@@ -211,11 +240,13 @@ async fn mesh_http_contract() {
             &[ORDERS, SHOP, UNLISTED],
         ),
         rule("worker", "user", "worker", &["indexing:work"], &["*"]),
+        rule("other", "user", "other", &["indexing:work"], &["*"]),
         rule("bob", "user", "bob", &["mesh:read"], &[SHOP]),
     ])
     .await;
     for (n, project) in [ORDERS, SHOP, UNLISTED].into_iter().enumerate() {
         pin(&f, n as u8, project).await;
+        lease(&f, n as u8, "main", &format!("local|{}", subject("worker"))).await;
     }
     let (server, base) = serve(&f).await;
     let base = base.as_str();
@@ -233,7 +264,7 @@ async fn mesh_http_contract() {
     put(base, "gb_at_alice", SHOP, "main", &shop())
         .await
         .error(403, "forbidden");
-    // The worker's credential pushes a registered repository's project; 204, also unchanged.
+    // The worker's credential pushes the branch it is indexing; 204, also unchanged.
     let worker = "gb_sc_worker";
     assert_eq!(
         put(base, worker, SHOP, "main", &shop()).await.status,
@@ -243,6 +274,16 @@ async fn mesh_http_contract() {
         put(base, worker, SHOP, "main", &shop()).await.status,
         StatusCode::NO_CONTENT
     );
+    // A branch it holds no index job for is refused, and so is another credential with
+    // indexing:work.
+    let mut release = shop();
+    release["version"] = json!("release/1");
+    put(base, worker, SHOP, "release/1", &release)
+        .await
+        .error(403, "forbidden");
+    put(base, "gb_sc_other", SHOP, "main", &shop())
+        .await
+        .error(403, "forbidden");
     // A project no registered repository is pinned to is refused, even if the Hub lists it.
     let loose = document(UNINDEXED, "loose", "main", json!({}));
     put(base, worker, UNINDEXED, "main", &loose)
@@ -267,7 +308,9 @@ async fn mesh_http_contract() {
     put(base, worker, "not-a-project", "main", &orders())
         .await
         .error(400, "invalid_project");
-    put(base, worker, ORDERS, "dev", &orders())
+    let mut dev = orders();
+    dev["version"] = json!("dev");
+    put(base, worker, ORDERS, "main", &dev)
         .await
         .error(400, "invalid_mesh_document");
     put(base, worker, SHOP, "main", &orders())
@@ -558,23 +601,13 @@ async fn mesh_http_contract() {
     .await;
     assert_eq!(carol.ok()["systems"], json!([]));
 
-    // Delete: only the worker; removing a version already gone is no error.
+    // Nobody deletes a document: the Broker drops it once its branch is no longer indexed.
     let path = format!("/v1/mesh/projects/{ORDERS}?version=main");
-    call(base, Method::DELETE, &path, Some("gb_at_bob"), None)
-        .await
-        .error(403, "forbidden");
-    call(base, Method::DELETE, &path, Some("gb_at_alice"), None)
-        .await
-        .error(403, "forbidden");
-    for _ in 0..2 {
-        assert_eq!(
-            call(base, Method::DELETE, &path, Some(worker), None)
-                .await
-                .status,
-            StatusCode::NO_CONTENT
-        );
-    }
-    let graph = call(base, Method::GET, "/v1/mesh", Some("gb_at_alice"), None).await;
-    assert_eq!(graph.ok()["systems"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        call(base, Method::DELETE, &path, Some(worker), None)
+            .await
+            .status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
     server.stop().await;
 }

@@ -44,7 +44,8 @@ Broker /v1/s3/credentials, /v1/embeddings ◄── job token (the bot) ──�
 6. A push to the Git host sends a **webhook**, which queues a new scan. A **reconcile** scan
    also runs every `reconcile_interval` (6 hours), which covers lost webhooks.
 7. A branch that is deleted, or whose marker is removed, changes ID or becomes ephemeral or
-   excluded, is **retired**: a `retire` job unpublishes every snapshot of its two artifacts.
+   excluded, is **retired**: a `retire` job unpublishes every snapshot of its two artifacts. Its
+   [service mesh](mesh.md) document leaves the mesh within a minute.
 8. After each publication the worker applies **retention**; if that fails, a `prune` job runs it
    again.
 9. Snapshots taken out of the catalogue keep their files for `payload_grace` (30 days), since
@@ -152,6 +153,9 @@ guide, *SCIP*.
   `payload_grace`; then the coordinator removes the repository and its managed grant. A
   repository with nothing published goes at once. Deleting a `deleting` repository again
   removes it at once, leaving what is still in the Hub.
+
+Either way the project's [service mesh](mesh.md) documents leave the mesh within a minute of the
+repository being deleted or marked `deleting`.
 
 ## Automatic webhooks
 
@@ -266,7 +270,7 @@ curl -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
 
 | Principal | What it is | What it can do |
 |---|---|---|
-| Worker | A service identity with a `gb_sc_` token and `indexing:work` on `*` | Register, lease, heartbeat and complete jobs, and push or remove the [service mesh](mesh.md) document of each branch it indexes (`/v1/mesh/projects/{id}?version=<branch>`, only for a project a registered repository is pinned to). Nothing else |
+| Worker | A service identity with a `gb_sc_` token and `indexing:work` on `*` | Register, lease, heartbeat and complete jobs, and push the [service mesh](mesh.md) document of the branch it is indexing (`PUT /v1/mesh/projects/{id}?version=<branch>`, only while it holds that branch's index job). Nothing else |
 | Bot | The service identity `indexing.bot.username` (default `graphit-indexer`), created at startup. It never has a long-lived credential, and administrators cannot change or delete it | Publish, through job tokens and its managed grants |
 | Job token | A `gb_ij_` token of the bot, issued when an `index`, `retire`, `prune` or `gc` job is leased; it expires at the job deadline and is revoked when the job ends or its lease is lost | Storage credentials (`/v1/s3/credentials`), embeddings and rerank. No other route accepts it |
 

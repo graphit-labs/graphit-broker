@@ -1,13 +1,15 @@
 //! The service mesh: what each Hub project provides and consumes per version, and the
 //! consumer -> provider edges between them.
 //!
-//! Graphit Code daemons and indexing workers push one `graphit.mesh/v1` document per project
-//! version. The Broker keeps documents only for projects active in its Hub catalogue
-//! ([`MeshCatalog`]), resolves every document of every listed project together
-//! ([`resolve::resolve`]) and stores the result in `mesh_systems` and `mesh_edges`, so reads
-//! never resolve. Each push, delete and catalogue change recomputes the whole mesh in one
-//! transaction that first locks the `mesh_state` row, so concurrent writers (on any replica)
-//! take turns and the stored resolution always matches the stored documents.
+//! Indexing workers push one `graphit.mesh/v1` document per project branch while they hold
+//! the branch's index job ([`Mesh::leased`]). The Broker resolves only the documents of
+//! projects active in its Hub catalogue ([`MeshCatalog`]), resolves every document of every
+//! listed project together ([`resolve::resolve`]) and stores the result in `mesh_systems` and
+//! `mesh_edges`, so reads never resolve. A document lives as long as its branch is indexed:
+//! [`Mesh::reconcile`] drops the documents of branches that were deleted, retired or excluded
+//! and of repositories being deleted. Each push and reconciliation recomputes the whole mesh in
+//! one transaction that first locks the `mesh_state` row, so concurrent writers (on any
+//! replica) take turns and the stored resolution always matches the stored documents.
 pub mod identity;
 pub mod resolve;
 pub mod validate;
@@ -82,8 +84,22 @@ static UPSERT_DOCUMENT: Sql = Sql::with_mysql(
      VALUES($1,$2,$3,$4,$5,$6) ON DUPLICATE KEY UPDATE commit_sha=VALUES(commit_sha),\
      digest=VALUES(digest),document=VALUES(document),updated_at=VALUES(updated_at)",
 );
-static INDEXED: Sql =
-    Sql::new("SELECT id FROM indexing_repositories WHERE project_id=$1 AND deleting_at IS NULL");
+/// A live index job for the branch, leased by a worker the caller owns, in the repository
+/// pinned to the project.
+static LEASED: Sql = Sql::new(
+    "SELECT j.id FROM indexing_jobs j JOIN indexing_repositories r ON r.id=j.repository_id \
+     JOIN indexing_workers w ON w.worker_id=j.lease_owner WHERE r.project_id=$1 \
+     AND r.deleting_at IS NULL AND j.kind='index' AND j.state='leased' AND j.branch=$2 \
+     AND j.lease_expires_at>$4 AND w.owner_subject=$3",
+);
+/// Documents whose branch is no longer indexed: the repository pinned to the project is gone
+/// or being deleted, or the branch was deleted, retired or excluded.
+static ORPHANS: Sql = Sql::new(
+    "SELECT d.project_id,d.version FROM mesh_documents d WHERE NOT EXISTS (SELECT 1 FROM \
+     indexing_repositories r JOIN indexing_branches b ON b.repository_id=r.id \
+     WHERE r.project_id=d.project_id AND r.deleting_at IS NULL AND b.branch=d.version \
+     AND b.status IN ('pending','indexed')) ORDER BY d.project_id,d.version",
+);
 static DELETE_DOCUMENT: Sql =
     Sql::new("DELETE FROM mesh_documents WHERE project_id=$1 AND version=$2");
 static SYSTEMS: Sql = Sql::new(
@@ -201,39 +217,24 @@ impl Mesh {
         Ok(true)
     }
 
-    /// Removes one document and recomputes. False when there was none.
-    pub async fn delete(
-        &self,
-        project: &str,
-        version: &str,
-        listing: &Listing,
-    ) -> Result<bool, Error> {
-        let mut tx = self.control.db().write(self.deadline()).await?;
-        tx.one(&LOCK, &[])
-            .await?
-            .ok_or_else(|| crate::db::corrupt(()))?;
-        if tx
-            .exec(&DELETE_DOCUMENT, &[project.into(), version.into()])
-            .await?
-            == 0
-        {
-            tx.commit().await?;
-            return Ok(false);
-        }
-        recompute(&mut tx, listing, clock()?).await?;
-        tx.commit().await?;
-        Ok(true)
-    }
-
-    /// Recomputes when a project joined or left the catalogue or was renamed there. True when
-    /// it recomputed.
+    /// Drops the documents of branches that are no longer indexed and recomputes when it
+    /// dropped one or when a project joined or left the catalogue or was renamed there. True
+    /// when it recomputed.
     pub async fn reconcile(&self, catalog: &dyn MeshCatalog) -> Result<bool, Error> {
         let listing = self.listing(catalog, None).await?;
         let mut tx = self.control.db().write(self.deadline()).await?;
         tx.one(&LOCK, &[])
             .await?
             .ok_or_else(|| crate::db::corrupt(()))?;
-        if !self.listing_changed(&mut tx, &listing).await? {
+        let orphans = tx.all(&ORPHANS, &[]).await?;
+        for row in &orphans {
+            tx.exec(
+                &DELETE_DOCUMENT,
+                &[row.text(0)?.into(), row.text(1)?.into()],
+            )
+            .await?;
+        }
+        if orphans.is_empty() && !self.listing_changed(&mut tx, &listing).await? {
             tx.commit().await?;
             return Ok(false);
         }
@@ -260,10 +261,22 @@ impl Mesh {
         Ok(wanted != stored)
     }
 
-    /// Whether a registered repository (not being deleted) is pinned to the project.
-    pub async fn indexed(&self, project: &str) -> Result<bool, Error> {
+    /// Whether a worker owned by `subject` (a principal's canonical subject) holds a live
+    /// index job for `version` in the repository pinned to `project`, which is not being
+    /// deleted. A worker pushes a branch's document right after publishing the branch.
+    pub async fn leased(&self, project: &str, version: &str, subject: &str) -> Result<bool, Error> {
         let mut tx = self.control.db().read(self.deadline()).await?;
-        let row = tx.one(&INDEXED, &[project.into()]).await?;
+        let row = tx
+            .one(
+                &LEASED,
+                &[
+                    project.into(),
+                    version.into(),
+                    subject.into(),
+                    clock()?.into(),
+                ],
+            )
+            .await?;
         tx.commit().await?;
         Ok(row.is_some())
     }

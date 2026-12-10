@@ -2,15 +2,16 @@
 //!
 //! | Route | Needs |
 //! |---|---|
-//! | `PUT /v1/mesh/projects/{project_id}?version=` | an indexing worker (`indexing:work`); a registered repository pinned to the project, which is active in the Hub catalogue |
-//! | `DELETE /v1/mesh/projects/{project_id}?version=` | an indexing worker (`indexing:work`) |
+//! | `PUT /v1/mesh/projects/{project_id}?version=` | an indexing worker (`indexing:work`) that holds the branch's index job in the repository pinned to the project, which is active in the Hub catalogue |
 //! | `GET /v1/mesh?version=default\|all&kind=` | an authenticated caller; systems without `mesh:read` are anonymous |
 //! | `GET /v1/mesh/projects/{project_id}?version=` | `mesh:read` on the project |
 //! | `GET /v1/mesh/impact?project=&version=&kind=&identity=&depth=` | `mesh:read` on the project |
 //!
 //! Only indexing workers feed the mesh, with the long-lived credential they use for the job
-//! API, so the mesh holds what the Broker indexes. Broker JWTs and local bearers of the API
-//! audience are accepted; indexing job tokens are not.
+//! API, and only for the branch they are indexing, so the mesh holds what the Broker indexes.
+//! Nobody deletes a document: the Broker drops it once its branch is no longer indexed
+//! ([`Mesh::reconcile`]). Broker JWTs and local bearers of the API audience are accepted;
+//! indexing job tokens are not.
 use crate::http::{Authenticated, Ingress, finish, no_store, within};
 use axum::{
     Json, Router,
@@ -130,10 +131,7 @@ pub fn mesh_router(control: Arc<Control>, http: MeshHttp) -> Result<Router, Erro
         Router::new()
             .route("/v1/mesh", get(graph))
             .route("/v1/mesh/impact", get(impact))
-            .route(
-                "/v1/mesh/projects/{project_id}",
-                get(system).put(push).delete(remove),
-            )
+            .route("/v1/mesh/projects/{project_id}", get(system).put(push))
             .with_state(state),
     ))
 }
@@ -321,8 +319,13 @@ async fn push(
         .ok_or_else(|| Error::invalid("invalid_version", "a version is required"))?;
     within(state.timeout, async {
         worker(&state, &principal).await?;
-        // A worker publishes only the branches of registered repositories; so does the mesh.
-        if !state.mesh.indexed(&id).await.map_err(unavailable)? {
+        // A worker pushes only the branch it is indexing, as it publishes only that branch.
+        if !state
+            .mesh
+            .leased(&id, &version, &principal.canonical_subject())
+            .await
+            .map_err(unavailable)?
+        {
             return Err(Error::denied());
         }
         let body = to_bytes(request.into_body(), MAX_DOCUMENT_BYTES)
@@ -346,34 +349,6 @@ async fn push(
         state
             .mesh
             .put(&document, &listing)
-            .await
-            .map_err(unavailable)?;
-        Ok(StatusCode::NO_CONTENT.into_response())
-    })
-    .await
-}
-
-async fn remove(
-    State(state): State<Arc<MeshState>>,
-    path: Result<Path<String>, PathRejection>,
-    Authenticated(principal): Authenticated,
-    request: Request,
-) -> Result<Response, Error> {
-    let id = project_path(path)?;
-    let version = version_param(request.uri().query())?
-        .ok_or_else(|| Error::invalid("invalid_version", "a version is required"))?;
-    within(state.timeout, async {
-        worker(&state, &principal).await?;
-        let listing = state
-            .mesh
-            .listing(&*state.catalog, None)
-            .await
-            .map_err(unavailable)?;
-        // Removing a version that is already gone is not an error: a retried retire job
-        // deletes it again.
-        state
-            .mesh
-            .delete(&id, &version, &listing)
             .await
             .map_err(unavailable)?;
         Ok(StatusCode::NO_CONTENT.into_response())

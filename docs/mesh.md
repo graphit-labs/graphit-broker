@@ -75,13 +75,20 @@ followed by a NUL byte.
 
 ## Who feeds it and who reads it
 
-**Push.** `PUT` and `DELETE /v1/mesh/projects/{project_id}?version=<branch>` take the indexing
-worker's own long-lived credential, the same bearer it sends to `/v1/indexing/workers/{worker}`
-(a `gb_sc_` service credential, or a Broker access token), and need what the worker routes
-need: `indexing:work`. A push is also refused (`403 forbidden`) unless a registered repository
-that is not being deleted is pinned to the project, as for the worker's publication of that
-project's branches, and the project must be active in the Hub catalogue. No grant writes the
-mesh: there is no `mesh:write`, and job tokens and people cannot push.
+**Push.** `PUT /v1/mesh/projects/{project_id}?version=<branch>` takes the indexing worker's
+own long-lived credential, the same bearer it sends to `/v1/indexing/workers/{worker}` (a
+`gb_sc_` service credential, or a Broker access token), and needs what the worker routes need:
+`indexing:work`. A push is also refused (`403 forbidden`) unless a worker registered by that
+credential holds a live lease on the `index` job of that branch, in the registered repository
+(not being deleted) pinned to the project: a worker pushes the branch it is indexing, right
+after publishing it, and nothing else. The project must be active in the Hub catalogue. No
+grant writes the mesh: there is no `mesh:write`, and job tokens and people cannot push.
+
+**Removal.** Nobody deletes a document. Each minute every replica drops the documents whose
+branch is no longer indexed and recomputes: the branch was deleted (before or after its
+retirement), retired, or is now `excluded`, `no_marker`, `ephemeral` or `project_mismatch`, or
+the repository pinned to the project is gone or being deleted. A branch waiting to be indexed
+again (`pending`) keeps its document.
 
 **Read.** Every authenticated caller reads the graph. A system the caller holds `mesh:read` on
 is shown in full; any other is an anonymous node (`anon:1`, `anon:2`, … numbered in id order
@@ -96,7 +103,7 @@ grant (`grants.read`) sees every system, anyone else sees through their own gran
 
 ## Storage
 
-Documents live in the Broker database (`mesh_documents`), as sent. Each push, delete or
+Documents live in the Broker database (`mesh_documents`), as sent. Each push, removal or
 catalogue change recomputes the whole mesh in one transaction that first locks the
 `mesh_state` row, so concurrent writers on any replica take turns, and writes only the systems
 (`mesh_systems`) and edges (`mesh_edges`) that changed. Reads never resolve: they read the
