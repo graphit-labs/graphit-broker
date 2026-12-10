@@ -13,7 +13,7 @@ use crate::{
 use std::collections::BTreeSet;
 
 /// Every capability the access view reports, in display order.
-pub const ACCESS_CAPABILITIES: [&str; 19] = [
+pub const ACCESS_CAPABILITIES: [&str; 20] = [
     "hub",
     "s3:read",
     "s3:write",
@@ -24,6 +24,7 @@ pub const ACCESS_CAPABILITIES: [&str; 19] = [
     "knowledge:read",
     "ast:read",
     "answer:read",
+    "mesh:read",
     "task:write",
     "memory:write",
     "knowledge:write",
@@ -171,6 +172,7 @@ fn granted(policy: &Policy, who: Option<Who<'_>>, project: &str, capability: &st
         "knowledge" => Some(Module::Knowledge),
         "ast" => Some(Module::Ast),
         "answer" => Some(Module::Answer),
+        "mesh" => Some(Module::Mesh),
         _ => None,
     };
     match capability.split_once(':') {
@@ -539,6 +541,18 @@ mod tests {
                 &"answer:write"
             ]
         );
+    }
+
+    #[test]
+    fn mesh_rights_are_their_own_module() {
+        let p = policy(vec![rule("g", "team", "plat*", &["mesh:read"], &[A])]);
+        let team = Caller::of(&AccessPrincipal::Team("platform".into()));
+        let rights: Vec<_> = ACCESS_CAPABILITIES
+            .iter()
+            .filter(|cap| granted(&p, team.who(), A, cap))
+            .collect();
+        assert_eq!(rights, [&"mesh:read"]);
+        assert!(!granted(&p, team.who(), OTHER_PROJECT, "mesh:read"));
     }
 
     #[test]

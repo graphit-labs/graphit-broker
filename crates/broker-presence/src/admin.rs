@@ -29,6 +29,7 @@ use std::{
 use zeroize::Zeroizing;
 
 mod indexing;
+mod mesh;
 mod platform;
 pub use platform::{AdminCatalog, AdminPlatform};
 
@@ -55,6 +56,8 @@ pub struct AdminHttpConfig {
     pub platform: AdminPlatform,
     /// Repository indexing; without it the repository routes are not served.
     pub indexing: Option<Arc<broker_control::Indexing>>,
+    /// The service mesh; without it the mesh routes answer `capability_disabled`.
+    pub mesh: Option<Arc<broker_control::Mesh>>,
 }
 broker_security::redacted!(AdminHttpConfig);
 impl AdminHttpConfig {
@@ -147,6 +150,7 @@ pub fn admin_router(
     if config.indexing.is_some() {
         router = indexing::routes(router);
     }
+    router = mesh::routes(router);
     let limit = axum::extract::DefaultBodyLimit::max(config.body_bytes.get());
     Ok(router.layer(limit).with_state(Arc::new(AdminState {
         control: Arc::new(control.with_timeout(config.request_timeout)),

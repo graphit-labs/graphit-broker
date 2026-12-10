@@ -104,6 +104,7 @@ enum ModuleRequest {
     Knowledge,
     Ast,
     Answer,
+    Mesh,
     Hub,
 }
 impl From<ModuleRequest> for Module {
@@ -114,6 +115,7 @@ impl From<ModuleRequest> for Module {
             ModuleRequest::Knowledge => Self::Knowledge,
             ModuleRequest::Ast => Self::Ast,
             ModuleRequest::Answer => Self::Answer,
+            ModuleRequest::Mesh => Self::Mesh,
             ModuleRequest::Hub => Self::Hub,
         }
     }
@@ -193,6 +195,7 @@ mod tests {
             Module::Knowledge,
             Module::Ast,
             Module::Answer,
+            Module::Mesh,
             Module::Hub,
         ] {
             let raw = format!(

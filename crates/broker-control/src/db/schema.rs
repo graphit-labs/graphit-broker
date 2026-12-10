@@ -12,7 +12,8 @@ use super::{Db, Dialect, Sql, Tx, Value};
 use crate::{error::Error, flow::now_micros};
 use broker_store::{
     schema::{
-        MIGRATION_1_TABLES, MIGRATION_2_TABLES, MIGRATION_3_TABLES, SchemaVersion, TABLES, Table,
+        MIGRATION_1_TABLES, MIGRATION_2_TABLES, MIGRATION_3_TABLES, MIGRATION_4_TABLES,
+        SchemaVersion, TABLES, Table,
     },
     seeds::InitialSeeds,
     time::TimestampMicros,
@@ -39,6 +40,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 3,
         statements: embeddings,
+    },
+    Migration {
+        version: 4,
+        statements: mesh,
     },
 ];
 pub const LATEST: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -73,6 +78,16 @@ fn indexing(dialect: Dialect) -> Vec<String> {
 /// Migration 3: the persistent embedding cache.
 fn embeddings(dialect: Dialect) -> Vec<String> {
     create(dialect, MIGRATION_3_TABLES)
+}
+/// Migration 4: the service mesh, with its one `mesh_state` row.
+fn mesh(dialect: Dialect) -> Vec<String> {
+    let mut statements = create(dialect, MIGRATION_4_TABLES);
+    let state = "INSERT INTO mesh_state(id,revision,updated_at) VALUES(1,0,0)";
+    statements.push(match dialect {
+        Dialect::Mysql => format!("{state} ON DUPLICATE KEY UPDATE id=VALUES(id)"),
+        _ => format!("{state} ON CONFLICT(id) DO NOTHING"),
+    });
+    statements
 }
 /// PostgreSQL sessions search `pg_catalog` first, so new tables and indexes name their schema.
 fn qualify(dialect: Dialect, ddl: String) -> String {
@@ -258,6 +273,7 @@ mod tests {
             .iter()
             .chain(MIGRATION_2_TABLES)
             .chain(MIGRATION_3_TABLES)
+            .chain(MIGRATION_4_TABLES)
             .collect();
         all.sort_by_key(|table| table.name());
         let mut declared: Vec<_> = TABLES.iter().collect();
@@ -279,6 +295,13 @@ mod tests {
             == "CREATE INDEX IF NOT EXISTS embedding_vectors_used ON public.embedding_vectors(used_at)"));
         assert!(embeddings(Dialect::Mysql)[0].contains("embedding LONGBLOB NOT NULL"));
         assert!(embeddings(Dialect::Sqlite)[0].contains("embedding BLOB NOT NULL"));
-        assert_eq!(LATEST, 3);
+        let mesh = mesh(Dialect::Postgres);
+        assert!(
+            mesh.iter().any(|s| s
+                == "CREATE INDEX IF NOT EXISTS mesh_edges_to ON public.mesh_edges(to_project)")
+        );
+        assert!(mesh.last().unwrap().ends_with("ON CONFLICT(id) DO NOTHING"));
+        assert!(super::mesh(Dialect::Mysql)[1].contains("document LONGTEXT NOT NULL"));
+        assert_eq!(LATEST, 4);
     }
 }

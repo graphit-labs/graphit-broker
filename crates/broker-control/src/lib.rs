@@ -157,6 +157,8 @@ pub use now_channel::{NowChannelAccess, NowProjectAccess, NowReadMask, PresenceC
 
 pub mod indexing;
 pub use indexing::{Indexing, IndexingConfig, hub_name};
+pub mod mesh;
+pub use mesh::{Listing, Mesh, MeshCatalog};
 
 mod device;
 pub use device::{

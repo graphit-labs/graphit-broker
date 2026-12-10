@@ -382,6 +382,30 @@ async fn serve_inner(
     let coordinator = indexing
         .as_ref()
         .map(|(indexing, _)| tokio::spawn(coordinate(indexing.clone())));
+    // The service mesh admits Hub projects, so it needs the catalogue on storage.
+    let mesh = credentials
+        .as_ref()
+        .filter(|_| storage_enabled)
+        .map(|service| {
+            let reader = Arc::new(broker_storage::HubCatalogReader::new(
+                service.clone(),
+                server.body_bytes(),
+            ));
+            let mut routes = vec![default_route.clone()];
+            routes.extend(
+                grant_routes
+                    .names()
+                    .filter(|name| *name != default_route)
+                    .map(str::to_owned),
+            );
+            let catalog: Arc<dyn broker_control::MeshCatalog> =
+                Arc::new(broker_presence::HubMeshCatalog::new(reader, routes));
+            let store = Arc::new(broker_control::Mesh::new(
+                control.clone(),
+                MESH_REQUEST_TIMEOUT,
+            ));
+            (store, catalog)
+        });
     let mut embedding_cache = None;
     let prepared = (|| {
         let upstream_login = UpstreamLoginHttpConfig {
@@ -464,6 +488,7 @@ async fn serve_inner(
                         ..Default::default()
                     },
                     indexing: indexing.as_ref().map(|(indexing, _)| indexing.clone()),
+                    mesh: mesh.as_ref().map(|(store, _)| store.clone()),
                 },
             }),
             None => None,
@@ -488,6 +513,16 @@ async fn serve_inner(
             }
             None => None,
         };
+        let mesh_http = mesh
+            .as_ref()
+            .map(|(store, catalog)| broker_presence::MeshHttp {
+                mesh: store.clone(),
+                catalog: catalog.clone(),
+                config: broker_presence::MeshHttpConfig {
+                    audience: audience.clone(),
+                    request_timeout: MESH_REQUEST_TIMEOUT,
+                },
+            });
         let http = HttpConfig {
             storage: StorageHttp {
                 service: credentials,
@@ -525,6 +560,7 @@ async fn serve_inner(
             presence,
             local_login: local_login.clone(),
             indexing,
+            mesh: mesh_http,
         };
         broker_presence::app(control.clone(), http).map_err(|_| ServerError::Configuration)
     })();
@@ -551,6 +587,7 @@ async fn serve_inner(
             return Err(error);
         }
     };
+    let mesh_task = mesh.map(|(store, catalog)| tokio::spawn(reconcile_mesh(store, catalog)));
     // Every replica flushes its own last-use times and counters and sweeps the shared cache.
     let cache_task = embedding_cache.clone().map(|cache| {
         tokio::spawn(async move {
@@ -612,6 +649,9 @@ async fn serve_inner(
                     coordinator.abort();
                 }
                 if let Some(task) = &cache_task {
+                    task.abort();
+                }
+                if let Some(task) = &mesh_task {
                     task.abort();
                 }
                 if let Some(backend) = embeddings_backend.as_ref() {
@@ -696,6 +736,10 @@ async fn serve_inner(
         task.abort();
         let _ = task.await;
     }
+    if let Some(task) = mesh_task {
+        task.abort();
+        let _ = task.await;
+    }
     if let Some(cache) = &embedding_cache
         && let Err(error) = cache.flush().await
     {
@@ -708,6 +752,25 @@ async fn serve_inner(
         return Err(ServerError::Shutdown);
     }
     outcome
+}
+
+/// Bounds a mesh request, a push's recomputation of the whole mesh included.
+const MESH_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Every replica checks each minute whether a project with mesh documents joined or left the
+/// Hub catalogue (or was renamed there) and recomputes the mesh when one did.
+async fn reconcile_mesh(
+    mesh: Arc<broker_control::Mesh>,
+    catalog: Arc<dyn broker_control::MeshCatalog>,
+) {
+    let mut interval = tokio::time::interval(Duration::from_secs(60));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        if let Err(error) = mesh.reconcile(&*catalog).await {
+            eprintln!("mesh reconcile: {}", error.code);
+        }
+    }
 }
 
 /// The coordinator loop every replica runs: the reaper requeues jobs whose lease expired

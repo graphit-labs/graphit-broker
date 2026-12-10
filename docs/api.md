@@ -42,6 +42,8 @@ include tokens, provider responses or secrets.
 | | `/oauth/*` | `oidc` | OAuth and OIDC endpoints, see [authentication](authentication.md#endpoints) |
 | POST | `/v1/s3/credentials` | `storage` | Temporary S3 credentials |
 | GET | `/v1/hub/catalog/projects` | `storage` | Projects visible to the caller |
+| PUT, DELETE | `/v1/mesh/projects/{project_id}?version=` | `storage` | An indexing worker pushes or removes a project version's mesh document |
+| GET | `/v1/mesh`, `/v1/mesh/projects/{project_id}`, `/v1/mesh/impact` | `storage` | The resolved service mesh, a system, the impact of changing an interface |
 | GET | `/v1/identity` | always | Who the bearer names: checks a service credential |
 | POST | `/v1/project/access/authorize` | `project_access` | Check one project permission |
 | POST | `/v1/embeddings` | `services.embeddings` | Embeddings |
@@ -148,6 +150,119 @@ session; the response is `Cache-Control: no-store`.
 Lists the projects whose `hub` grant matches the caller, read from each project's Hub
 metadata in storage. Anonymous calls are allowed when an anonymous grant exists.
 
+## Service mesh
+
+The dependency map between Hub projects; see [service mesh](mesh.md) for the model and the
+resolution rules. The routes accept a Broker access token and a local bearer or service
+credential of the API audience; indexing job tokens are refused. They are served when storage
+is enabled, since only projects active in the Hub catalogue take part. Only indexing workers
+write the mesh.
+
+| Method and path | Needs |
+|---|---|
+| `PUT /v1/mesh/projects/{project_id}?version=V` | The indexing worker's credential (`indexing:work`, as for `/v1/indexing/workers/{worker}`); a registered repository pinned to the project; the project active in the Hub catalogue |
+| `DELETE /v1/mesh/projects/{project_id}?version=V` | The indexing worker's credential (`indexing:work`) |
+| `GET /v1/mesh?version=default\|all&kind=K` | an authenticated caller; systems without `mesh:read` are anonymous |
+| `GET /v1/mesh/projects/{project_id}?version=V` | `mesh:read` on the project |
+| `GET /v1/mesh/impact?project=P&version=V&kind=K&identity=I&depth=D` | `mesh:read` on the project |
+
+**`PUT /v1/mesh/projects/{project_id}?version=main`** stores the mesh document of a branch the
+worker indexed (at most 8 MiB) and recomputes the mesh:
+
+```json
+{
+  "format": "graphit.mesh/v1",
+  "project": {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "name": "orders"},
+  "version": "main",
+  "commit": "9f1c…",
+  "generated_at": "2026-12-10T12:00:00Z",
+  "digest": "<sha256 hex of the canonical items>",
+  "aliases": ["orders-svc", "orders.internal"],
+  "interfaces": [{"kind": "http", "identity": "GET /orders/{}", "role": "serves",
+    "attributes": {"method": "GET", "path": "/orders/{id}"}, "origin": "extracted",
+    "confidence": "high", "evidence": [{"path": "src/routes.rs", "start_line": 10, "end_line": 12}]}],
+  "dependencies": [{"kind": "package", "identity": "cargo:payments-client", "role": "links",
+    "version": "^1.2", "origin": "declared", "target": {"project": "payments"}}]
+}
+```
+
+An item has `kind`, `identity`, `role` (interfaces `serves`, `publishes`, `owns`, `exports`;
+dependencies `calls`, `subscribes`, `links`, `reads`, `writes`) and optionally `version`,
+`attributes` (a string map: `host`, `method`, `path`, `topic`, `package`…), `target`
+(`{"project": id or name, "version"?}`), `origin` (`extracted` by default, `declared`,
+`agent`), `confidence` (`high`, `medium` by default, `low`), `evidence` (at most 8
+repository-relative locations) and `note`. The answer is `204`, also when the document was
+already stored. Failures: `403 forbidden` (no `indexing:work`, or no registered repository
+pinned to the project), `400 invalid_version` (no or a bad `version`),
+`400 invalid_project`, `400 invalid_mesh_document` with `field` and `reason` (wrong format,
+another project or version, an unknown field, a bad digest, time, alias, role or evidence path,
+more than 100 000 items), `413 body_too_large`, `409 project_not_in_catalog`, `503
+catalog_unavailable`.
+
+**`DELETE`** the same path removes one version's document (a deleted branch): `204`, also
+when there was none.
+
+**`GET /v1/mesh`** answers the graph. `version=default` (the default) draws edges from each
+system's default version, `version=all` from every version; `kind` keeps one kind's edges.
+
+```json
+{
+  "format": "graphit.mesh.graph/v1",
+  "scope": "broker",
+  "systems": [
+    {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "name": "orders", "anonymous": false, "version": "main",
+     "versions": ["main", "release/1"], "aliases": ["orders-svc"], "labels": {},
+     "interfaces": 12, "dependencies": 7, "updated_at": "2026-12-10T12:00:00Z"},
+    {"id": "anon:1", "name": null, "anonymous": true, "version": null, "versions": [],
+     "aliases": [], "labels": {}, "interfaces": 0, "dependencies": 0}
+  ],
+  "edges": [
+    {"id": "5d41402abc4b2a76b9719d911017c592", "kind": "http", "identity": "GET /orders/{}",
+     "from": {"system": "anon:1", "version": ""},
+     "to": {"system": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "version": "main"},
+     "status": "resolved", "origins": ["extracted"]},
+    {"id": "…", "kind": "package", "identity": "npm:left-pad",
+     "from": {"system": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "version": "main"}, "to": null,
+     "status": "external", "origins": ["extracted"], "version": "^1",
+     "evidence": [{"path": "package.json", "start_line": 9, "end_line": 9}]}
+  ]
+}
+```
+
+`systems` holds one node per system, also with `version=all`: `version` is its default version
+and `versions` every stored one. Statuses are `resolved`, `ambiguous` (`to` is the first
+provider by name, `candidates` lists all), `drift` (the targeted or host-named system does not
+offer the interface), `external` and `unresolved` (`to` is null). `target` is the project a
+declaration named, else the host the code called. Anonymous systems follow the
+[visibility rules](mesh.md#who-feeds-it-and-who-reads-it). `400 invalid_query` for an unknown or
+repeated parameter or another `version`, `400 invalid_kind`.
+
+**`GET /v1/mesh/projects/{project_id}?version=V`** answers one system version (`version`
+defaults to the default version): `{"format":"graphit.mesh.system/v1","scope":"broker","system",
+"document","inbound","outbound"}`, where `system` is the node at that version, `document` the
+stored document, `outbound` the edges from that version and `inbound` the edges from other
+systems' default versions that bind it or list it as a candidate. `403 forbidden` without
+`mesh:read`; `404 mesh_system_not_found` for an unknown system or version.
+
+**`GET /v1/mesh/impact?project=orders&kind=http&identity=GET%20%2Forders%2F%7B%7D&depth=3`**
+lists the systems that consume the interface, then their consumers, up to `depth` hops (default
+3, clamped to 1..8), nearest first. Depth 1 is the systems whose default version has a
+`resolved`, `ambiguous` or `drift` edge of that kind to the project with a matching identity (no
+`identity` means any interface of the kind); deeper levels follow any such edge into the
+systems already found. `project` is an id or a name; `version` defaults to the default version.
+
+```json
+{"format": "graphit.mesh.impact/v1", "scope": "broker",
+ "origin": {"system": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "version": "main"},
+ "kind": "http", "identity": "GET /orders/{}",
+ "systems": [{"system": {"id": "01BX5ZZKBKACTAV9WEVGEMMVRZ", "name": "shop", "…": "…"},
+   "depth": 1, "path": ["5d41402abc4b2a76b9719d911017c592"]}]}
+```
+
+`path` lists the edge ids from the interface to the system. `400 invalid_identity` (over 4096
+bytes), `400 invalid_depth` (not a number), `403 forbidden` (by id) or `404
+mesh_system_not_found` (an unknown version, or the name of a system the caller cannot read).
+
 ## Identity
 
 `GET /v1/identity` with a Broker access token, a local access token, a service credential of
@@ -173,8 +288,8 @@ bearer gets `401`.
 {"project_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","module":"memory","action":"write"}
 ```
 
-Modules are `task`, `memory`, `knowledge`, `ast`, `answer` and `hub`. 204 with no body means
-allowed; 403 `forbidden` means no grant matches. `hub` accepts only `read`.
+Modules are `task`, `memory`, `knowledge`, `ast`, `answer`, `mesh` and `hub`. 204 with no body means
+allowed; 403 `forbidden` means no grant matches. `hub` and `mesh` accept only `read`.
 
 ## Embeddings
 

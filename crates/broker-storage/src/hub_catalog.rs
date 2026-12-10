@@ -350,11 +350,36 @@ impl HubCatalogReader {
         }
         Ok((ids, more))
     }
+    /// The Hub name of project `id` on `route` when its metadata marks it `active`; `None`
+    /// when it has no metadata or another status.
+    pub async fn active(&self, route: &str, id: &str) -> Result<Option<String>, HubCatalogError> {
+        if !project_id(id) {
+            return Ok(None);
+        }
+        Ok(self
+            .document(route, id)
+            .await?
+            .filter(|doc| doc.project.status == "active")
+            .map(|doc| doc.project.name))
+    }
     async fn project(
         &self,
         route: &str,
         id: &str,
     ) -> Result<Option<HubCatalogProject>, HubCatalogError> {
+        let Some(doc) = self.document(route, id).await? else {
+            return Ok(None);
+        };
+        if doc.project.status != "active" {
+            return Err(HubCatalogError::InvalidMetadata);
+        }
+        Ok(Some(HubCatalogProject {
+            id: doc.project.id,
+            name: doc.project.name,
+        }))
+    }
+    /// The project's `project.json`, checked for its version, id and name.
+    async fn document(&self, route: &str, id: &str) -> Result<Option<Document>, HubCatalogError> {
         let issuer = self.service.issuer(route).ok_or(HubCatalogError::Storage)?;
         let bytes = {
             let (store, base) = issuer
@@ -387,16 +412,12 @@ impl HubCatalogReader {
             serde_json::from_slice(&bytes).map_err(|_| HubCatalogError::InvalidMetadata)?;
         if doc.v != 1
             || doc.project.id != id
-            || doc.project.status != "active"
             || doc.project.name.is_empty()
             || doc.project.name.trim() != doc.project.name
             || doc.project.name.chars().any(char::is_control)
         {
             return Err(HubCatalogError::InvalidMetadata);
         }
-        Ok(Some(HubCatalogProject {
-            id: doc.project.id,
-            name: doc.project.name,
-        }))
+        Ok(Some(doc))
     }
 }

@@ -77,6 +77,8 @@ pub struct HttpConfig {
     pub local_login: Option<Arc<LocalLogin>>,
     /// The worker job API and repository webhooks.
     pub indexing: Option<(Arc<broker_control::Indexing>, crate::IndexingHttpConfig)>,
+    /// The service mesh API; it needs the Hub catalogue, so storage.
+    pub mesh: Option<crate::MeshHttp>,
 }
 
 /// All Broker routes over `control`. Any invalid group configuration is `configuration`.
@@ -92,6 +94,7 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
         presence,
         local_login,
         indexing,
+        mesh,
     } = config;
     let reader = storage
         .service
@@ -216,6 +219,9 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
                 login,
             )?)
             .merge(documents);
+    }
+    if let Some(mesh) = mesh {
+        app = app.merge(crate::mesh_router(control.clone(), mesh)?.reset_fallback());
     }
     if let Some((indexing, config)) = indexing {
         app = app.merge(crate::indexing_router(indexing, config)?.reset_fallback());

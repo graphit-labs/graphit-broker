@@ -36,7 +36,7 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
-    assert_eq!(actual.len(), 35);
+    assert_eq!(actual.len(), 39);
     // Independent physical inventory for the current Rust schema.
     let fields: &[(&str, &[&str])] = &[
         ("schema_meta", &["id", "format", "epoch"]),
@@ -392,6 +392,43 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "updated_at",
             ],
         ),
+        ("mesh_state", &["id", "revision", "updated_at"]),
+        (
+            "mesh_documents",
+            &[
+                "project_id",
+                "version",
+                "commit_sha",
+                "digest",
+                "document",
+                "updated_at",
+            ],
+        ),
+        (
+            "mesh_systems",
+            &[
+                "project_id",
+                "name",
+                "default_version",
+                "versions_json",
+                "aliases_json",
+                "interfaces",
+                "dependencies",
+                "generated_stamp",
+            ],
+        ),
+        (
+            "mesh_edges",
+            &[
+                "edge_id",
+                "from_project",
+                "from_version",
+                "to_project",
+                "kind",
+                "status",
+                "edge",
+            ],
+        ),
     ];
     for (table, wanted) in fields {
         let found = db
@@ -676,7 +713,10 @@ fn dialects_select_static_sql_without_placeholder_or_identifier_rewriting() {
             assert!(mysql.contains(" LONGTEXT NOT NULL"));
         } else if *table == Table::EmbeddingVectors {
             assert_eq!(body.replace("LONGBLOB", "BLOB"), sqlite);
-        } else if *table == Table::IndexingJobs {
+        } else if matches!(
+            table,
+            Table::IndexingJobs | Table::MeshDocuments | Table::MeshSystems | Table::MeshEdges
+        ) {
             assert_eq!(body.replace("LONGTEXT", "TEXT"), sqlite);
         } else {
             assert_eq!(body, sqlite);
@@ -809,7 +849,7 @@ fn timestamp_conversion_rejects_invalid_range_and_orders_numerically() {
     assert!(TimestampMicros::new(2).unwrap() > TimestampMicros::new(1).unwrap());
 }
 
-const TYPED_SCHEMA_ORACLE: usize = 260;
+const TYPED_SCHEMA_ORACLE: usize = 284;
 
 #[test]
 fn typed_schema_projects_every_declared_column_and_constraint() {
@@ -830,14 +870,14 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .filter(|table| table.primary_key().inline())
             .count(),
-        22
+        25
     );
     assert_eq!(
         definitions
             .iter()
             .filter(|table| !table.primary_key().inline())
             .count(),
-        13
+        14
     );
     assert_eq!(
         definitions
@@ -859,7 +899,7 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .map(|table| table.indexes().len())
             .sum::<usize>(),
-        5
+        7
     );
     assert_eq!(
         definitions
@@ -867,7 +907,7 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .flat_map(|table| table.columns())
             .filter(|column| column.check().is_some())
             .count(),
-        3
+        4
     );
 }
 
@@ -930,6 +970,18 @@ fn typed_dialects_preserve_large_text_empty_defaults_and_utf8_capacities() {
             !Table::BrokerInstanceProjectVersions
                 .create_statement(dialect)
                 .contains("LONGTEXT")
+        );
+    }
+    // A mesh document (up to 8 MiB) is LONGTEXT on MySQL, TEXT elsewhere.
+    for (dialect, text) in [
+        (Dialect::Sqlite, "document TEXT NOT NULL"),
+        (Dialect::Postgres, "document TEXT NOT NULL"),
+        (Dialect::Mysql, "document LONGTEXT NOT NULL"),
+    ] {
+        assert!(
+            Table::MeshDocuments
+                .create_statement(dialect)
+                .contains(text)
         );
     }
     let vectors = Table::EmbeddingVectors.definition();

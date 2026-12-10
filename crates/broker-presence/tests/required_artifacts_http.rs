@@ -43,6 +43,7 @@ async fn serve(f: &Fixture, file: &Path) -> (Server, String) {
             service_credential_max_ttl: Duration::from_secs(86400),
             platform: Default::default(),
             indexing: None,
+            mesh: None,
         },
     )
     .unwrap();

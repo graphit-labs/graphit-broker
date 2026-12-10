@@ -159,6 +159,22 @@ tables! {
     EmbeddingSpaces => ("embedding_spaces", [
         column("space_hash", Varchar(64), false), column("space_id", Varchar(64), true), column("protocol", Varchar(128), true), column("model", Varchar(512), true), column("revision", Varchar(512), true), column("recipe", Varchar(512), true), column("dimensions", BigInt, true), column("requests", BigInt, true), column("inputs", BigInt, true), column("hits", BigInt, true), column("shared", BigInt, true), column("duplicates", BigInt, true), column("misses", BigInt, true), column("saved_bytes", BigInt, true), column("saved_tokens", BigInt, true), column("upstream_bytes", BigInt, true), column("upstream_tokens", BigInt, true), column("updated_at", BigInt, true)
     ], primary(&["space_hash"], true), []),
+    // The service mesh (migration 4). One row serialises recomputation and counts its revisions.
+    MeshState => ("mesh_state", [
+        column("id", SmallInt, false).with_check(EqualOne), column("revision", BigInt, true), column("updated_at", BigInt, true)
+    ], primary(&["id"], true), []),
+    // One pushed `graphit.mesh/v1` document per project version, kept as sent.
+    MeshDocuments => ("mesh_documents", [
+        column("project_id", Varchar(26), true), column("version", Varchar(255), true), column("commit_sha", Varchar(128), false), column("digest", Varchar(64), true), column("document", LargeText, true), column("updated_at", BigInt, true)
+    ], primary(&["project_id", "version"], false), []),
+    // The systems of the last resolution: the documents' projects active in the Hub catalogue.
+    MeshSystems => ("mesh_systems", [
+        column("project_id", Varchar(26), false), column("name", Varchar(256), true), column("default_version", Varchar(255), true), column("versions_json", LargeText, true), column("aliases_json", LargeText, true), column("interfaces", BigInt, true), column("dependencies", BigInt, true), column("generated_stamp", Varchar(64), true)
+    ], primary(&["project_id"], true), []),
+    // The resolved consumer -> provider edges, each the `graphit.mesh.graph/v1` edge as JSON.
+    MeshEdges => ("mesh_edges", [
+        column("edge_id", Varchar(32), false), column("from_project", Varchar(26), true), column("from_version", Varchar(255), true), column("to_project", Varchar(26), false), column("kind", Varchar(16), true), column("status", Varchar(16), true), column("edge", LargeText, true)
+    ], primary(&["edge_id"], true), [], [index("mesh_edges_from", &["from_project", "from_version"]), index("mesh_edges_to", &["to_project"])]),
 }
 
 /// The tables migration 1 creates. Later tables belong to later migrations.
@@ -203,6 +219,14 @@ pub const MIGRATION_2_TABLES: &[Table] = &[
 
 /// The tables migration 3 adds: the persistent embedding cache and its per-space counters.
 pub const MIGRATION_3_TABLES: &[Table] = &[Table::EmbeddingVectors, Table::EmbeddingSpaces];
+
+/// The tables migration 4 adds: the service mesh's documents and resolution.
+pub const MIGRATION_4_TABLES: &[Table] = &[
+    Table::MeshState,
+    Table::MeshDocuments,
+    Table::MeshSystems,
+    Table::MeshEdges,
+];
 
 /// Generate the fixed schema in foreign-key creation order from its single declaration:
 /// every table, each followed by its separately created indexes.

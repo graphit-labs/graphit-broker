@@ -79,6 +79,7 @@ llama.cpp, so no separate model server is needed.
 | [Authorization](docs/authorization.md) | Roles, resource grants, storage credentials, AI and presence access |
 | [Administration](docs/administration.md) | The `/admin/` console, agent instructions, required Hub artifacts and the administration API |
 | [Repository indexing](docs/indexing.md) | Registering Git repositories, webhooks, indexing workers and the job API |
+| [Service mesh](docs/mesh.md) | The dependency map between Hub projects: documents, resolution rules, visibility |
 | [HTTP API](docs/api.md) | Every endpoint, with request and response shapes |
 | [Operations](docs/operations.md) | Databases, deployment hardening, backups, monitoring, troubleshooting |
 | [Architecture](docs/architecture.md) | Crates, request flow and storage backends |

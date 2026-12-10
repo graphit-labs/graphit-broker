@@ -45,6 +45,7 @@ async fn serve(f: &Fixture) -> (Server, String) {
             service_credential_max_ttl: Duration::from_secs(86400),
             platform: Default::default(),
             indexing: None,
+            mesh: None,
         },
     )
     .unwrap();
@@ -512,8 +513,9 @@ async fn the_console_reads_rights_removal_impact_status_and_field_errors(backend
     assert_eq!(find("task:write")["grants"], json!(["bob-tasks"]));
     assert_eq!(find("memory:read")["allowed"], true);
     assert_eq!(find("answer:read")["allowed"], false);
+    assert_eq!(find("mesh:read")["allowed"], false);
     assert_eq!(find("hub")["allowed"], false);
-    assert_eq!(caps.len(), 19);
+    assert_eq!(caps.len(), 20);
     let reply = call(
         &base,
         Method::GET,

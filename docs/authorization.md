@@ -75,10 +75,11 @@ Grants add up; there is no deny rule. A request that no grant matches is refused
 | `hub` | Project discovery (`/v1/hub/catalog/projects`), Hub storage scopes, project Hub reads |
 | `s3`, or `s3:read`, `s3:write`, `s3:publish`, `s3:delete` | Storage credentials. The suffixed forms grant one operation |
 | `task:read`, `task:write`, `memory:read`, `memory:write`, `knowledge:read`, `knowledge:write`, `ast:read`, `ast:write`, `answer:read`, `answer:write` | `/v1/project/access/authorize` checks for project modules (`answer` is Graphit's saved and shared Live search answers) |
+| `mesh:read` | The [service mesh](mesh.md): shows a system in full (others are anonymous nodes) and opens its detail and impact. The mesh is read-only: only indexing workers (`indexing:work`) push documents, so there is no `mesh:write`. The mesh has no storage scope |
 | `embeddings` | `/v1/embeddings` |
 | `rerank` | `/v1/rerank` (separate from `embeddings`) |
 | `presence:read`, `presence:publish` | Instance inventory and realtime |
-| `indexing:work` | Repository indexing workers: register, lease, heartbeat and complete jobs. Grant it on all projects (`*`) |
+| `indexing:work` | Repository indexing workers: register, lease, heartbeat and complete jobs, and push the [service mesh](mesh.md) documents of the projects their registered repositories are pinned to. Grant it on all projects (`*`) |
 
 Embeddings and rerank requests carry no project, so a grant with specific projects still
 allows them for its audience.
@@ -96,7 +97,7 @@ checks for that level of work; **AI search** adds `embeddings` and `rerank`.
 
 | Preset | Capabilities | Storage operations |
 |---|---|---|
-| Read | `hub`, `s3`, `task:read`, `memory:read`, `knowledge:read`, `ast:read`, `answer:read`, `presence:read` | `read` |
+| Read | `hub`, `s3`, `task:read`, `memory:read`, `knowledge:read`, `ast:read`, `answer:read`, `mesh:read`, `presence:read` | `read` |
 | Contribute | Read, plus `task:write`, `memory:write`, `knowledge:write`, `ast:write`, `answer:write`, `presence:publish` | `read`, `write` |
 | Maintain | Same capabilities as Contribute | `read`, `write`, `publish`, `delete` |
 
@@ -107,8 +108,9 @@ either way. A grant written earlier that no longer fits the storage configuratio
 grant, or one made before storage changed) never blocks saving another grant: a grant that only
 gives `embeddings` and `rerank` does not depend on storage. **Advanced** exposes every field
 above. Grants that match no preset are shown as **Custom** and can be upgraded to the nearest
-preset after reviewing the difference; a grant saved from a preset before the Answer module
-existed lacks `answer:read` (and `answer:write`) and shows as Custom until it is upgraded.
+preset after reviewing the difference; a grant saved from a preset before the Answer or Mesh
+module existed lacks `answer:read` (and `answer:write`) or `mesh:read` and shows as Custom until
+it is upgraded.
 
 ### A Graphit Code server
 
@@ -171,8 +173,8 @@ needs `write`; deleting one, compaction and pruning need `publish` or `delete`.
 
 `POST /v1/project/access/authorize` answers "may this caller do this on this project?" for
 services that hold a Broker access token. The body names a project, a module (`task`,
-`memory`, `knowledge`, `ast`, `answer` or `hub`) and an action (`read` or `write`; Hub is
-read-only). One grant must match the caller, the project and the exact capability
+`memory`, `knowledge`, `ast`, `answer`, `mesh` or `hub`) and an action (`read` or `write`; Hub and
+the mesh are read-only). One grant must match the caller, the project and the exact capability
 (`memory:read`, ..., or `hub`). Read and write are independent.
 
 ## Embeddings and rerank

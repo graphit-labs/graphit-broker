@@ -172,6 +172,8 @@ pub enum Module {
     Knowledge,
     Ast,
     Answer,
+    /// The service mesh: reading a project's system. It is read-only: indexing workers feed it.
+    Mesh,
     Hub,
 }
 impl Module {
@@ -182,10 +184,11 @@ impl Module {
             Self::Knowledge => "knowledge",
             Self::Ast => "ast",
             Self::Answer => "answer",
+            Self::Mesh => "mesh",
             Self::Hub => "hub",
         }
     }
-    /// The grant capability for `action`; the Hub module is read-only.
+    /// The grant capability for `action`; the Hub and Mesh modules are read-only.
     pub const fn capability(self, action: Action) -> Option<&'static str> {
         Some(match (self, action) {
             (Self::Task, Action::Read) => "task:read",
@@ -198,6 +201,8 @@ impl Module {
             (Self::Ast, Action::Write) => "ast:write",
             (Self::Answer, Action::Read) => "answer:read",
             (Self::Answer, Action::Write) => "answer:write",
+            (Self::Mesh, Action::Read) => "mesh:read",
+            (Self::Mesh, Action::Write) => return None,
             (Self::Hub, Action::Read) => "hub",
             (Self::Hub, Action::Write) => return None,
         })
@@ -470,6 +475,28 @@ impl Control {
         } else {
             Err(Error::denied())
         }
+    }
+}
+
+impl Control {
+    /// The projects among `projects` on which the caller holds `module`'s `action`, checked
+    /// against one read of the current grants.
+    pub async fn granted_projects<'a>(
+        &self,
+        principal: &Principal,
+        module: Module,
+        action: Action,
+        projects: impl IntoIterator<Item = &'a str>,
+    ) -> Result<std::collections::BTreeSet<String>, Error> {
+        let policy = self.policy().await?;
+        let capability = Capability::Project(module, action);
+        let mut granted = std::collections::BTreeSet::new();
+        for project in projects {
+            if allows(&policy, Some(principal), Some(project), &capability)? {
+                granted.insert(project.to_owned());
+            }
+        }
+        Ok(granted)
     }
 }
 

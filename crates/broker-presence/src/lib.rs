@@ -61,6 +61,8 @@ pub use project_authorization::{
 
 mod identity;
 pub use identity::{IdentityHttpConfig, identity_router};
+mod mesh;
+pub use mesh::{HubMeshCatalog, MeshHttp, MeshHttpConfig, mesh_router};
 mod hub_catalog;
 pub use hub_catalog::{HubCatalogHttpConfig, hub_catalog_router};
 

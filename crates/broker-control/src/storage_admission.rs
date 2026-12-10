@@ -44,7 +44,10 @@ impl StorageScope {
     /// Identifiers become storage path segments, so they are checked before any use.
     pub fn validate(&self) -> Result<(), Error> {
         let valid = match self {
-            Self::Project { project_id, .. } => canonical_project_id(project_id),
+            // The mesh lives in the database: it has no storage of its own.
+            Self::Project { project_id, module } => {
+                canonical_project_id(project_id) && *module != Module::Mesh
+            }
             Self::UserCorpus {
                 installation_id,
                 module,
@@ -208,5 +211,21 @@ impl Control {
         };
         grant.check()?;
         Ok(grant)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_mesh_has_no_storage_scope() {
+        const PROJECT: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
+        assert!(StorageScope::project(PROJECT, Module::Answer).is_ok());
+        assert_eq!(
+            StorageScope::project(PROJECT, Module::Mesh)
+                .unwrap_err()
+                .code,
+            "invalid_scope"
+        );
     }
 }

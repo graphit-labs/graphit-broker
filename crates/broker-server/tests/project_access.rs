@@ -282,6 +282,30 @@ async fn broker_project_access_http_contract() {
         "forbidden",
     )
     .await;
+    // The service mesh is read-only: indexing workers feed it, so no grant writes it.
+    clear(&mut f).await;
+    grant(&mut f, "mesh", &principal, PROJECT, &["mesh:read".into()]).await;
+    allowed(authorize(addr, &access, PROJECT, "mesh", "read").await).await;
+    error(
+        authorize(addr, &access, OTHER, "mesh", "read").await,
+        403,
+        "forbidden",
+    )
+    .await;
+    error(
+        authorize(addr, &access, PROJECT, "mesh", "write").await,
+        400,
+        "invalid_request",
+    )
+    .await;
+    for module in MODULES {
+        error(
+            authorize(addr, &access, PROJECT, module, "read").await,
+            403,
+            "forbidden",
+        )
+        .await;
+    }
     for module in MODULES {
         for action in ["read", "write"] {
             clear(&mut f).await;

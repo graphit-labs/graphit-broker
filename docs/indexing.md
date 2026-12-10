@@ -266,7 +266,7 @@ curl -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
 
 | Principal | What it is | What it can do |
 |---|---|---|
-| Worker | A service identity with a `gb_sc_` token and `indexing:work` on `*` | Register, lease, heartbeat and complete jobs. Nothing else |
+| Worker | A service identity with a `gb_sc_` token and `indexing:work` on `*` | Register, lease, heartbeat and complete jobs, and push or remove the [service mesh](mesh.md) document of each branch it indexes (`/v1/mesh/projects/{id}?version=<branch>`, only for a project a registered repository is pinned to). Nothing else |
 | Bot | The service identity `indexing.bot.username` (default `graphit-indexer`), created at startup. It never has a long-lived credential, and administrators cannot change or delete it | Publish, through job tokens and its managed grants |
 | Job token | A `gb_ij_` token of the bot, issued when an `index`, `retire`, `prune` or `gc` job is leased; it expires at the job deadline and is revoked when the job ends or its lease is lost | Storage credentials (`/v1/s3/credentials`), embeddings and rerank. No other route accepts it |
 
