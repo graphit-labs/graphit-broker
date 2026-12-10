@@ -836,6 +836,8 @@ async fn broker_admin_local_login_failure_contract() {
             && csp.contains("frame-src https://challenges.cloudflare.com")
     );
     assert!(!csp.contains("google.com") && !csp.contains("private-fixture-provider"));
+    // Read the whole page: an unread console body keeps the connection open past shutdown.
+    assert!(page.text().await.unwrap().contains(r#"<div id="root"></div>"#));
     let before = f.count().await;
     let response = initial(&client, addr, cookie::PASSWORD).await;
     assert!(!response.headers().contains_key("set-cookie"));
@@ -857,6 +859,7 @@ async fn broker_admin_local_login_failure_contract() {
     let csp = page.headers()["content-security-policy"].to_str().unwrap();
     assert!(csp.contains("https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/") && csp.contains("connect-src 'self' https://www.google.com/recaptcha/") && csp.contains("frame-src https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/"));
     assert!(!csp.contains("cloudflare.com") && !csp.contains("private-fixture-provider"));
+    assert!(page.text().await.unwrap().contains(r#"<div id="root"></div>"#));
     native::stop(child, true).await;
     let required = config.replace("      required: false", "      required: true");
     write(root.path(), &required);
