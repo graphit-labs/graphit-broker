@@ -1,8 +1,8 @@
-import { FolderGit2, Gauge, GitBranch, KeyRound, PackageCheck, ScrollText, ShieldCheck, Users, type LucideIcon } from 'lucide-react'
+import { FolderGit2, Gauge, GitBranch, KeyRound, Network, PackageCheck, ScrollText, ShieldCheck, Users, type LucideIcon } from 'lucide-react'
 import type { Permission } from '@/api/schemas'
 
 export type NavArea = {
-  id: 'projects' | 'access' | 'people' | 'admins' | 'repositories' | 'platform' | 'instructions' | 'artifacts'
+  id: 'projects' | 'mesh' | 'access' | 'people' | 'admins' | 'repositories' | 'platform' | 'instructions' | 'artifacts'
   path: string
   icon: LucideIcon
   /** The session needs this permission to see the area at all. */
@@ -12,6 +12,7 @@ export type NavArea = {
 // Ordered by role: every user, access admins, user admins, role admins, platform admins.
 export const NAV: NavArea[] = [
   { id: 'projects', path: '/projects', icon: FolderGit2, permission: 'projects.read' },
+  { id: 'mesh', path: '/mesh', icon: Network, permission: 'projects.read' },
   { id: 'access', path: '/access', icon: KeyRound, permission: 'grants.read' },
   { id: 'people', path: '/people', icon: Users, permission: 'users.read' },
   { id: 'admins', path: '/admins', icon: ShieldCheck, permission: 'roles.read' },

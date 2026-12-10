@@ -18,7 +18,7 @@ describe('shell', () => {
     setMockUser('bruno.lima')
     renderApp('/access')
     const nav = (await screen.findAllByRole('navigation', { name: 'Main' }))[0]!
-    expect(within(nav).getAllByRole('link').map((l) => l.textContent)).toEqual(['My projects'])
+    expect(within(nav).getAllByRole('link').map((l) => l.textContent)).toEqual(['My projects', 'Service mesh'])
     expect(await screen.findByText("This page doesn't exist")).toBeInTheDocument()
   })
 

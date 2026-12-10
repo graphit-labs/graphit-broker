@@ -292,3 +292,20 @@ export const useSetApiToken = () =>
     send('PUT', `${s.API}/indexing/api-tokens/${enc(host)}`, { token, ...(api_url ? { api_url } : {}) }, s.empty),
   )
 export const useDeleteApiToken = () => useApiTokenWrite((host: string) => send('DELETE', `${s.API}/indexing/api-tokens/${enc(host)}`, undefined, s.empty))
+
+/* Service mesh: the graph is read whole; a system's detail on selection. */
+
+export function useMesh(version: 'default' | 'all') {
+  return useQuery({
+    queryKey: ['mesh', version],
+    queryFn: ({ signal }) => get(`${s.API}/mesh?version=${version}`, s.meshGraph, signal),
+  })
+}
+
+export function useMeshSystem(id: string | null, version: string | null) {
+  return useQuery({
+    queryKey: ['mesh-system', id, version],
+    queryFn: ({ signal }) => get(`${s.API}/mesh/projects/${enc(id!)}${version ? `?version=${enc(version)}` : ''}`, s.meshSystem, signal),
+    enabled: !!id && !id.startsWith('anon:'),
+  })
+}

@@ -7,7 +7,7 @@ import { canUpgrade, detectPreset, grantId, nearestPreset, presetGrant, rightsFr
 describe('presets', () => {
   it('Read bundles Hub, downloads, module reads and presence reads', () => {
     expect(presetGrant('read', false)).toEqual({
-      capabilities: ['answer:read', 'ast:read', 'hub', 'knowledge:read', 'memory:read', 'presence:read', 's3', 'task:read'],
+      capabilities: ['answer:read', 'ast:read', 'hub', 'knowledge:read', 'memory:read', 'mesh:read', 'presence:read', 's3', 'task:read'],
       s3_operations: ['read'],
     })
   })
@@ -35,17 +35,17 @@ describe('upgrading an old grant', () => {
     expect(canUpgrade(old)).toBe(true)
     const up = nearestPreset(old)
     expect(up.preset).toBe('read')
-    expect(up.added).toEqual(['answer:read', 'ast:read', 'knowledge:read', 'memory:read', 'presence:read', 'task:read'])
+    expect(up.added).toEqual(['answer:read', 'ast:read', 'knowledge:read', 'memory:read', 'mesh:read', 'presence:read', 'task:read'])
     expect(up.removed).toEqual([])
     expect(up.addedOps).toEqual([])
   })
 
-  it('moves a Read grant without the Answer module to Read by adding only answer:read', () => {
-    const before = { capabilities: ['ast:read', 'hub', 'knowledge:read', 'memory:read', 'presence:read', 's3', 'task:read'], s3_operations: ['read' as const] }
+  it('moves a Read grant without the Mesh module to Read by adding only mesh:read', () => {
+    const before = { capabilities: ['answer:read', 'ast:read', 'hub', 'knowledge:read', 'memory:read', 'presence:read', 's3', 'task:read'], s3_operations: ['read' as const] }
     expect(detectPreset(before).preset).toBe('custom')
     const up = nearestPreset(before)
     expect(up.preset).toBe('read')
-    expect(up.added).toEqual(['answer:read'])
+    expect(up.added).toEqual(['mesh:read'])
     expect(up.removed).toEqual([])
   })
 
@@ -71,7 +71,7 @@ describe('rights', () => {
 
   it('groups the Broker answer into rights with the grants behind each', () => {
     const rights = rightsFromAccess(
-      answer({ hub: ['a'], 's3:read': ['a'], 'task:read': ['a'], 'memory:read': ['b'], 'knowledge:read': ['a'], 'ast:read': ['a'], 'answer:read': ['a'], rerank: ['ai'] }),
+      answer({ hub: ['a'], 's3:read': ['a'], 'task:read': ['a'], 'memory:read': ['b'], 'knowledge:read': ['a'], 'ast:read': ['a'], 'answer:read': ['a'], 'mesh:read': ['a'], rerank: ['ai'] }),
     )
     const by = Object.fromEntries(rights.map((r) => [r.right, r]))
     expect(by.hub!.state).toBe('yes')

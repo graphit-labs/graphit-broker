@@ -5,6 +5,7 @@ import { hasProblems, MAX_ENTRIES, problems } from '@/features/artifacts/validat
 import { mockScenario, mockUser, setMockUser } from './control'
 import { callerFor, callerOf, evaluate } from './evaluate'
 import * as f from './fixtures'
+import { meshFor, meshSystem } from './mesh'
 
 /*
  * Mock Broker for development and tests. Paths, bodies, status codes and shapes follow the
@@ -47,6 +48,13 @@ async function latency() {
 const signedIn = () => db.users.find((u) => u.username === mockUser())
 const permissionsOf = (username: string) => (db.users.find((u) => u.username === username)?.roles.includes('admin') ? f.ALL_PERMISSIONS : f.USER_PERMISSIONS)
 const isEmpty = () => mockScenario() === 'empty'
+
+/** Systems the signed-in user reads in full: every one with grants.read, else through mesh:read. */
+function meshReadable(): (id: string) => boolean {
+  const user = signedIn()!
+  if (permissionsOf(user.username).includes('grants.read')) return () => true
+  return (id) => evaluate(db.grants, callerOf(user), id).some((c) => c.capability === 'mesh:read' && c.allowed)
+}
 
 /** Admin reads and writes: session, permission, CSRF on writes, plus the dev "error" scenario. */
 function admin(permission: string, handler: (req: Request, params: Record<string, string>) => Response | Promise<Response>) {
@@ -755,6 +763,24 @@ export const handlers = [
       const queued = { ...found, id: `${id}-retry`, state: 'queued', trigger: 'retry' }
       db.jobs[found.repository_id] = [queued, ...(db.jobs[found.repository_id] ?? [])]
       return HttpResponse.json({ job: queued }, { status: 202 })
+    }),
+  ),
+  http.get(
+    `${API}/mesh`,
+    admin('projects.read', (request) => {
+      const version = new URL(request.url).searchParams.get('version') ?? 'default'
+      if (version !== 'default' && version !== 'all') return fail(400, 'invalid_query', 'invalid query')
+      if (isEmpty()) return HttpResponse.json({ format: 'graphit.mesh.graph/v1', scope: 'broker', systems: [], edges: [] })
+      return HttpResponse.json(meshFor(meshReadable(), version))
+    }),
+  ),
+  http.get(
+    `${API}/mesh/projects/:id`,
+    admin('projects.read', (request, { id }) => {
+      const readable = meshReadable()
+      if (!readable(id)) return fail(403, 'admin_forbidden', 'Administrative access denied')
+      const detail = meshSystem(id, new URL(request.url).searchParams.get('version'), readable)
+      return detail ? HttpResponse.json(detail) : fail(404, 'mesh_system_not_found', 'no such system in the mesh')
     }),
   ),
   http.get(

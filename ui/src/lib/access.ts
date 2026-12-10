@@ -10,7 +10,8 @@ export const MODULES = ['task', 'memory', 'knowledge', 'ast', 'answer'] as const
 export const S3_OPS = ['read', 'write', 'publish', 'delete'] as const
 export type S3Op = (typeof S3_OPS)[number]
 
-export const MODULE_READ = MODULES.map((m) => `${m}:read`)
+// The service mesh is read-only: indexing workers feed it, nobody writes it through a grant.
+export const MODULE_READ = [...MODULES.map((m) => `${m}:read`), 'mesh:read']
 export const MODULE_WRITE = MODULES.map((m) => `${m}:write`)
 export const AI_CAPS = ['embeddings', 'rerank']
 

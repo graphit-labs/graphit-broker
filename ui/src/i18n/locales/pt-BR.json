@@ -34,7 +34,8 @@
     "required_artifacts_too_large": "A lista é maior do que o Broker aceita (512 KiB no total).",
     "service_identity_not_found": "Este serviço não existe mais.",
     "credentials_read_failed": "Os tokens não puderam ser lidos agora.",
-    "server": "O Broker teve um problema ao responder. Tente de novo em instantes; se continuar falhando, verifique o log do Broker."
+    "server": "O Broker teve um problema ao responder. Tente de novo em instantes; se continuar falhando, verifique o log do Broker.",
+    "mesh_system_not_found": "Este sistema não está mais na malha."
   },
   "session": {
     "failed": "O console não conseguiu iniciar"
@@ -61,9 +62,11 @@
       "platform": "Status",
       "instructions": "Instruções",
       "artifacts": "Artefatos",
-      "repositories": "Repos"
+      "repositories": "Repos",
+      "mesh": "Malha"
     },
-    "repositories": "Repositórios"
+    "repositories": "Repositórios",
+    "mesh": "Malha de serviços"
   },
   "prefs": {
     "theme": "Tema",
@@ -173,7 +176,7 @@
     "storage:write": "Enviar artefatos",
     "storage:publish": "Publicar no Hub",
     "storage:delete": "Excluir artefatos publicados",
-    "modules:read": "Ler tarefas, memória, respostas, docs e código",
+    "modules:read": "Ler tarefas, memória, respostas, docs, código e a malha de serviços",
     "modules:write": "Escrever tarefas, memória, respostas e docs",
     "presence:read": "Ver quem está trabalhando agora",
     "presence:publish": "Compartilhar a própria atividade",
@@ -213,7 +216,7 @@
   "presets": {
     "read": {
       "name": "Leitura",
-      "body": "Encontrar e baixar do Hub, ler tarefas, memória, respostas, docs e código, e ver quem está trabalhando agora."
+      "body": "Encontrar e baixar do Hub, ler tarefas, memória, respostas, docs, código e a malha de serviços, e ver quem está trabalhando agora."
     },
     "contribute": {
       "name": "Contribuição",
@@ -235,7 +238,7 @@
   "capGroups": {
     "hub": "Hub",
     "storage": "Armazenamento",
-    "modules": "Tarefas, memória, respostas, docs e código",
+    "modules": "Tarefas, memória, respostas, docs, código e a malha de serviços",
     "presence": "Presença (Agora)",
     "ai": "IA"
   },
@@ -1057,6 +1060,92 @@
       "submodulesHelp": "Faz checkout dos submódulos no mesmo host do repositório, com as credenciais dos workers. Os demais são ignorados. Mudar isto reconstrói todos os branches.",
       "partial_clone": "Clone parcial",
       "partial_cloneHelp": "Busca o histórico sem o conteúdo dos arquivos; o checkout busca os arquivos de que precisa. Para repositórios muito grandes."
+    }
+  },
+  "mesh": {
+    "title": "Malha de serviços",
+    "description": "Como os sistemas do Hub dependem uns dos outros: o que cada um oferece e consome, resolvido pelo Broker a partir dos documentos de malha de cada projeto.",
+    "search": "Buscar sistemas, apelidos ou interfaces",
+    "filters": "Filtros da malha",
+    "version": {
+      "label": "Versões",
+      "default": "Versões padrão",
+      "all": "Todas as versões"
+    },
+    "kinds": "Tipos",
+    "statuses": "Situação",
+    "kind": {
+      "http": "HTTP",
+      "grpc": "gRPC",
+      "graphql": "GraphQL",
+      "topic": "Tópicos",
+      "package": "Pacotes",
+      "database": "Bancos de dados"
+    },
+    "status": {
+      "resolved": "Resolvida",
+      "ambiguous": "Ambígua",
+      "drift": "Divergente",
+      "external": "Externa",
+      "unresolved": "Não resolvida"
+    },
+    "statusHelp": {
+      "resolved": "Um sistema oferece o que esta dependência precisa.",
+      "ambiguous": "Vários sistemas oferecem; o primeiro por nome é desenhado.",
+      "drift": "O sistema que esta dependência indica não a oferece (mais).",
+      "external": "Oferecida fora do Hub, como um pacote ou API pública.",
+      "unresolved": "Nenhum sistema do Hub a oferece."
+    },
+    "role": {
+      "serves": "Atende",
+      "publishes": "Publica",
+      "owns": "Possui",
+      "exports": "Exporta",
+      "calls": "Chama",
+      "subscribes": "Assina",
+      "links": "Usa",
+      "reads": "Lê",
+      "writes": "Escreve"
+    },
+    "origin": {
+      "extracted": "encontrada no código",
+      "declared": "declarada no mesh.yaml",
+      "agent": "registrada por um agente"
+    },
+    "graph": "Grafo de dependências: {{systems}} sistemas, {{edges}} dependências",
+    "legend": "Legenda",
+    "systems": "Sistemas",
+    "anonymous": "Sistema privado",
+    "anonymousHelp": "Seu acesso não cobre este sistema: as dependências aparecem, o nome e os detalhes não.",
+    "counts": "{{interfaces}} oferecidas · {{dependencies}} consumidas",
+    "issues": "Precisa de atenção",
+    "noIssues": "Nenhuma dependência divergente, não resolvida ou ambígua nesta visão.",
+    "noMatch": "Nenhum sistema ou interface corresponde a estes filtros.",
+    "select": "Selecione um sistema no grafo ou na lista para ver o que ele oferece e consome, e quem o usa.",
+    "error": "Não foi possível ler a malha de serviços.",
+    "empty": {
+      "title": "Ainda não há malha",
+      "body": "O Graphit Code envia a malha de cada projeto quando um daemon ou um worker de indexação lê o código. Só aparecem projetos ativos no catálogo do Hub."
+    },
+    "disabled": {
+      "title": "A malha de serviços está desligada",
+      "body": "Ela precisa do armazenamento do Broker, pois só participam projetos ativos no catálogo do Hub."
+    },
+    "panel": {
+      "close": "Fechar detalhes do sistema",
+      "version": "Versão",
+      "default": "padrão",
+      "aliases": "Apelidos",
+      "commit": "Commit",
+      "updated": "Atualizado",
+      "interfaces": "Oferece",
+      "dependencies": "Consome",
+      "inbound": "Usado por",
+      "outbound": "Depende de",
+      "candidates": "Candidatos",
+      "noProvider": "Sem provedor",
+      "none": "Nenhum",
+      "error": "Não foi possível ler os detalhes deste sistema."
     }
   }
 }

@@ -2,6 +2,7 @@ import { createBrowserRouter, Navigate, type RouteObject } from 'react-router'
 import { AppShell } from '@/components/shell/AppShell'
 import { NotFound, RouteError } from '@/features/RouteError'
 import { MyProjectsPage } from '@/features/projects/MyProjectsPage'
+import { MeshPage } from '@/features/mesh/MeshPage'
 import { AccessPage } from '@/features/access/AccessPage'
 import { AdminsPage } from '@/features/admins/AdminsPage'
 import { InstructionsPage } from '@/features/instructions/InstructionsPage'
@@ -31,6 +32,7 @@ export const routes: RouteObject[] = [
     children: [
       { index: true, element: <Home /> },
       { path: 'projects', element: <Gate area="projects"><MyProjectsPage /></Gate> },
+      { path: 'mesh', element: <Gate area="mesh"><MeshPage /></Gate> },
       { path: 'access', element: <Gate area="access"><AccessPage /></Gate> },
       { path: 'people/:username?', element: <Gate area="people"><PeoplePage /></Gate> },
       { path: 'admins', element: <Gate area="admins"><AdminsPage /></Gate> },

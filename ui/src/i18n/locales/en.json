@@ -34,7 +34,8 @@
     "required_artifacts_too_large": "The list is larger than the Broker accepts (512 KiB in all).",
     "service_identity_not_found": "This service doesn't exist any more.",
     "credentials_read_failed": "The tokens couldn't be read right now.",
-    "server": "The Broker hit a problem answering. Retry in a moment; if it keeps failing, check the Broker's log."
+    "server": "The Broker hit a problem answering. Retry in a moment; if it keeps failing, check the Broker's log.",
+    "mesh_system_not_found": "This system isn't in the mesh any more."
   },
   "session": {
     "failed": "The console couldn't start"
@@ -61,9 +62,11 @@
       "platform": "Status",
       "instructions": "Instructions",
       "artifacts": "Artifacts",
-      "repositories": "Repos"
+      "repositories": "Repos",
+      "mesh": "Mesh"
     },
-    "repositories": "Repositories"
+    "repositories": "Repositories",
+    "mesh": "Service mesh"
   },
   "prefs": {
     "theme": "Theme",
@@ -173,7 +176,7 @@
     "storage:write": "Upload artifacts",
     "storage:publish": "Publish to the Hub",
     "storage:delete": "Delete published artifacts",
-    "modules:read": "Read tasks, memory, answers, docs and code",
+    "modules:read": "Read tasks, memory, answers, docs, code and the service mesh",
     "modules:write": "Write tasks, memory, answers and docs",
     "presence:read": "See who's working now",
     "presence:publish": "Share their own activity",
@@ -213,7 +216,7 @@
   "presets": {
     "read": {
       "name": "Read",
-      "body": "Find and download from the Hub, read tasks, memory, answers, docs and code, and see who's working now."
+      "body": "Find and download from the Hub, read tasks, memory, answers, docs, code and the service mesh, and see who's working now."
     },
     "contribute": {
       "name": "Contribute",
@@ -235,7 +238,7 @@
   "capGroups": {
     "hub": "Hub",
     "storage": "Storage",
-    "modules": "Tasks, memory, answers, docs and code",
+    "modules": "Tasks, memory, answers, docs, code and the service mesh",
     "presence": "Presence (Now)",
     "ai": "AI"
   },
@@ -1057,6 +1060,92 @@
       "submodulesHelp": "Check out submodules hosted on the repository's own host, with the workers' credentials. Others are skipped. Changing this rebuilds every branch.",
       "partial_clone": "Partial clone",
       "partial_cloneHelp": "Fetch history without file contents; checkouts fetch the files they need. For very large repositories."
+    }
+  },
+  "mesh": {
+    "title": "Service mesh",
+    "description": "How the Hub's systems depend on each other: what each one provides and consumes, resolved by the Broker from every project's mesh documents.",
+    "search": "Search systems, aliases or interfaces",
+    "filters": "Mesh filters",
+    "version": {
+      "label": "Versions",
+      "default": "Default versions",
+      "all": "All versions"
+    },
+    "kinds": "Kinds",
+    "statuses": "Status",
+    "kind": {
+      "http": "HTTP",
+      "grpc": "gRPC",
+      "graphql": "GraphQL",
+      "topic": "Topics",
+      "package": "Packages",
+      "database": "Databases"
+    },
+    "status": {
+      "resolved": "Resolved",
+      "ambiguous": "Ambiguous",
+      "drift": "Drift",
+      "external": "External",
+      "unresolved": "Unresolved"
+    },
+    "statusHelp": {
+      "resolved": "One system provides what this dependency needs.",
+      "ambiguous": "Several systems provide it; the first by name is drawn.",
+      "drift": "The system this dependency names doesn't provide it (any more).",
+      "external": "Provided outside the Hub, such as a public package or API.",
+      "unresolved": "No system in the Hub provides it."
+    },
+    "role": {
+      "serves": "Serves",
+      "publishes": "Publishes",
+      "owns": "Owns",
+      "exports": "Exports",
+      "calls": "Calls",
+      "subscribes": "Subscribes",
+      "links": "Links",
+      "reads": "Reads",
+      "writes": "Writes"
+    },
+    "origin": {
+      "extracted": "found in the code",
+      "declared": "declared in mesh.yaml",
+      "agent": "recorded by an agent"
+    },
+    "graph": "Dependency graph: {{systems}} systems, {{edges}} dependencies",
+    "legend": "Legend",
+    "systems": "Systems",
+    "anonymous": "Private system",
+    "anonymousHelp": "Your access doesn't cover this system: its dependencies are shown, its name and details aren't.",
+    "counts": "{{interfaces}} provided · {{dependencies}} consumed",
+    "issues": "Needs attention",
+    "noIssues": "No drift, unresolved or ambiguous dependencies in this view.",
+    "noMatch": "No system or interface matches these filters.",
+    "select": "Select a system in the graph or the list to see what it provides and consumes, and who uses it.",
+    "error": "The service mesh couldn't be read.",
+    "empty": {
+      "title": "No mesh yet",
+      "body": "Graphit Code sends each project's mesh when a daemon or an indexing worker reads its code. Only projects active in the Hub catalogue appear."
+    },
+    "disabled": {
+      "title": "The service mesh is off",
+      "body": "It needs the Broker's storage, since only projects active in the Hub catalogue take part."
+    },
+    "panel": {
+      "close": "Close system details",
+      "version": "Version",
+      "default": "default",
+      "aliases": "Aliases",
+      "commit": "Commit",
+      "updated": "Updated",
+      "interfaces": "Provides",
+      "dependencies": "Consumes",
+      "inbound": "Used by",
+      "outbound": "Depends on",
+      "candidates": "Candidates",
+      "noProvider": "No provider",
+      "none": "None",
+      "error": "This system's details couldn't be read."
     }
   }
 }

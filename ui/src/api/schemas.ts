@@ -115,6 +115,7 @@ export const CAPABILITIES = [
   'knowledge:read',
   'ast:read',
   'answer:read',
+  'mesh:read',
   'task:write',
   'memory:write',
   'knowledge:write',
@@ -427,3 +428,83 @@ export const apiTokens = z.object({
   allowed_hosts: z.array(z.string()),
 })
 export type ApiTokens = z.infer<typeof apiTokens>
+
+/* Service mesh (crates/broker-control/src/mesh/wire.rs, docs/mesh.md). */
+
+export const MESH_KINDS = ['http', 'grpc', 'graphql', 'topic', 'package', 'database'] as const
+export type MeshKind = (typeof MESH_KINDS)[number]
+export const EDGE_STATUSES = ['resolved', 'ambiguous', 'drift', 'external', 'unresolved'] as const
+export type EdgeStatus = (typeof EDGE_STATUSES)[number]
+
+const evidence = z.object({ path: z.string(), start_line: z.number(), end_line: z.number() })
+export type Evidence = z.infer<typeof evidence>
+const endpoint = z.object({ system: z.string(), version: z.string() })
+export type MeshEndpoint = z.infer<typeof endpoint>
+
+const meshEdge = z.object({
+  id: z.string(),
+  kind: z.enum(MESH_KINDS),
+  identity: z.string(),
+  from: endpoint,
+  to: endpoint.nullable(),
+  status: z.enum(EDGE_STATUSES),
+  origins: z.array(z.enum(['extracted', 'declared', 'agent'])),
+  version: z.string().optional(),
+  target: z.string().optional(),
+  candidates: z.array(endpoint).default([]),
+  evidence: z.array(evidence).default([]),
+})
+export type MeshEdge = z.infer<typeof meshEdge>
+
+const systemNode = z.object({
+  id: z.string(),
+  name: z.string().nullable(),
+  anonymous: z.boolean(),
+  version: z.string().nullable(),
+  versions: z.array(z.string()).default([]),
+  aliases: z.array(z.string()).default([]),
+  labels: z.record(z.string(), z.array(z.string())).default({}),
+  interfaces: z.number(),
+  dependencies: z.number(),
+  updated_at: z.string().optional(),
+})
+export type SystemNode = z.infer<typeof systemNode>
+
+export const meshGraph = z.object({
+  format: z.literal('graphit.mesh.graph/v1'),
+  scope: z.enum(['local', 'broker']),
+  systems: z.array(systemNode),
+  edges: z.array(meshEdge),
+})
+export type MeshGraph = z.infer<typeof meshGraph>
+
+const meshItem = z.object({
+  kind: z.enum(MESH_KINDS),
+  identity: z.string(),
+  role: z.string(),
+  version: z.string().optional(),
+  attributes: z.record(z.string(), z.string()).default({}),
+  target: z.object({ project: z.string(), version: z.string().optional() }).optional(),
+  origin: z.enum(['extracted', 'declared', 'agent']).default('extracted'),
+  confidence: z.enum(['high', 'medium', 'low']).default('medium'),
+  evidence: z.array(evidence).default([]),
+  note: z.string().optional(),
+})
+export type MeshItem = z.infer<typeof meshItem>
+
+export const meshSystem = z.object({
+  format: z.literal('graphit.mesh.system/v1'),
+  system: systemNode,
+  document: z.object({
+    project: z.object({ id: z.string(), name: z.string() }),
+    version: z.string(),
+    commit: z.string().optional(),
+    generated_at: z.string(),
+    aliases: z.array(z.string()).default([]),
+    interfaces: z.array(meshItem).default([]),
+    dependencies: z.array(meshItem).default([]),
+  }),
+  inbound: z.array(meshEdge),
+  outbound: z.array(meshEdge),
+})
+export type MeshSystem = z.infer<typeof meshSystem>
