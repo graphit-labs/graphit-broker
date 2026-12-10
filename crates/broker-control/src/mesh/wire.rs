@@ -1,14 +1,14 @@
-//! The mesh wire shapes (`graphit.mesh/v1` and the graph, system and impact answers).
+//! The mesh wire shapes (`graphit.mesh/v2` and the graph, system and impact answers).
 //!
 //! Graphit Code mirrors these structs field for field; there is no shared crate. Fields are
 //! snake_case and unknown fields are refused.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const DOCUMENT_FORMAT: &str = "graphit.mesh/v1";
-pub const GRAPH_FORMAT: &str = "graphit.mesh.graph/v1";
-pub const SYSTEM_FORMAT: &str = "graphit.mesh.system/v1";
-pub const IMPACT_FORMAT: &str = "graphit.mesh.impact/v1";
+pub const DOCUMENT_FORMAT: &str = "graphit.mesh/v2";
+pub const GRAPH_FORMAT: &str = "graphit.mesh.graph/v2";
+pub const SYSTEM_FORMAT: &str = "graphit.mesh.system/v2";
+pub const IMPACT_FORMAT: &str = "graphit.mesh.impact/v2";
 /// At most this many evidence locations are kept per item or edge.
 pub const MAX_EVIDENCE: usize = 8;
 
@@ -79,26 +79,17 @@ impl Role {
     }
 }
 
+/// Who recorded an entry of a system's `.graphit/mesh.yaml`.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
+    /// An agent, while writing, editing or reading the code.
     #[default]
-    Extracted,
-    Declared,
     Agent,
-}
-
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Confidence {
-    High,
-    #[default]
-    Medium,
-    Low,
+    /// A person, through Graphit Code's UI or CLI.
+    Person,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -109,13 +100,49 @@ pub struct Evidence {
     pub end_line: u32,
 }
 
+/// The system a dependency points at: a project (by id, with its name as written when the entry
+/// was recorded) or an outside system the document registers in `externals`. Exactly one of
+/// `project` and `external` is set.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
-    /// A project id or a case-insensitive project name.
-    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The project's name when the entry was recorded: for reading, never for matching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// An outside system's id (`stripe` for the node `external:stripe`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<String>,
+    /// A provider version (branch) to bind to instead of its default one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+}
+impl Target {
+    /// The graph node the target names: a project id or `external:<id>`.
+    pub fn node(&self) -> Option<String> {
+        match (&self.project, &self.external) {
+            (Some(project), None) => Some(project.clone()),
+            (None, Some(external)) => {
+                Some(format!("{}{external}", super::resolve::EXTERNAL_PREFIX))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A system outside Graphit that systems use: a SaaS API, a partner or a legacy system.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct External {
+    /// Lower-case slug: the node is `external:<id>`.
+    pub id: String,
+    pub name: String,
+    /// Host names and other names it goes by (`api.stripe.com`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,26 +153,14 @@ pub struct Item {
     pub role: Role,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub attributes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,
     #[serde(default)]
     pub origin: Origin,
-    #[serde(default)]
-    pub confidence: Confidence,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Evidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-}
-impl Item {
-    pub fn host(&self) -> Option<&str> {
-        self.attributes
-            .get("host")
-            .map(String::as_str)
-            .filter(|host| !host.is_empty())
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,7 +170,8 @@ pub struct ProjectRef {
     pub name: String,
 }
 
-/// What one project version provides and consumes.
+/// What one project version provides and consumes, as its committed `.graphit/mesh.yaml`
+/// records it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeshDocument {
@@ -166,8 +182,12 @@ pub struct MeshDocument {
     pub commit: Option<String>,
     pub generated_at: String,
     pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub externals: Vec<External>,
     #[serde(default)]
     pub interfaces: Vec<Item>,
     #[serde(default)]
@@ -177,26 +197,27 @@ pub struct MeshDocument {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeStatus {
+    /// The target provides what the dependency uses.
     Resolved,
-    Ambiguous,
-    External,
+    /// The target's mesh does not list what the dependency uses: one side is out of date.
     Drift,
+    /// The target is a system outside Graphit.
+    External,
+    /// The target's mesh is not on the Broker, or the entry names no target.
     Unresolved,
 }
 impl EdgeStatus {
-    pub const ALL: [EdgeStatus; 5] = [
+    pub const ALL: [EdgeStatus; 4] = [
         EdgeStatus::Resolved,
-        EdgeStatus::Ambiguous,
-        EdgeStatus::External,
         EdgeStatus::Drift,
+        EdgeStatus::External,
         EdgeStatus::Unresolved,
     ];
     pub const fn as_str(self) -> &'static str {
         match self {
             EdgeStatus::Resolved => "resolved",
-            EdgeStatus::Ambiguous => "ambiguous",
-            EdgeStatus::External => "external",
             EdgeStatus::Drift => "drift",
+            EdgeStatus::External => "external",
             EdgeStatus::Unresolved => "unresolved",
         }
     }
@@ -224,12 +245,10 @@ pub struct Edge {
     pub origins: Vec<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub candidates: Vec<Endpoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// What a graph node stands for.
@@ -238,13 +257,13 @@ pub struct Edge {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum NodeType {
-    /// A project in the Hub catalogue.
+    /// A project.
     #[default]
     Project,
     /// A resource systems connect to (`resource:<engine>://<host>`, or
     /// `resource:<identity>@<system>` when the host is local or a placeholder).
     Resource,
-    /// A host outside the mesh that systems call (`external:<host>`).
+    /// A system outside Graphit (`external:<id>`).
     External,
 }
 
@@ -255,6 +274,8 @@ pub struct SystemNode {
     #[serde(default)]
     pub node: NodeType,
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub anonymous: bool,
     pub version: Option<String>,
     #[serde(default)]
@@ -267,6 +288,13 @@ pub struct SystemNode {
     pub dependencies: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    /// For a project: whether its mesh is on the Broker. A project only others point at is
+    /// drawn from their entries, without interfaces or versions.
+    #[serde(default = "mapped")]
+    pub mapped: bool,
+}
+fn mapped() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

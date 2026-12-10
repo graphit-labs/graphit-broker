@@ -163,7 +163,8 @@ tables! {
     MeshState => ("mesh_state", [
         column("id", SmallInt, false).with_check(EqualOne), column("revision", BigInt, true), column("updated_at", BigInt, true)
     ], primary(&["id"], true), []),
-    // One pushed `graphit.mesh/v1` document per project version, kept as sent.
+    // One pushed mesh document per project version, kept as sent (`graphit.mesh/v2` since
+    // migration 6, which drops the `graphit.mesh/v1` ones).
     MeshDocuments => ("mesh_documents", [
         column("project_id", Varchar(26), true), column("version", Varchar(255), true), column("commit_sha", Varchar(128), false), column("digest", Varchar(64), true), column("document", LargeText, true), column("updated_at", BigInt, true)
     ], primary(&["project_id", "version"], false), []),
@@ -171,7 +172,7 @@ tables! {
     MeshSystems => ("mesh_systems", [
         column("project_id", Varchar(26), false), column("name", Varchar(256), true), column("default_version", Varchar(255), true), column("versions_json", LargeText, true), column("aliases_json", LargeText, true), column("interfaces", BigInt, true), column("dependencies", BigInt, true), column("generated_stamp", Varchar(64), true)
     ], primary(&["project_id"], true), []),
-    // The resolved consumer -> provider edges, each the `graphit.mesh.graph/v1` edge as JSON.
+    // The resolved consumer -> provider edges, each the graph's edge as JSON.
     MeshEdges => ("mesh_edges", [
         column("edge_id", Varchar(32), false), column("from_project", Varchar(26), true), column("from_version", Varchar(255), true), column("to_project", Varchar(26), false), column("kind", Varchar(16), true), column("status", Varchar(16), true), column("edge", LargeText, true)
     ], primary(&["edge_id"], true), [], [index("mesh_edges_from", &["from_project", "from_version"]), index("mesh_edges_to", &["to_project"])]),
@@ -179,6 +180,12 @@ tables! {
     // labels: a JSON array of `resource` identities, one row per system that owns any.
     MeshSystemResources => ("mesh_system_resources", [
         column("project_id", Varchar(26), false), column("resources_json", LargeText, true)
+    ], primary(&["project_id"], true), []),
+    // What the graph reads of each system besides its counts (migration 6): a JSON object with
+    // the default version's description and outside systems, the project names its targets
+    // write and the projects its edges point at that have no document.
+    MeshSystemDetails => ("mesh_system_details", [
+        column("project_id", Varchar(26), false), column("details_json", LargeText, true)
     ], primary(&["project_id"], true), []),
 }
 
@@ -235,6 +242,9 @@ pub const MIGRATION_4_TABLES: &[Table] = &[
 
 /// The tables migration 5 adds: the resources each mesh system owns.
 pub const MIGRATION_5_TABLES: &[Table] = &[Table::MeshSystemResources];
+
+/// The tables migration 6 adds: what the mesh graph reads of each system besides its counts.
+pub const MIGRATION_6_TABLES: &[Table] = &[Table::MeshSystemDetails];
 
 /// Generate the fixed schema in foreign-key creation order from its single declaration:
 /// every table, each followed by its separately created indexes.

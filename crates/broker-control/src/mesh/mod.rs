@@ -1,16 +1,19 @@
 //! The service mesh: what each Hub project provides and consumes per version, and the
 //! consumer -> provider edges between them.
 //!
-//! Indexing workers push one `graphit.mesh/v1` document per project branch while they hold
-//! the branch's index job ([`Mesh::leased`]). The Broker resolves only the documents of
-//! projects active in its Hub catalogue ([`MeshCatalog`]), resolves every document of every
-//! listed project together ([`resolve::resolve`]) and stores the result in `mesh_systems`,
-//! `mesh_system_resources` (the resources each system owns) and `mesh_edges`, so reads never
-//! resolve. A document lives as long as its branch is indexed:
-//! [`Mesh::reconcile`] drops the documents of branches that were deleted, retired or excluded
-//! and of repositories being deleted. Each push and reconciliation recomputes the whole mesh in
-//! one transaction that first locks the `mesh_state` row, so concurrent writers (on any
-//! replica) take turns and the stored resolution always matches the stored documents.
+//! Agents and people keep each system's mesh in its repository's `.graphit/mesh.yaml`; the
+//! indexing worker holding a branch's index job ([`Mesh::leased`]) pushes the
+//! `graphit.mesh/v2` document Graphit Code builds from that committed file. The Broker resolves
+//! only the documents of projects active in its Hub catalogue ([`MeshCatalog`]), resolves every
+//! document of every listed project together ([`resolve::resolve`]) and stores the result in
+//! `mesh_systems`, `mesh_system_resources` (the resources each system owns),
+//! `mesh_system_details` (each system's description, outside systems, target names and the
+//! projects it points at that have no document) and `mesh_edges`, so reads never resolve. A
+//! document lives as long as its branch is indexed: [`Mesh::reconcile`] drops the documents of
+//! branches that were deleted, retired or excluded and of repositories being deleted. Each push
+//! and reconciliation recomputes the whole mesh in one transaction that first locks the
+//! `mesh_state` row, so concurrent writers (on any replica) take turns and the stored
+//! resolution always matches the stored documents.
 pub mod identity;
 pub mod resolve;
 pub mod validate;
@@ -24,14 +27,15 @@ use crate::{
     flow::now_micros,
 };
 use futures_util::future::BoxFuture;
-use resolve::{SystemInput, SystemSummary, VersionInput};
+use resolve::{Hint, SystemInput, SystemSummary, VersionInput};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
     time::{Duration, Instant},
 };
 use view::Snapshot;
-use wire::{Edge, MeshDocument};
+use wire::{Edge, External, MeshDocument};
 
 /// Which projects are active in the Hub catalogue.
 pub trait MeshCatalog: Send + Sync {
@@ -66,12 +70,21 @@ impl Listing {
             previous
         }
     }
+    /// Whether the catalogue's answer for `id` differs from `stored` (its Hub name, or `None`
+    /// when not listed). A project it was not asked about has not changed.
+    fn differs(&self, id: &str, stored: Option<&str>) -> bool {
+        self.checked.contains(id) && self.listed.get(id).map(String::as_str) != stored
+    }
 }
 
 static LOCK: Sql = Sql::new("SELECT revision FROM mesh_state WHERE id=1 FOR UPDATE");
 static BUMP: Sql = Sql::new("UPDATE mesh_state SET revision=revision+1,updated_at=$1 WHERE id=1");
 static PROJECTS: Sql =
     Sql::new("SELECT DISTINCT project_id FROM mesh_documents ORDER BY project_id");
+/// The projects resolved edges point at, so the catalogue is asked about unmapped ones too.
+static TARGETS: Sql = Sql::new(
+    "SELECT DISTINCT to_project FROM mesh_edges WHERE to_project IS NOT NULL ORDER BY to_project",
+);
 static DOCUMENTS: Sql =
     Sql::new("SELECT project_id,version,document FROM mesh_documents ORDER BY project_id,version");
 static DOCUMENT: Sql =
@@ -105,8 +118,9 @@ static DELETE_DOCUMENT: Sql =
     Sql::new("DELETE FROM mesh_documents WHERE project_id=$1 AND version=$2");
 static SYSTEMS: Sql = Sql::new(
     "SELECT s.project_id,s.name,s.default_version,s.versions_json,s.aliases_json,s.interfaces,\
-     s.dependencies,s.generated_stamp,r.resources_json FROM mesh_systems s \
-     LEFT JOIN mesh_system_resources r ON r.project_id=s.project_id ORDER BY s.project_id",
+     s.dependencies,s.generated_stamp,r.resources_json,d.details_json FROM mesh_systems s \
+     LEFT JOIN mesh_system_resources r ON r.project_id=s.project_id \
+     LEFT JOIN mesh_system_details d ON d.project_id=s.project_id ORDER BY s.project_id",
 );
 static INSERT_SYSTEM: Sql = Sql::new(
     "INSERT INTO mesh_systems(project_id,name,default_version,versions_json,aliases_json,\
@@ -116,6 +130,23 @@ static DELETE_SYSTEM: Sql = Sql::new("DELETE FROM mesh_systems WHERE project_id=
 static INSERT_RESOURCES: Sql =
     Sql::new("INSERT INTO mesh_system_resources(project_id,resources_json) VALUES($1,$2)");
 static DELETE_RESOURCES: Sql = Sql::new("DELETE FROM mesh_system_resources WHERE project_id=$1");
+static INSERT_DETAILS: Sql =
+    Sql::new("INSERT INTO mesh_system_details(project_id,details_json) VALUES($1,$2)");
+static DELETE_DETAILS: Sql = Sql::new("DELETE FROM mesh_system_details WHERE project_id=$1");
+
+/// A system's `mesh_system_details` row: what the graph's description, outside system names and
+/// unmapped project nodes come from.
+#[derive(Default, Serialize, Deserialize)]
+struct Details {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    externals: Vec<External>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hints: Vec<Hint>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unmapped: BTreeMap<String, Option<String>>,
+}
 static EDGES: Sql = Sql::new("SELECT edge_id,edge FROM mesh_edges ORDER BY edge_id");
 static INSERT_EDGE: Sql = Sql::new(
     "INSERT INTO mesh_edges(edge_id,from_project,from_version,to_project,kind,status,edge) \
@@ -158,19 +189,31 @@ impl Mesh {
         rows.into_iter().map(|mut row| row.take_text(0)).collect()
     }
 
-    /// The catalogue's answer for every stored project plus `also`.
+    /// The catalogue's answer for every stored project, every project a resolved edge points
+    /// at, and the project of `pushed` with every project it targets.
     pub async fn listing(
         &self,
         catalog: &dyn MeshCatalog,
-        also: Option<&str>,
+        pushed: Option<&MeshDocument>,
     ) -> Result<Listing, Error> {
-        let mut ids = self.document_projects().await?;
-        if let Some(id) = also
-            && !ids.iter().any(|known| known == id)
-        {
-            ids.push(id.to_owned());
+        let mut tx = self.control.db().read(self.deadline()).await?;
+        let mut ids: BTreeSet<String> = BTreeSet::new();
+        for statement in [&PROJECTS, &TARGETS] {
+            for mut row in tx.all(statement, &[]).await? {
+                ids.insert(row.take_text(0)?);
+            }
         }
-        Listing::of(catalog, ids).await
+        tx.commit().await?;
+        if let Some(document) = pushed {
+            ids.insert(document.project.id.clone());
+            ids.extend(
+                document
+                    .dependencies
+                    .iter()
+                    .filter_map(|d| d.target.as_ref()?.project.clone()),
+            );
+        }
+        Listing::of(catalog, ids.into_iter().collect()).await
     }
 
     /// Stores `document` and recomputes the mesh. False when the stored document was the
@@ -263,7 +306,16 @@ impl Mesh {
                 wanted.insert(id, name);
             }
         }
-        Ok(wanted != stored)
+        if wanted != stored {
+            return Ok(true);
+        }
+        // A project only others point at that joined or left the catalogue, or was renamed.
+        Ok(systems.iter().any(|system| {
+            system
+                .unmapped
+                .iter()
+                .any(|(id, name)| listing.differs(id, name.as_deref()))
+        }))
     }
 
     /// Whether a worker owned by `subject` (a principal's canonical subject) holds a live
@@ -330,9 +382,33 @@ async fn read_systems(tx: &mut Tx) -> Result<Vec<SystemSummary>, Error> {
                     Some(json) => serde_json::from_str(json).map_err(corrupt)?,
                     None => Vec::new(),
                 },
+                ..details(row.opt_text(9)?)?
             })
         })
         .collect()
+}
+
+/// The details of a `mesh_system_details` row, on an otherwise empty summary.
+fn details(json: Option<&str>) -> Result<SystemSummary, Error> {
+    let details: Details = match json {
+        Some(json) => serde_json::from_str(json).map_err(corrupt)?,
+        None => Details::default(),
+    };
+    Ok(SystemSummary {
+        id: String::new(),
+        name: String::new(),
+        default_version: String::new(),
+        versions: Vec::new(),
+        aliases: Vec::new(),
+        interfaces: 0,
+        dependencies: 0,
+        generated_at: String::new(),
+        owns: Vec::new(),
+        description: details.description,
+        externals: details.externals,
+        hints: details.hints,
+        unmapped: details.unmapped,
+    })
 }
 
 /// Resolves every stored document of the listed projects and writes what changed.
@@ -362,7 +438,20 @@ async fn recompute(tx: &mut Tx, listing: &Listing, now: i64) -> Result<(), Error
             }),
         }
     }
-    let resolution = resolve::resolve(&inputs);
+    let mut resolution = resolve::resolve(&inputs);
+    // What the catalogue says of each project only others point at: its last answer when it
+    // was not asked.
+    let known: HashMap<&str, &Option<String>> = previous
+        .iter()
+        .flat_map(|s| s.unmapped.iter().map(|(id, name)| (id.as_str(), name)))
+        .collect();
+    resolution.mark_unmapped(|id| {
+        if listing.checked.contains(id) {
+            listing.listed.get(id).cloned()
+        } else {
+            known.get(id).and_then(|name| (*name).clone())
+        }
+    });
     let old: HashMap<&str, &SystemSummary> = previous.iter().map(|s| (s.id.as_str(), s)).collect();
     let new: BTreeSet<&str> = resolution.systems.iter().map(|s| s.id.as_str()).collect();
     for system in &previous {
@@ -370,6 +459,8 @@ async fn recompute(tx: &mut Tx, listing: &Listing, now: i64) -> Result<(), Error
             tx.exec(&DELETE_SYSTEM, &[system.id.as_str().into()])
                 .await?;
             tx.exec(&DELETE_RESOURCES, &[system.id.as_str().into()])
+                .await?;
+            tx.exec(&DELETE_DETAILS, &[system.id.as_str().into()])
                 .await?;
         }
     }
@@ -381,6 +472,22 @@ async fn recompute(tx: &mut Tx, listing: &Listing, now: i64) -> Result<(), Error
             .await?;
         tx.exec(&DELETE_RESOURCES, &[system.id.as_str().into()])
             .await?;
+        tx.exec(&DELETE_DETAILS, &[system.id.as_str().into()])
+            .await?;
+        let details = Details {
+            description: system.description.clone(),
+            externals: system.externals.clone(),
+            hints: system.hints.clone(),
+            unmapped: system.unmapped.clone(),
+        };
+        tx.exec(
+            &INSERT_DETAILS,
+            &[
+                system.id.as_str().into(),
+                serde_json::to_string(&details).map_err(corrupt)?.into(),
+            ],
+        )
+        .await?;
         if !system.owns.is_empty() {
             tx.exec(
                 &INSERT_RESOURCES,

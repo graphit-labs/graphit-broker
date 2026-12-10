@@ -429,12 +429,15 @@ export const apiTokens = z.object({
 })
 export type ApiTokens = z.infer<typeof apiTokens>
 
-/* Service mesh (crates/broker-control/src/mesh/wire.rs, docs/mesh.md). */
+/* Service mesh, v2 (crates/broker-control/src/mesh/wire.rs, docs/mesh.md). */
 
 export const MESH_KINDS = ['http', 'grpc', 'graphql', 'topic', 'package', 'database', 'resource'] as const
 export type MeshKind = (typeof MESH_KINDS)[number]
-export const EDGE_STATUSES = ['resolved', 'ambiguous', 'drift', 'external', 'unresolved'] as const
+export const EDGE_STATUSES = ['resolved', 'drift', 'external', 'unresolved'] as const
 export type EdgeStatus = (typeof EDGE_STATUSES)[number]
+/** Who recorded an entry of a repository's `.graphit/mesh.yaml`. */
+export const MESH_ORIGINS = ['agent', 'person'] as const
+export type MeshOrigin = (typeof MESH_ORIGINS)[number]
 
 const evidence = z.object({ path: z.string(), start_line: z.number(), end_line: z.number() })
 export type Evidence = z.infer<typeof evidence>
@@ -448,15 +451,14 @@ const meshEdge = z.object({
   from: endpoint,
   to: endpoint.nullable(),
   status: z.enum(EDGE_STATUSES),
-  origins: z.array(z.enum(['extracted', 'declared', 'agent'])),
+  origins: z.array(z.enum(MESH_ORIGINS)),
   version: z.string().optional(),
-  target: z.string().optional(),
-  candidates: z.array(endpoint).default([]),
   evidence: z.array(evidence).default([]),
+  note: z.string().optional(),
 })
 export type MeshEdge = z.infer<typeof meshEdge>
 
-/** What a graph node stands for: a project, a resource systems connect to, or a host outside the mesh. */
+/** What a graph node stands for: a project, a resource systems connect to, or a system outside Graphit. */
 export const NODE_TYPES = ['project', 'resource', 'external'] as const
 export type NodeType = (typeof NODE_TYPES)[number]
 
@@ -464,6 +466,7 @@ const systemNode = z.object({
   id: z.string(),
   node: z.enum(NODE_TYPES).default('project'),
   name: z.string().nullable(),
+  description: z.string().optional(),
   anonymous: z.boolean(),
   version: z.string().nullable(),
   versions: z.array(z.string()).default([]),
@@ -472,40 +475,55 @@ const systemNode = z.object({
   interfaces: z.number(),
   dependencies: z.number(),
   updated_at: z.string().optional(),
+  /** For a project: whether its mesh is on the Broker. An unmapped one is drawn from the systems that point at it. */
+  mapped: z.boolean().default(true),
 })
 export type SystemNode = z.infer<typeof systemNode>
 
 export const meshGraph = z.object({
-  format: z.literal('graphit.mesh.graph/v1'),
+  format: z.literal('graphit.mesh.graph/v2'),
   scope: z.enum(['local', 'broker']),
   systems: z.array(systemNode),
   edges: z.array(meshEdge),
 })
 export type MeshGraph = z.infer<typeof meshGraph>
 
+/** The system a dependency points at: a project (with its name when recorded) or an outside system. */
+const meshTarget = z.object({
+  project: z.string().optional(),
+  name: z.string().optional(),
+  external: z.string().optional(),
+  version: z.string().optional(),
+})
+export type MeshTarget = z.infer<typeof meshTarget>
+
 const meshItem = z.object({
   kind: z.enum(MESH_KINDS),
   identity: z.string(),
   role: z.string(),
   version: z.string().optional(),
-  attributes: z.record(z.string(), z.string()).default({}),
-  target: z.object({ project: z.string(), version: z.string().optional() }).optional(),
-  origin: z.enum(['extracted', 'declared', 'agent']).default('extracted'),
-  confidence: z.enum(['high', 'medium', 'low']).default('medium'),
+  target: meshTarget.optional(),
+  origin: z.enum(MESH_ORIGINS).default('agent'),
   evidence: z.array(evidence).default([]),
   note: z.string().optional(),
 })
 export type MeshItem = z.infer<typeof meshItem>
 
+const meshExternal = z.object({ id: z.string(), name: z.string(), aliases: z.array(z.string()).default([]), note: z.string().optional() })
+export type MeshExternal = z.infer<typeof meshExternal>
+
 export const meshSystem = z.object({
-  format: z.literal('graphit.mesh.system/v1'),
+  format: z.literal('graphit.mesh.system/v2'),
   system: systemNode,
   document: z.object({
+    format: z.literal('graphit.mesh/v2'),
     project: z.object({ id: z.string(), name: z.string() }),
     version: z.string(),
     commit: z.string().optional(),
     generated_at: z.string(),
+    description: z.string().optional(),
     aliases: z.array(z.string()).default([]),
+    externals: z.array(meshExternal).default([]),
     interfaces: z.array(meshItem).default([]),
     dependencies: z.array(meshItem).default([]),
   }),

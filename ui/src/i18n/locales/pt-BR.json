@@ -1064,7 +1064,7 @@
   },
   "mesh": {
     "title": "Malha de serviços",
-    "description": "Como os sistemas do Hub dependem uns dos outros: o que cada um oferece e consome, resolvido pelo Broker a partir dos documentos de malha de cada projeto.",
+    "description": "Como os sistemas do Hub dependem uns dos outros: o que cada um oferece e consome, como agentes e pessoas registram no .graphit/mesh.yaml de cada repositório, resolvido pelo Broker.",
     "search": "Buscar sistemas, apelidos ou interfaces",
     "filters": "Filtros da malha",
     "version": {
@@ -1085,17 +1085,15 @@
     },
     "status": {
       "resolved": "Resolvida",
-      "ambiguous": "Ambígua",
       "drift": "Divergente",
       "external": "Externa",
       "unresolved": "Não resolvida"
     },
     "statusHelp": {
-      "resolved": "Um sistema oferece o que esta dependência precisa.",
-      "ambiguous": "Vários sistemas oferecem; o primeiro por nome é desenhado.",
-      "drift": "O sistema que esta dependência indica não a oferece (mais).",
-      "external": "Oferecida fora do Hub, como um pacote ou API pública.",
-      "unresolved": "Nenhum sistema do Hub a oferece."
+      "resolved": "O sistema de destino oferece o que esta dependência usa.",
+      "drift": "A malha do destino não lista o que esta dependência usa: um dos lados está desatualizado.",
+      "external": "O destino é um sistema fora do Graphit, como uma API SaaS, um parceiro ou um sistema legado.",
+      "unresolved": "O destino ainda não tem malha no Broker, ou a entrada não indica um destino."
     },
     "role": {
       "serves": "Atende",
@@ -1110,33 +1108,34 @@
       "uses": "Utiliza"
     },
     "origin": {
-      "extracted": "encontrada no código",
-      "declared": "declarada no mesh.yaml",
-      "agent": "registrada por um agente"
+      "agent": "registrada por um agente",
+      "person": "registrada por uma pessoa"
     },
     "node": {
       "project": "Projeto",
       "resource": "Recurso",
-      "external": "Host externo"
+      "external": "Sistema externo"
     },
     "nodeHelp": {
       "resource": "Infraestrutura à qual os sistemas se conectam, como um servidor de banco de dados, cache, motor de busca, armazenamento de objetos ou broker de mensagens. Sistemas que indicam o mesmo servidor se encontram aqui; um recurso em host local ou de modelo pertence ao sistema que o indica.",
-      "external": "Um host fora do Hub que os sistemas chamam. Nenhum projeto responde por esse nome."
+      "external": "Um sistema fora do Graphit que os sistemas usam, como uma API SaaS, um parceiro ou um sistema legado, registrado em um arquivo de malha. Os apelidos são os nomes de host pelos quais ele é conhecido.",
+      "unmapped": "Ainda não há arquivo de malha no Broker: desenhado a partir dos sistemas que apontam para ele. As interfaces e versões aparecem quando o repositório fizer commit de um .graphit/mesh.yaml e um worker o indexar."
     },
     "graph": "Grafo de dependências: {{systems}} sistemas, {{edges}} dependências",
     "legend": "Legenda",
     "systems": "Sistemas",
     "anonymous": "Sistema privado",
     "anonymousHelp": "Seu acesso não cobre este sistema: as dependências aparecem, o nome e os detalhes não.",
+    "unmapped": "Sem malha",
     "counts": "{{interfaces}} oferecidas · {{dependencies}} consumidas",
     "issues": "Precisa de atenção",
-    "noIssues": "Nenhuma dependência divergente, não resolvida ou ambígua nesta visão.",
+    "noIssues": "Nenhuma dependência divergente ou não resolvida nesta visão.",
     "noMatch": "Nenhum sistema ou interface corresponde a estes filtros.",
     "select": "Selecione um sistema no grafo ou na lista para ver o que ele oferece e consome, e quem o usa.",
     "error": "Não foi possível ler a malha de serviços.",
     "empty": {
       "title": "Ainda não há malha",
-      "body": "O Graphit Code envia a malha de cada projeto quando um daemon ou um worker de indexação lê o código. Só aparecem projetos ativos no catálogo do Hub."
+      "body": "Agentes e pessoas mantêm a malha de cada projeto no .graphit/mesh.yaml do repositório; um worker de indexação a envia ao Broker quando indexa um branch. Só aparecem projetos ativos no catálogo do Hub."
     },
     "disabled": {
       "title": "A malha de serviços está desligada",
@@ -1147,6 +1146,7 @@
       "version": "Versão",
       "default": "padrão",
       "aliases": "Apelidos",
+      "hosts": "Nomes de host",
       "commit": "Commit",
       "updated": "Atualizado",
       "engine": "Motor",
@@ -1156,8 +1156,9 @@
       "dependencies": "Consome",
       "inbound": "Usado por",
       "outbound": "Depende de",
-      "candidates": "Candidatos",
-      "noProvider": "Sem provedor",
+      "target": "Destino",
+      "pinnedHelp": "Versão fixada: o branch do destino ao qual esta dependência se liga",
+      "noTarget": "Sem destino",
       "none": "Nenhum",
       "error": "Não foi possível ler os detalhes deste sistema."
     }

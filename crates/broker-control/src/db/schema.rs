@@ -13,7 +13,7 @@ use crate::{error::Error, flow::now_micros};
 use broker_store::{
     schema::{
         MIGRATION_1_TABLES, MIGRATION_2_TABLES, MIGRATION_3_TABLES, MIGRATION_4_TABLES,
-        MIGRATION_5_TABLES, SchemaVersion, TABLES, Table,
+        MIGRATION_5_TABLES, MIGRATION_6_TABLES, SchemaVersion, TABLES, Table,
     },
     seeds::InitialSeeds,
     time::TimestampMicros,
@@ -48,6 +48,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 5,
         statements: mesh_resources,
+    },
+    Migration {
+        version: 6,
+        statements: mesh_v2,
     },
 ];
 pub const LATEST: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -97,6 +101,23 @@ fn mesh(dialect: Dialect) -> Vec<String> {
 /// recomputation fills it.
 fn mesh_resources(dialect: Dialect) -> Vec<String> {
     create(dialect, MIGRATION_5_TABLES)
+}
+/// Migration 6: the mesh moves to `graphit.mesh/v2` (agent-maintained mesh files), with a
+/// details row per system. `graphit.mesh/v1` documents and the resolution built from them are
+/// dropped: v2 cannot read them, and each indexing worker pushes its branch's v2 document the
+/// next time it indexes the branch. Deleting is idempotent, as MySQL needs.
+fn mesh_v2(dialect: Dialect) -> Vec<String> {
+    let mut statements = create(dialect, MIGRATION_6_TABLES);
+    statements.extend(
+        [
+            "mesh_edges",
+            "mesh_system_resources",
+            "mesh_systems",
+            "mesh_documents",
+        ]
+        .map(|table| format!("DELETE FROM {table}")),
+    );
+    statements
 }
 /// PostgreSQL sessions search `pg_catalog` first, so new tables and indexes name their schema.
 fn qualify(dialect: Dialect, ddl: String) -> String {
@@ -284,6 +305,7 @@ mod tests {
             .chain(MIGRATION_3_TABLES)
             .chain(MIGRATION_4_TABLES)
             .chain(MIGRATION_5_TABLES)
+            .chain(MIGRATION_6_TABLES)
             .collect();
         all.sort_by_key(|table| table.name());
         let mut declared: Vec<_> = TABLES.iter().collect();
@@ -313,6 +335,10 @@ mod tests {
         assert!(mesh.last().unwrap().ends_with("ON CONFLICT(id) DO NOTHING"));
         assert!(super::mesh(Dialect::Mysql)[1].contains("document LONGTEXT NOT NULL"));
         assert!(mesh_resources(Dialect::Mysql)[0].contains("resources_json LONGTEXT NOT NULL"));
-        assert_eq!(LATEST, 5);
+        let v2 = mesh_v2(Dialect::Postgres);
+        assert!(v2[0].starts_with("CREATE TABLE IF NOT EXISTS public.mesh_system_details"));
+        assert_eq!(v2.last().unwrap(), "DELETE FROM mesh_documents");
+        assert!(mesh_v2(Dialect::Mysql)[0].contains("details_json LONGTEXT NOT NULL"));
+        assert_eq!(LATEST, 6);
     }
 }

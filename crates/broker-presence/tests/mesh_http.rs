@@ -130,7 +130,7 @@ async fn call(
 }
 fn document(id: &str, name: &str, version: &str, body: Value) -> Value {
     let mut value = json!({
-        "format": "graphit.mesh/v1", "project": {"id": id, "name": name}, "version": version,
+        "format": "graphit.mesh/v2", "project": {"id": id, "name": name}, "version": version,
         "generated_at": "2026-12-10T12:00:00Z", "digest": DIGEST,
     });
     value
@@ -154,7 +154,10 @@ fn shop() -> Value {
         "main",
         json!({"dependencies": [
             {"kind":"http","identity":"GET /orders/{}","role":"calls","origin":"agent",
+             "target":{"project":ORDERS,"name":"orders"},
              "evidence":[{"path":"src/client.rs","start_line":10,"end_line":12}]},
+            {"kind":"http","identity":"GET /ghosts","role":"calls",
+             "target":{"project":UNLISTED,"name":"legacy"}},
             {"kind":"topic","identity":"kafka:payments","role":"subscribes"}
         ]}),
     )
@@ -321,6 +324,17 @@ async fn mesh_http_contract() {
     let reply = put(base, worker, ORDERS, "main", &bad).await;
     reply.error(400, "invalid_mesh_document");
     assert_eq!(reply.body["error"]["field"], "format");
+    // A graphit.mesh/v1 document (extracted from code) is refused for its format.
+    let mut old = orders();
+    old["format"] = json!("graphit.mesh/v1");
+    old["interfaces"][0]["confidence"] = json!("high");
+    let reply = put(base, worker, ORDERS, "main", &old).await;
+    reply.error(400, "invalid_mesh_document");
+    assert_eq!(reply.body["error"]["reason"], "unsupported");
+    let mut bad = shop();
+    bad["dependencies"][0]["target"]["external"] = json!("stripe");
+    let reply = put(base, worker, SHOP, "main", &bad).await;
+    assert_eq!(reply.body["error"]["reason"], "target");
     let mut bad = shop();
     bad["dependencies"][0]["evidence"][0]["path"] = json!("/home/me/src/client.rs");
     let reply = put(base, worker, SHOP, "main", &bad).await;
@@ -376,9 +390,23 @@ async fn mesh_http_contract() {
     // Alice reads both systems; the shop call resolves to orders.
     let graph = call(base, Method::GET, "/v1/mesh", Some("gb_at_alice"), None).await;
     let graph = graph.ok();
-    assert_eq!(graph["format"], "graphit.mesh.graph/v1");
+    assert_eq!(graph["format"], "graphit.mesh.graph/v2");
     assert_eq!(graph["scope"], "broker");
-    assert_eq!(graph["systems"].as_array().unwrap().len(), 2);
+    // The two systems, then the project the Broker does not know, drawn from shop's entry.
+    assert_eq!(graph["systems"].as_array().unwrap().len(), 3);
+    let ghost = &graph["systems"][2];
+    assert_eq!(
+        (&ghost["id"], &ghost["name"], &ghost["mapped"]),
+        (&json!(UNLISTED), &json!("legacy"), &json!(false))
+    );
+    let ghosts = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["identity"] == "GET /ghosts")
+        .unwrap();
+    assert_eq!(ghosts["status"], "unresolved");
+    assert_eq!(ghosts["to"], json!({"system": UNLISTED, "version": ""}));
     assert!(
         graph["systems"]
             .as_array()
@@ -408,6 +436,8 @@ async fn mesh_http_contract() {
     let graph = call(base, Method::GET, "/v1/mesh", Some("gb_at_bob"), None).await;
     let text = graph.ok().to_string();
     assert!(!text.contains(ORDERS) && !text.contains("orders-svc"));
+    // The unknown project shop points at stays visible to a reader of shop.
+    assert!(text.contains(UNLISTED) && text.contains("legacy"));
     let anonymous = graph.body["systems"]
         .as_array()
         .unwrap()
@@ -448,9 +478,9 @@ async fn mesh_http_contract() {
     )
     .await;
     let detail = detail.ok();
-    assert_eq!(detail["format"], "graphit.mesh.system/v1");
+    assert_eq!(detail["format"], "graphit.mesh.system/v2");
     assert_eq!(detail["document"]["project"]["id"], SHOP);
-    assert_eq!(detail["outbound"].as_array().unwrap().len(), 2);
+    assert_eq!(detail["outbound"].as_array().unwrap().len(), 3);
     assert_eq!(detail["inbound"].as_array().unwrap().len(), 0);
     call(
         base,
@@ -490,7 +520,7 @@ async fn mesh_http_contract() {
     )
     .await;
     let impact = impact.ok();
-    assert_eq!(impact["format"], "graphit.mesh.impact/v1");
+    assert_eq!(impact["format"], "graphit.mesh.impact/v2");
     assert_eq!(
         impact["origin"],
         json!({"system": ORDERS, "version": "main"})

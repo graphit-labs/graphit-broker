@@ -1,4 +1,4 @@
-//! The service mesh API: pushes of `graphit.mesh/v1` documents and reads of the resolved mesh.
+//! The service mesh API: pushes of `graphit.mesh/v2` documents and reads of the resolved mesh.
 //!
 //! | Route | Needs |
 //! |---|---|
@@ -236,12 +236,7 @@ async fn readable(
 ) -> Result<BTreeSet<String>, Error> {
     state
         .control
-        .granted_projects(
-            principal,
-            Module::Mesh,
-            Action::Read,
-            snapshot.systems.iter().map(|s| s.id.as_str()),
-        )
+        .granted_projects(principal, Module::Mesh, Action::Read, snapshot.projects())
         .await
 }
 async fn allow(
@@ -337,7 +332,7 @@ async fn push(
         let document = parse_document(&body, &id, &version)?;
         let listing = state
             .mesh
-            .listing(&*state.catalog, Some(&id))
+            .listing(&*state.catalog, Some(&document))
             .await
             .map_err(unavailable)?;
         if !listing.listed.contains_key(&id) {

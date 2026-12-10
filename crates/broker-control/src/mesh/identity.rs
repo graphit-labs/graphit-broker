@@ -220,12 +220,37 @@ pub fn resource_parts(identity: &str) -> Option<(&str, &str, Option<&str>)> {
     })
 }
 
+/// A loopback address, or a one-label host named after a product or role (`db`, `redis`,
+/// `kafka`): Compose and examples use those everywhere, so they say nothing about which server.
 fn is_local_host(host: &str) -> bool {
     matches!(
         host,
         "localhost" | "127.0.0.1" | "0.0.0.0" | "::1" | "host.docker.internal" | "local"
     ) || host.ends_with(".localhost")
+        || (!host.contains('.')
+            && (resource_engine(host).is_some() || GENERIC_HOSTS.contains(&host)))
 }
+
+const GENERIC_HOSTS: &[&str] = &[
+    "db",
+    "database",
+    "postgresql",
+    "pg",
+    "mongo",
+    "cache",
+    "rabbit",
+    "mq",
+    "broker",
+    "queue",
+    "zookeeper",
+    "es",
+    "elastic",
+    "search",
+    "storage",
+    "localstack",
+    "sql",
+    "sqldb",
+];
 
 fn is_placeholder(text: &str) -> bool {
     text.contains('$')
@@ -326,8 +351,6 @@ pub(crate) struct Provided<'a> {
     grpc: Vec<&'a str>,
     /// `topic` brokers by topic name.
     topics: HashMap<&'a str, Vec<&'a str>>,
-    /// The version the first interface of each `package` identity exports.
-    packages: HashMap<&'a str, Option<&'a str>>,
     resources: Vec<&'a str>,
 }
 impl<'a> Provided<'a> {
@@ -335,12 +358,6 @@ impl<'a> Provided<'a> {
         let mut provided = Self::default();
         for item in interfaces {
             let identity = item.identity.as_str();
-            if item.kind == Kind::Package {
-                provided
-                    .packages
-                    .entry(identity)
-                    .or_insert(item.version.as_deref());
-            }
             if !item.role.provides() {
                 continue;
             }
@@ -391,10 +408,6 @@ impl<'a> Provided<'a> {
             Kind::Resource => self.resources.iter().any(|i| resource_matches(identity, i)),
             Kind::Graphql | Kind::Package | Kind::Database => false,
         }
-    }
-    /// The version the first interface exporting `identity` (a `package`) gives, if any.
-    pub(crate) fn package_version(&self, identity: &str) -> Option<&'a str> {
-        self.packages.get(identity).copied().flatten()
     }
 }
 
@@ -508,7 +521,19 @@ mod tests {
             normalise(Kind::Resource, "postgres orders-db/orders"),
             "postgres://orders-db/orders"
         );
-        assert_eq!(normalise(Kind::Resource, "Postgres://DB"), "postgres://db");
+        assert_eq!(
+            normalise(Kind::Resource, "Postgres://Orders-DB"),
+            "postgres://orders-db"
+        );
+        // A one-label host named after a product or role says nothing about which server.
+        assert_eq!(
+            normalise(Kind::Resource, "Postgres://DB"),
+            "postgres://local"
+        );
+        assert_eq!(
+            normalise(Kind::Resource, "redis://redis:6379"),
+            "redis://local"
+        );
         assert_eq!(normalise(Kind::Resource, "Unknown-Thing"), "unknown-thing");
         assert_eq!(
             resource_parts("postgres://db/orders"),
@@ -545,9 +570,5 @@ mod tests {
         ] {
             assert_eq!(provided.provides(kind, identity), expected, "{identity}");
         }
-        assert_eq!(
-            provided.package_version("cargo:orders-client"),
-            Some("1.4.0")
-        );
     }
 }

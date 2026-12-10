@@ -770,7 +770,7 @@ export const handlers = [
     admin('projects.read', (request) => {
       const version = new URL(request.url).searchParams.get('version') ?? 'default'
       if (version !== 'default' && version !== 'all') return fail(400, 'invalid_query', 'invalid query')
-      if (isEmpty()) return HttpResponse.json({ format: 'graphit.mesh.graph/v1', scope: 'broker', systems: [], edges: [] })
+      if (isEmpty()) return HttpResponse.json({ format: 'graphit.mesh.graph/v2', scope: 'broker', systems: [], edges: [] })
       return HttpResponse.json(meshFor(meshReadable(), version))
     }),
   ),

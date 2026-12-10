@@ -37,7 +37,7 @@ impl AdminState {
         if session.allows(SystemPermission::Action(SystemAction::GrantsRead)) {
             return Ok(None);
         }
-        let ids: Vec<String> = snapshot.systems.iter().map(|s| s.id.clone()).collect();
+        let ids: Vec<String> = snapshot.projects().into_iter().map(str::to_owned).collect();
         let capabilities = self.control.session_capabilities(session, &ids).await?;
         Ok(Some(
             ids.into_iter()

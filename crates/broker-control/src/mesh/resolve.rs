@@ -1,38 +1,32 @@
 //! Cross-system resolution: every dependency of every system version becomes an edge to the
-//! system that provides it, or an edge that says why none does. Graphit Code resolves its local
-//! partial mesh with the same rules (its `graphit-mesh` crate, mirrored here, not shared):
+//! system it names, or an edge that says why that system is not here. Each dependency names its
+//! target, so nothing is guessed. Graphit Code resolves its local partial mesh with the same
+//! rules (its `graphit-mesh` crate, mirrored here, not shared):
 //!
 //! 1. A `resource` dependency always reaches its resource node, `resolved`, at version `""`
-//!    (see [`resource_node`]); a resource is never provided to oneself. An identity that is
-//!    not `engine://host[/name]` produces no edge. Otherwise a dependency the same version's
-//!    own interfaces satisfy produces no edge.
-//! 2. Matching is per kind, see [`super::identity::matches`].
-//! 3. A `target` (project id, or case-insensitive name) pins the provider: an unknown project is
-//!    `unresolved`; a known one is `resolved` when its provider version (the targeted version
-//!    when pushed, else as in 4) offers the interface, else `drift`. Without a target, a host
-//!    equal to a system's name or alias, or whose first DNS label is, pins that system the
-//!    same way (the first by id). A dependency pinned to its own system produces no edge.
-//! 4. Otherwise every other system whose provider version satisfies the dependency is a
-//!    candidate. The provider version of a `package` dependency with a semver requirement is
-//!    the highest version whose exported package matches it; any other binds the default
-//!    version (`main`, else `master`, else the latest `generated_at`).
-//! 5. No candidate: a `package` is `external` with no provider; an `http`, `grpc` or `graphql`
-//!    call with a host is `external` to the node `external:<host>` at version `""`; a
-//!    `database` dependency produces no edge; anything else is `unresolved`. One candidate is
-//!    `resolved`; several are `ambiguous`, with `to` the first by name and `candidates` all of
-//!    them by name.
+//!    (see [`resource_node`]). An identity that is not `engine://host[/name]` produces no edge.
+//! 2. A dependency without a target is `unresolved`, with no `to`.
+//! 3. A target that is the consumer's own project produces no edge.
+//! 4. An outside target (`external: <id>`) is `external`, to the node `external:<id>` at
+//!    version `""`.
+//! 5. A project target binds the provider document of `target.version` when that version is
+//!    pushed, else the project's default version (`main`, else `master`, else the latest
+//!    `generated_at`). The edge is `resolved` when that document lists an interface matching
+//!    the dependency (per kind, see [`super::identity::matches`]), else `drift`. A project
+//!    without a document here is `unresolved`, with `to` the project at the pinned version (or
+//!    `""`): an unmapped project node.
 //! 6. Items of one document that land on the same edge id merge their origins and evidence
-//!    (at most 8); the first keeps its status, provider and target.
-//!
-//! An edge's `target` is the project a declaration named, else the host the code called.
+//!    (at most 8); the first keeps its status and provider, and gives its version and note
+//!    unless it has none.
 use super::{
     identity::{LOCAL_HOST, Provided, resource_parts},
-    wire::{Edge, EdgeStatus, Endpoint, Item, Kind, MAX_EVIDENCE, MeshDocument, Role},
+    wire::{Edge, EdgeStatus, Endpoint, External, Item, Kind, MAX_EVIDENCE, MeshDocument, Role},
 };
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// Graph node ids of resources and of hosts outside the mesh start with these.
+/// Graph node ids of resources and of systems outside Graphit start with these.
 pub const RESOURCE_PREFIX: &str = "resource:";
 pub const EXTERNAL_PREFIX: &str = "external:";
 
@@ -49,7 +43,7 @@ pub fn resource_node(system: &str, identity: &str) -> Option<String> {
     })
 }
 
-/// Whether a node id names a project rather than a resource or an outside host.
+/// Whether a node id names a project rather than a resource or an outside system.
 pub fn is_project_node(id: &str) -> bool {
     !id.starts_with(RESOURCE_PREFIX) && !id.starts_with(EXTERNAL_PREFIX)
 }
@@ -65,6 +59,14 @@ pub struct SystemInput {
     pub name: String,
     pub versions: Vec<VersionInput>,
 }
+/// The name a consumer wrote for a project it targets (`target.name`), in one of its versions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hint {
+    pub version: String,
+    pub project: String,
+    pub name: String,
+}
+
 /// What the graph shows of a system, kept with the edges.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemSummary {
@@ -82,6 +84,17 @@ pub struct SystemSummary {
     /// The resources the default version owns (`owns` interfaces of kind `resource`), in
     /// identity order, once each.
     pub owns: Vec<String>,
+    /// The default version's description.
+    pub description: Option<String>,
+    /// The outside systems the default version registers.
+    pub externals: Vec<External>,
+    /// The project names every version wrote in its targets, by version, then in document
+    /// order, the first per project and version.
+    pub hints: Vec<Hint>,
+    /// The projects this system's edges point at that have no document in the resolution,
+    /// with their Hub name when the catalogue lists them (`None`: the Broker does not know
+    /// the project). The store fills it; [`resolve`] leaves it empty.
+    pub unmapped: BTreeMap<String, Option<String>>,
 }
 pub struct Resolution {
     /// By id.
@@ -134,8 +147,6 @@ struct System<'a> {
     /// By name.
     versions: Vec<Version<'a>>,
     default: usize,
-    /// The lower-case name and every version's aliases, which hosts are compared with.
-    hosts: BTreeSet<String>,
 }
 impl System<'_> {
     fn version(&self, name: &str) -> Option<usize> {
@@ -146,37 +157,6 @@ impl System<'_> {
             .provided
             .provides(dependency.kind, &dependency.identity)
     }
-    /// The version a dependency binds to.
-    fn provider_version(&self, dependency: &Item) -> usize {
-        if dependency.kind == Kind::Package
-            && let Some(requirement) = dependency
-                .version
-                .as_deref()
-                .and_then(|v| semver::VersionReq::parse(v).ok())
-        {
-            let best = self
-                .versions
-                .iter()
-                .enumerate()
-                .filter_map(|(index, version)| {
-                    let exported = version.provided.package_version(&dependency.identity)?;
-                    let exported = semver::Version::parse(exported).ok()?;
-                    requirement.matches(&exported).then_some((exported, index))
-                })
-                .max_by(|a, b| a.0.cmp(&b.0));
-            if let Some((_, index)) = best {
-                return index;
-            }
-        }
-        self.default
-    }
-}
-
-/// What one dependency resolves to.
-struct Decision {
-    status: EdgeStatus,
-    to: Option<Endpoint>,
-    candidates: Vec<Endpoint>,
 }
 
 /// Resolves every dependency of every system version.
@@ -202,52 +182,27 @@ pub fn resolve(inputs: &[SystemInput]) -> Resolution {
             let default = default_version(&stamps)
                 .and_then(|name| versions.iter().position(|v| v.name == name))
                 .unwrap_or(0);
-            let hosts = std::iter::once(input.name.to_ascii_lowercase())
-                .chain(
-                    versions
-                        .iter()
-                        .flat_map(|v| v.document.aliases.iter().cloned()),
-                )
-                .collect();
             System {
                 id: &input.id,
                 name: &input.name,
                 versions,
                 default,
-                hosts,
             }
         })
         .collect();
     systems.sort_by(|a, b| a.id.cmp(b.id));
+    let by_id: HashMap<&str, usize> = systems
+        .iter()
+        .enumerate()
+        .map(|(index, system)| (system.id, index))
+        .collect();
     let mut edges: Vec<Edge> = Vec::new();
-    for (index, system) in systems.iter().enumerate() {
+    for system in &systems {
         for version in &system.versions {
             let mut own: Vec<Edge> = Vec::new();
             for dependency in &version.document.dependencies {
-                let decision = if dependency.kind == Kind::Resource {
-                    // Resources are nodes of their own: every system naming the same server
-                    // meets there.
-                    let Some(node) = resource_node(system.id, &dependency.identity) else {
-                        continue;
-                    };
-                    Decision {
-                        status: EdgeStatus::Resolved,
-                        to: Some(Endpoint {
-                            system: node,
-                            version: String::new(),
-                        }),
-                        candidates: Vec::new(),
-                    }
-                } else if version
-                    .provided
-                    .provides(dependency.kind, &dependency.identity)
-                {
-                    continue; // The system provides it to itself.
-                } else {
-                    let Some(decision) = decide(&systems, index, dependency) else {
-                        continue;
-                    };
-                    decision
+                let Some((status, to)) = decide(&systems, &by_id, system.id, dependency) else {
+                    continue;
                 };
                 let edge = Edge {
                     id: edge_id(
@@ -255,7 +210,7 @@ pub fn resolve(inputs: &[SystemInput]) -> Resolution {
                         version.name,
                         dependency.kind,
                         &dependency.identity,
-                        decision.to.as_ref().map(|to| to.system.as_str()),
+                        to.as_ref().map(|to| to.system.as_str()),
                     ),
                     kind: dependency.kind,
                     identity: dependency.identity.clone(),
@@ -263,17 +218,12 @@ pub fn resolve(inputs: &[SystemInput]) -> Resolution {
                         system: system.id.to_owned(),
                         version: version.name.to_owned(),
                     },
-                    to: decision.to,
-                    status: decision.status,
+                    to,
+                    status,
                     origins: vec![dependency.origin],
                     version: dependency.version.clone(),
-                    target: dependency
-                        .target
-                        .as_ref()
-                        .map(|t| t.project.clone())
-                        .or_else(|| dependency.host().map(str::to_owned)),
-                    candidates: decision.candidates,
                     evidence: dependency.evidence.clone(),
+                    note: dependency.note.clone(),
                 };
                 match own.iter_mut().find(|e| e.id == edge.id) {
                     Some(existing) => merge(existing, edge),
@@ -290,19 +240,59 @@ pub fn resolve(inputs: &[SystemInput]) -> Resolution {
     }
 }
 
+impl Resolution {
+    /// Records, on each system, the projects its edges point at that have no document here,
+    /// with the Hub name `catalogue` gives each (`None` when it does not list the project).
+    pub fn mark_unmapped(&mut self, catalogue: impl Fn(&str) -> Option<String>) {
+        let mapped: BTreeSet<&str> = self.systems.iter().map(|s| s.id.as_str()).collect();
+        let mut unmapped: HashMap<&str, BTreeMap<String, Option<String>>> = HashMap::new();
+        for edge in &self.edges {
+            let Some(to) = &edge.to else { continue };
+            if is_project_node(&to.system) && !mapped.contains(to.system.as_str()) {
+                unmapped
+                    .entry(edge.from.system.as_str())
+                    .or_default()
+                    .insert(to.system.clone(), catalogue(&to.system));
+            }
+        }
+        let mut unmapped: HashMap<String, BTreeMap<String, Option<String>>> = unmapped
+            .into_iter()
+            .map(|(id, targets)| (id.to_owned(), targets))
+            .collect();
+        for system in &mut self.systems {
+            system.unmapped = unmapped.remove(&system.id).unwrap_or_default();
+        }
+    }
+}
+
 fn summary(system: &System) -> SystemSummary {
-    let default = &system.versions[system.default];
+    let default = system.versions[system.default].document;
+    let mut hints = Vec::new();
+    for version in &system.versions {
+        let mut named = BTreeSet::new();
+        for dependency in &version.document.dependencies {
+            if let Some(target) = &dependency.target
+                && let (Some(project), Some(name)) = (&target.project, &target.name)
+                && named.insert(project.as_str())
+            {
+                hints.push(Hint {
+                    version: version.name.to_owned(),
+                    project: project.clone(),
+                    name: name.clone(),
+                });
+            }
+        }
+    }
     SystemSummary {
         id: system.id.to_owned(),
         name: system.name.to_owned(),
-        default_version: default.name.to_owned(),
+        default_version: system.versions[system.default].name.to_owned(),
         versions: system.versions.iter().map(|v| v.name.to_owned()).collect(),
-        aliases: default.document.aliases.clone(),
-        interfaces: default.document.interfaces.len(),
-        dependencies: default.document.dependencies.len(),
-        generated_at: default.document.generated_at.clone(),
+        aliases: default.aliases.clone(),
+        interfaces: default.interfaces.len(),
+        dependencies: default.dependencies.len(),
+        generated_at: default.generated_at.clone(),
         owns: default
-            .document
             .interfaces
             .iter()
             .filter(|i| i.kind == Kind::Resource && i.role == Role::Owns)
@@ -310,124 +300,75 @@ fn summary(system: &System) -> SystemSummary {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
+        description: default.description.clone(),
+        externals: default.externals.clone(),
+        hints,
+        unmapped: BTreeMap::new(),
     }
 }
 
-fn endpoint(system: &System, version: usize) -> Endpoint {
-    Endpoint {
-        system: system.id.to_owned(),
-        version: system.versions[version].name.to_owned(),
+/// What one dependency of `consumer` resolves to: its status and provider, or `None` for no
+/// edge.
+fn decide(
+    systems: &[System],
+    by_id: &HashMap<&str, usize>,
+    consumer: &str,
+    dependency: &Item,
+) -> Option<(EdgeStatus, Option<Endpoint>)> {
+    if dependency.kind == Kind::Resource {
+        // Resources are nodes of their own: every system naming the same server meets there.
+        let node = resource_node(consumer, &dependency.identity)?;
+        return Some((EdgeStatus::Resolved, Some(outside(node))));
     }
-}
-
-/// The system a project reference names: its id, or its case-insensitive name.
-fn find(systems: &[System], reference: &str) -> Option<usize> {
-    let lower = reference.to_ascii_lowercase();
-    systems
-        .iter()
-        .position(|s| s.id == reference || s.name.to_ascii_lowercase() == lower)
-}
-
-/// The system a host points to: a name or alias, whole or as the host's first DNS label.
-fn by_host(systems: &[System], host: &str) -> Option<usize> {
-    let host = host.to_ascii_lowercase();
-    let label = host.split('.').next().unwrap_or(&host).to_owned();
-    systems
-        .iter()
-        .position(|s| s.hosts.contains(&host) || s.hosts.contains(&label))
-}
-
-fn decide(systems: &[System], consumer: usize, dependency: &Item) -> Option<Decision> {
-    // An explicit target, else the host, pins the provider.
-    let pinned = match (&dependency.target, dependency.host()) {
-        (Some(target), _) => match find(systems, &target.project) {
-            Some(index) => Some(index),
-            None => {
-                return Some(Decision {
-                    status: EdgeStatus::Unresolved,
-                    to: None,
-                    candidates: Vec::new(),
-                });
-            }
-        },
-        (None, Some(host)) => by_host(systems, host),
-        (None, None) => None,
+    let Some(target) = dependency.target.as_ref().and_then(|t| t.node()) else {
+        return Some((EdgeStatus::Unresolved, None));
     };
-    if let Some(index) = pinned {
-        if index == consumer {
-            return None;
-        }
-        let system = &systems[index];
-        let version = dependency
-            .target
-            .as_ref()
-            .and_then(|t| t.version.as_deref())
-            .and_then(|name| system.version(name))
-            .unwrap_or_else(|| system.provider_version(dependency));
-        return Some(Decision {
-            status: if system.offers(version, dependency) {
-                EdgeStatus::Resolved
-            } else {
-                EdgeStatus::Drift
-            },
-            to: Some(endpoint(system, version)),
-            candidates: Vec::new(),
-        });
+    if target == consumer {
+        return None;
     }
-    let mut candidates: Vec<(usize, usize)> = (0..systems.len())
-        .filter(|index| *index != consumer)
-        .filter_map(|index| {
-            let version = systems[index].provider_version(dependency);
-            systems[index]
-                .offers(version, dependency)
-                .then_some((index, version))
-        })
-        .collect();
-    match candidates.len() {
-        0 => {
-            let (status, to) = match (dependency.kind, dependency.host()) {
-                // Tables nobody else owns are private, not findings.
-                (Kind::Database, _) => return None,
-                (Kind::Package, _) => (EdgeStatus::External, None),
-                // A host outside the mesh is a node, so what reaches it can be followed.
-                (Kind::Http | Kind::Grpc | Kind::Graphql, Some(host)) => (
-                    EdgeStatus::External,
-                    Some(Endpoint {
-                        system: format!("{EXTERNAL_PREFIX}{host}"),
-                        version: String::new(),
-                    }),
-                ),
-                _ => (EdgeStatus::Unresolved, None),
-            };
-            Some(Decision {
-                status,
-                to,
-                candidates: Vec::new(),
-            })
-        }
-        1 => Some(Decision {
-            status: EdgeStatus::Resolved,
-            to: Some(endpoint(&systems[candidates[0].0], candidates[0].1)),
-            candidates: Vec::new(),
+    if !is_project_node(&target) {
+        return Some((EdgeStatus::External, Some(outside(target))));
+    }
+    let wanted = dependency
+        .target
+        .as_ref()
+        .and_then(|t| t.version.as_deref());
+    let Some(system) = by_id.get(target.as_str()).map(|index| &systems[*index]) else {
+        return Some((
+            EdgeStatus::Unresolved,
+            Some(Endpoint {
+                system: target,
+                version: wanted.unwrap_or_default().to_owned(),
+            }),
+        ));
+    };
+    let version = wanted
+        .and_then(|name| system.version(name))
+        .unwrap_or(system.default);
+    let status = if system.offers(version, dependency) {
+        EdgeStatus::Resolved
+    } else {
+        EdgeStatus::Drift
+    };
+    Some((
+        status,
+        Some(Endpoint {
+            system: target,
+            version: system.versions[version].name.to_owned(),
         }),
-        _ => {
-            // By name; a stable sort keeps equal names in id order.
-            candidates.sort_by_key(|(index, _)| systems[*index].name.to_ascii_lowercase());
-            let by_name: Vec<Endpoint> = candidates
-                .iter()
-                .map(|(index, version)| endpoint(&systems[*index], *version))
-                .collect();
-            Some(Decision {
-                status: EdgeStatus::Ambiguous,
-                to: by_name.first().cloned(),
-                candidates: by_name,
-            })
-        }
+    ))
+}
+
+/// A resource or outside node, which has no version.
+fn outside(system: String) -> Endpoint {
+    Endpoint {
+        system,
+        version: String::new(),
     }
 }
 
 /// Folds another item's edge into the edge with the same id: origins and evidence join, the
-/// first item's status, provider and target stay.
+/// first item's status and provider stay.
 fn merge(existing: &mut Edge, other: Edge) {
     for origin in other.origins {
         if !existing.origins.contains(&origin) {
@@ -442,5 +383,8 @@ fn merge(existing: &mut Edge, other: Edge) {
     }
     if existing.version.is_none() {
         existing.version = other.version;
+    }
+    if existing.note.is_none() {
+        existing.note = other.note;
     }
 }

@@ -1064,7 +1064,7 @@
   },
   "mesh": {
     "title": "Service mesh",
-    "description": "How the Hub's systems depend on each other: what each one provides and consumes, resolved by the Broker from every project's mesh documents.",
+    "description": "How the Hub's systems depend on each other: what each one provides and consumes, as agents and people record it in each repository's .graphit/mesh.yaml, resolved by the Broker.",
     "search": "Search systems, aliases or interfaces",
     "filters": "Mesh filters",
     "version": {
@@ -1085,17 +1085,15 @@
     },
     "status": {
       "resolved": "Resolved",
-      "ambiguous": "Ambiguous",
       "drift": "Drift",
       "external": "External",
       "unresolved": "Unresolved"
     },
     "statusHelp": {
-      "resolved": "One system provides what this dependency needs.",
-      "ambiguous": "Several systems provide it; the first by name is drawn.",
-      "drift": "The system this dependency names doesn't provide it (any more).",
-      "external": "Provided outside the Hub, such as a public package or API.",
-      "unresolved": "No system in the Hub provides it."
+      "resolved": "The target system provides what this dependency uses.",
+      "drift": "The target's mesh doesn't list what this dependency uses: one side is out of date.",
+      "external": "The target is a system outside Graphit, such as a SaaS API, a partner or a legacy system.",
+      "unresolved": "The target has no mesh on the Broker yet, or the entry names no target."
     },
     "role": {
       "serves": "Serves",
@@ -1110,33 +1108,34 @@
       "uses": "Uses"
     },
     "origin": {
-      "extracted": "found in the code",
-      "declared": "declared in mesh.yaml",
-      "agent": "recorded by an agent"
+      "agent": "recorded by an agent",
+      "person": "recorded by a person"
     },
     "node": {
       "project": "Project",
       "resource": "Resource",
-      "external": "Outside host"
+      "external": "Outside system"
     },
     "nodeHelp": {
       "resource": "Infrastructure systems connect to, such as a database server, cache, search engine, object store or message broker. Systems that name the same server meet here; one on a local or placeholder host belongs to the system that names it.",
-      "external": "A host outside the Hub that systems call. No project answers to its name."
+      "external": "A system outside Graphit that systems use, such as a SaaS API, a partner or a legacy system, registered in a mesh file. Its aliases are the host names it goes by.",
+      "unmapped": "No mesh file on the Broker yet: drawn from the systems that point at it. Its interfaces and versions appear once its repository commits a .graphit/mesh.yaml and a worker indexes it."
     },
     "graph": "Dependency graph: {{systems}} systems, {{edges}} dependencies",
     "legend": "Legend",
     "systems": "Systems",
     "anonymous": "Private system",
     "anonymousHelp": "Your access doesn't cover this system: its dependencies are shown, its name and details aren't.",
+    "unmapped": "Unmapped",
     "counts": "{{interfaces}} provided · {{dependencies}} consumed",
     "issues": "Needs attention",
-    "noIssues": "No drift, unresolved or ambiguous dependencies in this view.",
+    "noIssues": "No drift or unresolved dependencies in this view.",
     "noMatch": "No system or interface matches these filters.",
     "select": "Select a system in the graph or the list to see what it provides and consumes, and who uses it.",
     "error": "The service mesh couldn't be read.",
     "empty": {
       "title": "No mesh yet",
-      "body": "Graphit Code sends each project's mesh when a daemon or an indexing worker reads its code. Only projects active in the Hub catalogue appear."
+      "body": "Agents and people keep each project's mesh in its repository's .graphit/mesh.yaml; an indexing worker sends it to the Broker when it indexes a branch. Only projects active in the Hub catalogue appear."
     },
     "disabled": {
       "title": "The service mesh is off",
@@ -1147,6 +1146,7 @@
       "version": "Version",
       "default": "default",
       "aliases": "Aliases",
+      "hosts": "Host names",
       "commit": "Commit",
       "updated": "Updated",
       "engine": "Engine",
@@ -1156,8 +1156,9 @@
       "dependencies": "Consumes",
       "inbound": "Used by",
       "outbound": "Depends on",
-      "candidates": "Candidates",
-      "noProvider": "No provider",
+      "target": "Target",
+      "pinnedHelp": "Pinned version: the target's branch this dependency binds to",
+      "noTarget": "No target",
       "none": "None",
       "error": "This system's details couldn't be read."
     }

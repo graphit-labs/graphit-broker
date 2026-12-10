@@ -26,35 +26,45 @@ vi.mock('@/features/mesh/MeshGraph', () => ({
 describe('service mesh', () => {
   it('draws every system and lists the dependencies that need attention', async () => {
     renderApp('/mesh')
-    expect(await screen.findByRole('img', { name: 'Dependency graph: 9 systems, 11 dependencies' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'node api.stripe.com' })).toHaveAttribute('data-classes', 'system external')
+    expect(await screen.findByRole('img', { name: 'Dependency graph: 10 systems, 12 dependencies' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'node Stripe' })).toHaveAttribute('data-classes', 'system external')
     expect(screen.getByRole('button', { name: 'node postgres://orders-db' })).toHaveAttribute('data-classes', 'system resource')
-    expect(screen.getByRole('button', { name: 'node GET /templates/{}' })).toHaveAttribute('data-classes', 'outside unresolved')
+    expect(screen.getByRole('button', { name: 'node templates' })).toHaveAttribute('data-classes', 'system unmapped')
+    expect(screen.getByRole('button', { name: 'node GET /search' })).toHaveAttribute('data-classes', 'outside unresolved')
+    expect(within(screen.getByRole('list', { name: 'Legend' })).getByText('Unmapped')).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Systems' })).getByRole('button', { name: /templates/ })).toHaveTextContent('Unmapped')
+    // Four statuses: nothing is ambiguous any more.
+    const statuses = within(screen.getByRole('group', { name: 'Status' })).getAllByRole('button')
+    expect(statuses.map((b) => b.textContent)).toEqual(['Resolved8', 'Drift1', 'External1', 'Unresolved2'])
+    expect(screen.queryByText(/Ambiguous/)).not.toBeInTheDocument()
     const attention = screen.getByRole('list', { name: 'Needs attention' })
     const rows = within(attention).getAllByRole('listitem')
     expect(rows.map((r) => r.textContent)).toEqual([
       expect.stringContaining('field-app→billingDrift'),
-      expect.stringContaining('notifications→No providerUnresolved'),
-      expect.stringContaining('notifications→legacy-ordersAmbiguous'),
+      expect.stringContaining('field-app→No targetUnresolved'),
+      expect.stringContaining('notifications→templatesUnresolved'),
     ])
+    // An edge's note is shown with it.
+    expect(rows[1]).toHaveTextContent('The search service is not registered yet')
   })
 
   it('filters by kind, status, version mode and search', async () => {
     const user = userEvent.setup()
     renderApp('/mesh')
-    await screen.findByRole('img', { name: /9 systems, 11 dependencies/ })
-    // Without HTTP the outside host goes with its only edge; the resources stay.
+    await screen.findByRole('img', { name: /10 systems, 12 dependencies/ })
+    // Without HTTP the outside system and the unmapped project go with their only edges; the resources stay.
     await user.click(within(screen.getByRole('group', { name: 'Kinds' })).getByRole('button', { name: 'HTTP' }))
     expect(screen.getByRole('img', { name: /8 systems, 6 dependencies/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'node templates' })).not.toBeInTheDocument()
     await user.click(within(screen.getByRole('group', { name: 'Status' })).getByRole('button', { name: /Resolved/ }))
-    expect(screen.getByRole('img', { name: /6 systems, 1 dependencies/ })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: /6 systems, 0 dependencies/ })).toBeInTheDocument()
     await user.click(within(screen.getByRole('group', { name: 'Kinds' })).getByRole('button', { name: 'HTTP' }))
     await user.click(within(screen.getByRole('group', { name: 'Status' })).getByRole('button', { name: /Resolved/ }))
     await user.click(screen.getByRole('radio', { name: 'All versions' }))
-    expect(await screen.findByRole('img', { name: /9 systems, 12 dependencies/ })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: /10 systems, 13 dependencies/ })).toBeInTheDocument()
     await user.type(screen.getByRole('searchbox', { name: /Search systems/ }), 'stripe')
     expect(screen.getByRole('img', { name: /2 systems, 1 dependencies/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'node api.stripe.com' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'node Stripe' })).toBeInTheDocument()
   })
 
   it('opens a system with what it provides, consumes, and who uses it', async () => {
@@ -62,15 +72,21 @@ describe('service mesh', () => {
     renderApp('/mesh')
     await user.click(await screen.findByRole('button', { name: 'node orders' }))
     expect(await screen.findByRole('heading', { level: 2, name: 'orders' })).toBeInTheDocument()
+    expect(await screen.findByText('Takes and tracks customer orders.')).toBeInTheDocument()
     const provides = await screen.findByRole('list', { name: 'Provides' })
     expect(provides.children).toHaveLength(5)
     expect(within(provides).getByText('src/routes.rs:40-52')).toBeInTheDocument()
     const consumes = screen.getByRole('list', { name: 'Consumes' })
     expect(within(consumes).getByText('Seen in the invoice job', { exact: false })).toHaveTextContent('recorded by an agent')
+    // A dependency shows its target and the version it is pinned to.
+    const grpc = within(consumes).getByText('billing.v1.Invoices/Create').closest('li')!
+    expect(within(grpc).getByText('Target:').parentElement).toHaveTextContent('Target:billingmain')
+    expect(within(consumes).getByText('POST /charges').closest('li')).toHaveTextContent('recorded by a person')
     const usedBy = screen.getByRole('list', { name: 'Used by' })
     expect(within(usedBy).getByRole('button', { name: 'field-app' })).toBeInTheDocument()
-    expect(within(usedBy).getByText(/Candidates: legacy-orders, orders/)).toBeInTheDocument()
+    expect(within(usedBy).getByRole('button', { name: 'notifications' })).toBeInTheDocument()
     const dependsOn = screen.getByRole('list', { name: 'Depends on' })
+    expect(within(dependsOn).getByText('Seen in the invoice job')).toBeInTheDocument()
     await user.click(within(dependsOn).getByRole('button', { name: 'postgres://orders-db' }))
     expect(await screen.findByRole('heading', { level: 2, name: 'postgres://orders-db' })).toBeInTheDocument()
     await user.click(within(screen.getByRole('list', { name: 'Used by' })).getByRole('button', { name: 'notifications' }))
@@ -91,9 +107,27 @@ describe('service mesh', () => {
     // A cache on a local host belongs to the system that names it.
     await user.click(screen.getByRole('button', { name: 'node redis://local' }))
     expect(screen.getByText('Local to').nextElementSibling).toHaveTextContent('billing')
-    await user.click(screen.getByRole('button', { name: 'node api.stripe.com' }))
-    expect(await screen.findByText(/A host outside the Hub that systems call/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'node Stripe' }))
+    expect(await screen.findByRole('heading', { level: 2, name: 'Stripe' })).toBeInTheDocument()
+    expect(screen.getByText(/A system outside Graphit that systems use/)).toBeInTheDocument()
+    expect(screen.getByText('Card payments and refunds')).toBeInTheDocument()
+    expect(screen.getByText('Host names').nextElementSibling).toHaveTextContent('api.stripe.com')
     expect(within(screen.getByRole('list', { name: 'Used by' })).getByRole('button', { name: 'billing' })).toBeInTheDocument()
+  })
+
+  it('shows a project without a mesh file as unmapped, without asking for its detail', async () => {
+    const user = userEvent.setup()
+    const detail = vi.fn(() => HttpResponse.json({ error: { code: 'mesh_system_not_found', message: 'no such system in the mesh' } }, { status: 404 }))
+    server.use(http.get(`${API}/mesh/projects/:id`, detail))
+    renderApp('/mesh')
+    await user.click(await screen.findByRole('button', { name: 'node templates' }))
+    expect(await screen.findByRole('heading', { level: 2, name: 'templates' })).toBeInTheDocument()
+    expect(screen.getByText(/No mesh file on the Broker yet: drawn from the systems that point at it/)).toBeInTheDocument()
+    const usedBy = screen.getByRole('list', { name: 'Used by' })
+    expect(within(usedBy).getByRole('button', { name: 'notifications' })).toBeInTheDocument()
+    expect(within(usedBy).getByText('GET /templates/{}')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Provides' })).not.toBeInTheDocument()
+    expect(detail).not.toHaveBeenCalled()
   })
 
   it('shows systems outside a user’s access as private nodes without details', async () => {

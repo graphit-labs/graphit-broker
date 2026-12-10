@@ -1,16 +1,23 @@
-//! The answers a caller reads, built from the last resolution. A system the caller may not read
-//! (no `mesh:read` on its project) becomes an anonymous node `anon:<n>` with no name, version,
-//! aliases or counts; its endpoints carry an empty version; edges touching it carry no evidence
-//! and no `target`; edges between two hidden systems are dropped, and so is a hidden system no
-//! remaining edge names. Resource and outside nodes are never hidden, but one stays only while a
-//! visible system reaches it: a hidden system's edge to any other is dropped, and a resource's
-//! `owner` label lists only visible systems. Graphit Code anonymises the same way, except that
-//! it keeps hidden owners.
+//! The answers a caller reads, built from the last resolution. A project the caller may not
+//! read (no `mesh:read` on it) becomes an anonymous node `anon:<n>` with no name, description,
+//! version, aliases or counts (it keeps `mapped`); its endpoints carry an empty version; edges
+//! touching it carry no evidence and no note; edges between two hidden systems are dropped, and
+//! so is a hidden system no remaining edge names. Hidden systems are numbered in id order, the
+//! systems with a document first, then the unmapped projects the answer's edges point at.
+//!
+//! Resource and outside nodes are never hidden, but one stays only while a visible system
+//! reaches it: a hidden system's edge to any other is dropped, a resource's `owner` label lists
+//! only visible systems, and an outside system takes its name, aliases and note from the
+//! visible systems that register it. An unmapped project the Hub catalogue lists is a project
+//! like any other, so grants decide; one the Broker does not know at all has no grants, so it
+//! is treated like a resource: shown, with the name a visible consumer wrote for it, only while
+//! a visible system points at it. Graphit Code anonymises the same way, except that it keeps
+//! hidden owners and reads names and registrations from every system.
 use super::{
     identity::{matches, normalise, resource_parts},
     resolve::{EXTERNAL_PREFIX, RESOURCE_PREFIX, SystemSummary, is_project_node},
     wire::{
-        Edge, EdgeStatus, Endpoint, GRAPH_FORMAT, IMPACT_FORMAT, Impact, ImpactEntry, Kind,
+        Edge, Endpoint, External, GRAPH_FORMAT, IMPACT_FORMAT, Impact, ImpactEntry, Kind,
         MeshDocument, MeshGraph, NodeType, SYSTEM_FORMAT, Scope, SystemDetail, SystemNode,
     },
 };
@@ -36,12 +43,34 @@ pub struct Snapshot {
     pub edges: Vec<Edge>,
 }
 
-/// How one caller sees the systems: the anonymous id of every system it may not read,
-/// numbered in id order, and the resource and outside nodes a system it may read reaches.
+fn blank(id: String, node: NodeType) -> SystemNode {
+    SystemNode {
+        id,
+        node,
+        name: None,
+        description: None,
+        anonymous: false,
+        version: None,
+        versions: Vec::new(),
+        aliases: Vec::new(),
+        labels: BTreeMap::new(),
+        interfaces: 0,
+        dependencies: 0,
+        updated_at: None,
+        mapped: true,
+    }
+}
+
+/// How one caller sees the systems.
 struct Lens {
+    /// The anonymous id of every project the caller may not read.
     hidden: HashMap<String, String>,
-    /// Resource and outside nodes some visible system has an edge to: only these stay, so a
-    /// node only hidden systems use does not reveal their infrastructure.
+    /// The unmapped projects among `hidden`, by anonymous id.
+    hidden_unmapped: BTreeMap<String, String>,
+    /// Unmapped projects the catalogue does not list: shown like resources.
+    unknown: BTreeSet<String>,
+    /// Resource, outside and unknown project nodes some visible system has an edge to: only
+    /// these stay, so a node only hidden systems use does not reveal their infrastructure.
     shown: BTreeSet<String>,
 }
 impl Lens {
@@ -51,48 +80,76 @@ impl Lens {
         visible: &dyn Fn(&str) -> bool,
         edges: impl IntoIterator<Item = &'a Edge>,
     ) -> Self {
-        let hidden: HashMap<String, String> = snapshot
+        let edges: Vec<&Edge> = edges.into_iter().collect();
+        let listed = snapshot.unmapped();
+        let unmapped: BTreeSet<&str> = edges
+            .iter()
+            .filter_map(|e| e.to.as_ref().map(|to| to.system.as_str()))
+            .filter(|id| is_project_node(id) && snapshot.system(id).is_none())
+            .collect();
+        let unknown: BTreeSet<String> = unmapped
+            .iter()
+            .filter(|id| !listed.contains_key(**id))
+            .map(|id| (*id).to_owned())
+            .collect();
+        let mut hidden = HashMap::new();
+        let mut hidden_unmapped = BTreeMap::new();
+        let candidates = snapshot
             .systems
             .iter()
-            .map(|s| s.id.as_str())
-            .filter(|id| !visible(id))
-            .enumerate()
-            .map(|(n, id)| (id.to_owned(), format!("anon:{}", n + 1)))
-            .collect();
+            .map(|s| (s.id.as_str(), false))
+            .chain(
+                unmapped
+                    .iter()
+                    .filter(|id| listed.contains_key(**id))
+                    .map(|id| (*id, true)),
+            );
+        for (id, is_unmapped) in candidates {
+            if visible(id) {
+                continue;
+            }
+            let anonymous = format!("anon:{}", hidden.len() + 1);
+            if is_unmapped {
+                hidden_unmapped.insert(anonymous.clone(), id.to_owned());
+            }
+            hidden.insert(id.to_owned(), anonymous);
+        }
         let shown = edges
-            .into_iter()
+            .iter()
             .filter(|e| !hidden.contains_key(&e.from.system))
             .filter_map(|e| e.to.as_ref().map(|to| to.system.clone()))
-            .filter(|id| !is_project_node(id))
+            .filter(|id| !is_project_node(id) || unknown.contains(id))
             .collect();
-        Self { hidden, shown }
+        Self {
+            hidden,
+            hidden_unmapped,
+            unknown,
+            shown,
+        }
     }
     fn hides(&self, id: &str) -> bool {
         self.hidden.contains_key(id)
     }
-    fn anonymous(id: &str) -> SystemNode {
+    /// Whether a node is kept only while a visible system reaches it.
+    fn reached_only(&self, id: &str) -> bool {
+        !is_project_node(id) || self.unknown.contains(id)
+    }
+    fn anonymous(id: &str, mapped: bool) -> SystemNode {
         SystemNode {
-            id: id.to_owned(),
-            node: NodeType::Project,
-            name: None,
             anonymous: true,
-            version: None,
-            versions: Vec::new(),
-            aliases: Vec::new(),
-            labels: BTreeMap::new(),
-            interfaces: 0,
-            dependencies: 0,
-            updated_at: None,
+            mapped,
+            ..blank(id.to_owned(), NodeType::Project)
         }
     }
     /// A system at its default version.
     fn node(&self, system: &SystemSummary) -> SystemNode {
         match self.hidden.get(&system.id) {
-            Some(anonymous) => Self::anonymous(anonymous),
+            Some(anonymous) => Self::anonymous(anonymous, true),
             None => SystemNode {
                 id: system.id.clone(),
                 node: NodeType::Project,
                 name: Some(system.name.clone()),
+                description: system.description.clone(),
                 anonymous: false,
                 version: Some(system.default_version.clone()),
                 versions: system.versions.clone(),
@@ -101,6 +158,7 @@ impl Lens {
                 interfaces: system.interfaces,
                 dependencies: system.dependencies,
                 updated_at: Some(system.generated_at.clone()),
+                mapped: true,
             },
         }
     }
@@ -114,14 +172,13 @@ impl Lens {
         }
     }
     /// The edge as the caller sees it, or `None` when its consumer is hidden and its provider
-    /// is hidden too: a hidden system, none, or a resource or outside node no visible system
-    /// reaches.
+    /// is hidden too: a hidden system, none, or a node no visible system reaches.
     fn edge(&self, edge: &Edge) -> Option<Edge> {
         let from = self.hides(&edge.from.system);
         let to = edge.to.as_ref().is_some_and(|to| self.hides(&to.system));
         let to_unseen = edge.to.as_ref().is_none_or(|to| {
             self.hides(&to.system)
-                || (!is_project_node(&to.system) && !self.shown.contains(&to.system))
+                || (self.reached_only(&to.system) && !self.shown.contains(&to.system))
         });
         if from && to_unseen {
             return None;
@@ -136,13 +193,12 @@ impl Lens {
             status: edge.status,
             origins: edge.origins.clone(),
             version: edge.version.clone(),
-            target: if touched { None } else { edge.target.clone() },
-            candidates: edge.candidates.iter().map(|c| self.endpoint(c)).collect(),
             evidence: if touched {
                 Vec::new()
             } else {
                 edge.evidence.clone()
             },
+            note: if touched { None } else { edge.note.clone() },
         })
     }
 }
@@ -167,6 +223,22 @@ impl Snapshot {
             .iter()
             .find(|s| s.id == project || s.name.to_ascii_lowercase() == lower)
     }
+    /// The projects edges point at that have no document here and that the Hub catalogue
+    /// lists, with their Hub names.
+    fn unmapped(&self) -> BTreeMap<&str, &str> {
+        self.systems
+            .iter()
+            .flat_map(|s| s.unmapped.iter())
+            .filter_map(|(id, name)| Some((id.as_str(), name.as_deref()?)))
+            .collect()
+    }
+    /// Every project whose visibility grants decide: the systems, then the unmapped projects
+    /// the Hub catalogue lists.
+    pub fn projects(&self) -> Vec<&str> {
+        let mut ids: Vec<&str> = self.systems.iter().map(|s| s.id.as_str()).collect();
+        ids.extend(self.unmapped().into_keys());
+        ids
+    }
     fn defaults(&self) -> HashMap<&str, &str> {
         self.systems
             .iter()
@@ -181,28 +253,79 @@ impl Snapshot {
             .filter(move |e| defaults.get(e.from.system.as_str()) == Some(&e.from.version.as_str()))
     }
 
-    /// The resource and outside nodes `edges` reach, by id. A resource carries its `engine`,
-    /// for a local one the system it belongs to (`local_to`) and the readable systems whose
-    /// default version owns it (`owner`: an `owns` interface naming its server or a database on
-    /// it, either way). An outside host is named by the host.
-    fn synthetic(&self, lens: &Lens, edges: &[Edge]) -> Vec<SystemNode> {
+    /// Outside systems as the visible systems' default versions register them, merged by id:
+    /// the first registration's name and note, every alias once, sorted.
+    fn externals(&self, lens: &Lens) -> BTreeMap<&str, External> {
+        let mut externals: BTreeMap<&str, External> = BTreeMap::new();
+        for system in self.systems.iter().filter(|s| !lens.hides(&s.id)) {
+            for external in &system.externals {
+                let merged = externals
+                    .entry(external.id.as_str())
+                    .or_insert_with(|| External {
+                        aliases: Vec::new(),
+                        ..external.clone()
+                    });
+                for alias in &external.aliases {
+                    if !merged.aliases.contains(alias) {
+                        merged.aliases.push(alias.clone());
+                    }
+                }
+                merged.aliases.sort();
+            }
+        }
+        externals
+    }
+
+    /// The name a visible consumer wrote for `project`: the first in id order among the
+    /// default versions, or every version in name order when the graph shows them all.
+    fn hint(&self, lens: &Lens, mode: VersionMode, project: &str) -> Option<String> {
+        self.systems
+            .iter()
+            .filter(|s| !lens.hides(&s.id))
+            .flat_map(|s| {
+                s.hints
+                    .iter()
+                    .filter(move |h| mode == VersionMode::All || h.version == s.default_version)
+            })
+            .find(|h| h.project == project)
+            .map(|h| h.name.clone())
+    }
+
+    /// The nodes `edges` reach that are not systems with a document, by id. A resource carries
+    /// its `engine`, for a local one the system it belongs to (`local_to`) and the readable
+    /// systems whose default version owns it (`owner`: an `owns` interface naming its server or
+    /// a database on it, either way). An outside system is named as registered, else by its
+    /// id. An unmapped project (`mapped: false`) is named as a visible consumer wrote it, else
+    /// by its Hub name.
+    fn synthetic(&self, lens: &Lens, mode: VersionMode, edges: &[Edge]) -> Vec<SystemNode> {
+        let externals = self.externals(lens);
+        let listed = self.unmapped();
         let mut nodes: BTreeMap<String, SystemNode> = BTreeMap::new();
         for edge in edges {
             let Some(to) = &edge.to else { continue };
-            if nodes.contains_key(&to.system) {
+            // Hidden unmapped projects sort by their own id, as Graphit Code keeps them.
+            let key = lens
+                .hidden_unmapped
+                .get(&to.system)
+                .unwrap_or(&to.system)
+                .clone();
+            if nodes.contains_key(&key) || self.system(&to.system).is_some() {
                 continue;
             }
-            let (node, name, labels) = if let Some(rest) = to.system.strip_prefix(RESOURCE_PREFIX) {
+            let node = if let Some(rest) = to.system.strip_prefix(RESOURCE_PREFIX) {
                 let (identity, local) = match rest.rsplit_once('@') {
                     Some((identity, system)) => (identity, Some(system)),
                     None => (rest, None),
                 };
-                let mut labels = BTreeMap::new();
+                let mut node = blank(to.system.clone(), NodeType::Resource);
+                node.name = Some(identity.to_owned());
                 if let Some((engine, _, _)) = resource_parts(identity) {
-                    labels.insert("engine".to_owned(), vec![engine.to_owned()]);
+                    node.labels
+                        .insert("engine".to_owned(), vec![engine.to_owned()]);
                 }
                 if let Some(system) = local {
-                    labels.insert("local_to".to_owned(), vec![system.to_owned()]);
+                    node.labels
+                        .insert("local_to".to_owned(), vec![system.to_owned()]);
                 }
                 let owners: Vec<String> = self
                     .systems
@@ -217,36 +340,43 @@ impl Snapshot {
                     .map(|s| s.id.clone())
                     .collect();
                 if !owners.is_empty() {
-                    labels.insert("owner".to_owned(), owners);
+                    node.labels.insert("owner".to_owned(), owners);
                 }
-                (NodeType::Resource, identity.to_owned(), labels)
-            } else if let Some(host) = to.system.strip_prefix(EXTERNAL_PREFIX) {
-                (NodeType::External, host.to_owned(), BTreeMap::new())
+                node
+            } else if let Some(id) = to.system.strip_prefix(EXTERNAL_PREFIX) {
+                let mut node = blank(to.system.clone(), NodeType::External);
+                match externals.get(id) {
+                    Some(external) => {
+                        node.name = Some(external.name.clone());
+                        node.aliases = external.aliases.clone();
+                        node.description = external.note.clone();
+                    }
+                    None => node.name = Some(id.to_owned()),
+                }
+                node
+            } else if lens.hidden_unmapped.contains_key(&to.system) {
+                Lens::anonymous(&to.system, false)
+            } else if lens
+                .hidden
+                .values()
+                .any(|anonymous| *anonymous == to.system)
+            {
+                continue; // A hidden system with a document: drawn with the systems.
             } else {
-                continue;
+                let mut node = blank(to.system.clone(), NodeType::Project);
+                node.mapped = false;
+                node.name = self
+                    .hint(lens, mode, &to.system)
+                    .or_else(|| listed.get(to.system.as_str()).map(|n| (*n).to_owned()));
+                node
             };
-            nodes.insert(
-                to.system.clone(),
-                SystemNode {
-                    id: to.system.clone(),
-                    node,
-                    name: Some(name),
-                    anonymous: false,
-                    version: None,
-                    versions: Vec::new(),
-                    aliases: Vec::new(),
-                    labels,
-                    interfaces: 0,
-                    dependencies: 0,
-                    updated_at: None,
-                },
-            );
+            nodes.insert(key, node);
         }
         nodes.into_values().collect()
     }
 
-    /// The graph (`graphit.mesh.graph/v1`): every system once, at its default version, then
-    /// every resource and outside node an edge reaches.
+    /// The graph (`graphit.mesh.graph/v2`): every system with a document once, at its default
+    /// version, then every resource, outside system and unmapped project an edge reaches.
     pub fn graph(
         &self,
         visible: &dyn Fn(&str) -> bool,
@@ -277,7 +407,7 @@ impl Snapshot {
             .map(|s| lens.node(s))
             .filter(|node| !node.anonymous || named.contains(node.id.as_str()))
             .collect();
-        systems.extend(self.synthetic(&lens, &edges));
+        systems.extend(self.synthetic(&lens, mode, &edges));
         MeshGraph {
             format: GRAPH_FORMAT.into(),
             scope: Scope::Broker,
@@ -286,9 +416,9 @@ impl Snapshot {
         }
     }
 
-    /// One system version (`graphit.mesh.system/v1`): the system at that version, its document,
+    /// One system version (`graphit.mesh.system/v2`): the system at that version, its document,
     /// the edges out of that version, and the edges into it from the other systems' default
-    /// versions (those that bind this version, or name the system among their candidates).
+    /// versions.
     pub fn detail(
         &self,
         visible: &dyn Fn(&str) -> bool,
@@ -300,11 +430,10 @@ impl Snapshot {
             system: system.id.clone(),
             version: document.version.clone(),
         };
-        let inbound = ordered(self.default_edges().filter(|e| {
-            e.from.system != here.system
-                && (e.to.as_ref() == Some(&here)
-                    || e.candidates.iter().any(|c| c.system == here.system))
-        }));
+        let inbound = ordered(
+            self.default_edges()
+                .filter(|e| e.from.system != here.system && e.to.as_ref() == Some(&here)),
+        );
         let outbound = ordered(self.edges.iter().filter(|e| e.from == here));
         SystemDetail {
             format: SYSTEM_FORMAT.into(),
@@ -313,6 +442,7 @@ impl Snapshot {
                 id: system.id.clone(),
                 node: NodeType::Project,
                 name: Some(system.name.clone()),
+                description: document.description.clone(),
                 anonymous: false,
                 version: Some(document.version.clone()),
                 versions: system.versions.clone(),
@@ -321,6 +451,7 @@ impl Snapshot {
                 interfaces: document.interfaces.len(),
                 dependencies: document.dependencies.len(),
                 updated_at: Some(document.generated_at.clone()),
+                mapped: true,
             },
             inbound: inbound.into_iter().filter_map(|e| lens.edge(e)).collect(),
             outbound: outbound.into_iter().filter_map(|e| lens.edge(e)).collect(),
@@ -329,12 +460,13 @@ impl Snapshot {
     }
 
     /// The systems that break, directly or through others, if an interface of `origin`
-    /// changes (`graphit.mesh.impact/v1`), breadth first against the edges' direction, by
+    /// changes (`graphit.mesh.impact/v2`), breadth first against the edges' direction, by
     /// depth and then id. Depth 1 is the consumers of `kind` whose dependency matches
     /// `identity` either way (any interface of `kind` when it is empty); each further level
-    /// follows every edge into a reached system, whatever its kind. Only edges out of default
-    /// versions that bind a provider (`resolved`, `ambiguous` through any candidate, `drift`)
-    /// count, and never one the origin consumes. `edges` holds every edge on a path.
+    /// follows every edge into a reached system, whatever its kind. Every edge out of a default
+    /// version that points at a system counts, whatever its status (a drifted provider is still
+    /// the one the consumer calls), never one the origin consumes. `edges` holds every edge on
+    /// a path.
     pub fn impact(
         &self,
         visible: &dyn Fn(&str) -> bool,
@@ -345,18 +477,8 @@ impl Snapshot {
     ) -> Impact {
         let graph = ordered(self.default_edges());
         let lens = Lens::new(self, visible, graph.iter().copied());
-        let edges: Vec<&Edge> = graph
-            .iter()
-            .copied()
-            .filter(|e| {
-                matches!(
-                    e.status,
-                    EdgeStatus::Resolved | EdgeStatus::Ambiguous | EdgeStatus::Drift
-                )
-            })
-            .collect();
         let wanted = normalise(kind, identity);
-        let reached = walk(&edges, &origin.system, depth, |edge| {
+        let reached = walk(&graph, &origin.system, depth, |edge| {
             edge.kind == kind
                 && (identity.is_empty()
                     || matches(kind, &edge.identity, &wanted)
@@ -394,10 +516,9 @@ impl Snapshot {
     }
 }
 
-/// Whether `edge` reaches `system`, as its provider or one of its ambiguous candidates.
+/// Whether `edge` points at `system`, whatever its status.
 fn points_to(edge: &Edge, system: &str) -> bool {
     edge.to.as_ref().is_some_and(|to| to.system == system)
-        || edge.candidates.iter().any(|c| c.system == system)
 }
 
 /// Breadth-first walk from `origin` against the edges' direction (provider to consumer): the

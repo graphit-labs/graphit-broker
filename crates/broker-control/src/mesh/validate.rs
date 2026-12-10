@@ -1,6 +1,7 @@
 //! A pushed document is checked before it is stored: the format, that it describes the project
-//! and version of the request, the bounds of every field and repository-relative evidence.
-use super::wire::{DOCUMENT_FORMAT, Item, MAX_EVIDENCE, MeshDocument};
+//! and version of the request, the bounds of every field, targets that name exactly one system
+//! and repository-relative evidence.
+use super::wire::{DOCUMENT_FORMAT, External, Item, MAX_EVIDENCE, MeshDocument, Target};
 use crate::{error::Error, instance_registry::canonical_project_id};
 
 /// The largest document body the Broker accepts.
@@ -9,11 +10,19 @@ pub const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_ITEMS: usize = 100_000;
 const MAX_ALIASES: usize = 256;
 const MAX_TEXT: usize = 4096;
-const MAX_ATTRIBUTES: usize = 64;
+const MAX_EXTERNALS: usize = 1024;
 const MAX_PATH: usize = 1024;
 
 fn refused(field: &'static str, reason: &'static str, message: &'static str) -> Error {
     Error::invalid("invalid_mesh_document", message).on_field(field, reason)
+}
+
+fn unsupported() -> Error {
+    refused(
+        "format",
+        "unsupported",
+        "The document format must be graphit.mesh/v2",
+    )
 }
 
 /// A version name: 1 to 255 bytes, no surrounding space and no control characters.
@@ -25,6 +34,21 @@ pub fn valid_version(version: &str) -> bool {
 }
 fn plain(text: &str, max: usize) -> bool {
     !text.is_empty() && text.len() <= max && !text.chars().any(char::is_control)
+}
+/// An outside system's id: 1 to 128 lower-case ASCII letters, digits, `-`, `_` or `.`, starting
+/// with a letter or digit.
+pub fn external_id(id: &str) -> bool {
+    id.len() <= 128
+        && id
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && id.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+        })
+}
+fn alias(text: &str) -> bool {
+    plain(text, 255) && !text.chars().any(char::is_whitespace)
 }
 /// A path inside the repository, written with `/`: never absolute, a drive, a URL or `..`.
 pub fn repository_relative(path: &str) -> bool {
@@ -53,11 +77,22 @@ pub fn parse_document(
             "The mesh document is too large",
         ));
     }
+    // The format first, so a document of another format (`graphit.mesh/v1`) is refused as such
+    // rather than for the fields that format had.
+    #[derive(serde::Deserialize)]
+    struct Head {
+        format: String,
+    }
+    if let Ok(head) = serde_json::from_slice::<Head>(bytes)
+        && head.format != DOCUMENT_FORMAT
+    {
+        return Err(unsupported());
+    }
     let document: MeshDocument = serde_json::from_slice(bytes).map_err(|_| {
         refused(
             "document",
             "invalid_json",
-            "The body is not a graphit.mesh/v1 document",
+            "The body is not a graphit.mesh/v2 document",
         )
     })?;
     validate(&document, project_id, version)?;
@@ -67,11 +102,7 @@ pub fn parse_document(
 /// Checks a parsed document against the request's project and version.
 pub fn validate(document: &MeshDocument, project_id: &str, version: &str) -> Result<(), Error> {
     if document.format != DOCUMENT_FORMAT {
-        return Err(refused(
-            "format",
-            "unsupported",
-            "The document format must be graphit.mesh/v1",
-        ));
+        return Err(unsupported());
     }
     if !canonical_project_id(&document.project.id) || document.project.id != project_id {
         return Err(refused(
@@ -126,13 +157,35 @@ pub fn validate(document: &MeshDocument, project_id: &str, version: &str) -> Res
             "The digest must be a lower-case SHA-256 hex string",
         ));
     }
-    if document.aliases.len() > MAX_ALIASES
-        || document
-            .aliases
-            .iter()
-            .any(|alias| !plain(alias, 255) || alias.chars().any(char::is_whitespace))
+    if document
+        .description
+        .as_deref()
+        .is_some_and(|description| description.len() > MAX_TEXT)
     {
+        return Err(refused(
+            "description",
+            "invalid",
+            "The description is too long",
+        ));
+    }
+    if document.aliases.len() > MAX_ALIASES || !document.aliases.iter().all(|a| alias(a)) {
         return Err(refused("aliases", "invalid", "An alias is invalid"));
+    }
+    if document.externals.len() > MAX_EXTERNALS || !document.externals.iter().all(valid_external) {
+        return Err(refused(
+            "externals",
+            "invalid",
+            "An outside system is invalid (a lower-case id, a name, aliases without spaces)",
+        ));
+    }
+    let mut ids: Vec<&str> = document.externals.iter().map(|e| e.id.as_str()).collect();
+    ids.sort_unstable();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(refused(
+            "externals",
+            "duplicate",
+            "Two outside systems share an id",
+        ));
     }
     if document.interfaces.len() + document.dependencies.len() > MAX_ITEMS {
         return Err(refused(
@@ -168,28 +221,16 @@ fn check_item(item: &Item, field: &'static str, interface: bool) -> Result<(), E
     if item.version.as_deref().is_some_and(|v| !plain(v, 255)) {
         return Err(refused(field, "version", "An item version is invalid"));
     }
-    if item.attributes.len() > MAX_ATTRIBUTES
-        || item.attributes.iter().any(|(key, value)| {
-            key.is_empty()
-                || key.len() > 64
-                || !key
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                || value.len() > MAX_TEXT
-                || value.chars().any(char::is_control)
-        })
+    if item
+        .target
+        .as_ref()
+        .is_some_and(|target| !valid_target(target))
     {
         return Err(refused(
             field,
-            "attributes",
-            "An item's attributes are invalid",
+            "target",
+            "An item's target is invalid: exactly one of a project id and an outside system id",
         ));
-    }
-    if let Some(target) = &item.target
-        && (!plain(&target.project, 256)
-            || target.version.as_deref().is_some_and(|v| !valid_version(v)))
-    {
-        return Err(refused(field, "target", "An item's target is invalid"));
     }
     if item.evidence.len() > MAX_EVIDENCE {
         return Err(refused(
@@ -222,4 +263,28 @@ fn check_item(item: &Item, field: &'static str, interface: bool) -> Result<(), E
         return Err(refused(field, "note", "An item's note is too long"));
     }
     Ok(())
+}
+
+fn valid_external(external: &External) -> bool {
+    external_id(&external.id)
+        && plain(&external.name, 256)
+        && external.aliases.len() <= MAX_ALIASES
+        && external.aliases.iter().all(|a| alias(a))
+        && external
+            .note
+            .as_deref()
+            .is_none_or(|note| note.len() <= MAX_TEXT)
+}
+
+/// Exactly one of a canonical project id and an outside system id, a plain name and a valid
+/// version.
+fn valid_target(target: &Target) -> bool {
+    let system = match (&target.project, &target.external) {
+        (Some(project), None) => canonical_project_id(project),
+        (None, Some(external)) => external_id(external),
+        _ => false,
+    };
+    system
+        && target.name.as_deref().is_none_or(|name| plain(name, 256))
+        && target.version.as_deref().is_none_or(valid_version)
 }

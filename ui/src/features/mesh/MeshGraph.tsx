@@ -31,7 +31,9 @@ function style(): StylesheetJson {
       },
     },
     { selector: 'node.anonymous', style: { color: token('--fg-subtle'), 'background-color': token('--surface-2'), 'border-style': 'dashed' } },
-    // A resource is a barrel tinted with the resource kind's colour; an outside host is dashed.
+    // A project without a mesh file on the Broker is dotted and dimmed: only others' edges draw it.
+    { selector: 'node.unmapped', style: { color: token('--fg-muted'), 'background-color': token('--bg'), 'border-style': 'dotted', 'border-width': 2, opacity: 0.8 } },
+    // A resource is a barrel tinted with the resource kind's colour; an outside system is dashed.
     { selector: 'node.resource', style: { shape: 'barrel', height: 38, 'border-color': token(KIND_TOKEN.resource), 'background-color': token('--surface-2') } },
     { selector: 'node.external', style: { 'font-size': 11, color: token('--fg-muted'), 'background-color': token('--bg'), 'border-style': 'dashed' } },
     { selector: 'node.outside', style: { 'font-size': 11, color: token('--fg-muted'), 'background-color': token('--bg'), 'border-style': 'dashed' } },
@@ -48,7 +50,6 @@ function style(): StylesheetJson {
       },
     },
     ...MESH_KINDS.map((kind) => ({ selector: `edge.${kind}`, style: { 'line-color': token(KIND_TOKEN[kind]), 'target-arrow-color': token(KIND_TOKEN[kind]) } })),
-    { selector: 'edge.ambiguous', style: { 'line-style': 'dotted', width: 2.25 } },
     { selector: 'edge.drift', style: { 'line-style': 'dashed', 'target-arrow-color': token('--warning'), 'target-arrow-shape': 'tee' } },
     { selector: 'edge.external', style: { 'line-style': 'dashed', opacity: 0.55 } },
     { selector: 'edge.unresolved', style: { 'line-style': 'dashed', 'target-arrow-color': token('--danger'), 'target-arrow-shape': 'square' } },

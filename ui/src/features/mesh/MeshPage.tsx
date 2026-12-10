@@ -171,13 +171,16 @@ function Legend() {
   return (
     <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-fg-muted" aria-label={t('mesh.legend')}>
       <li className="flex items-center gap-1.5">{line('')}{t('mesh.status.resolved')}</li>
-      <li className="flex items-center gap-1.5">{line('2 3')}{t('mesh.status.ambiguous')}</li>
       <li className="flex items-center gap-1.5">{line('6 4', 'var(--warning)')}{t('mesh.status.drift')}</li>
       <li className="flex items-center gap-1.5">{line('6 4')}{t('mesh.status.external')}</li>
       <li className="flex items-center gap-1.5">{line('6 4', 'var(--danger)')}{t('mesh.status.unresolved')}</li>
       <li className="flex items-center gap-1.5">
         <span aria-hidden className="h-3 w-5 rounded-sm border border-dashed border-border-strong bg-surface-2" />
         {t('mesh.anonymous')}
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span aria-hidden className="h-3 w-5 rounded-sm border-2 border-dotted border-border-strong bg-bg opacity-80" />
+        {t('mesh.unmapped')}
       </li>
       <li className="flex items-center gap-1.5">
         <svg aria-hidden width="20" height="14" className="shrink-0">
@@ -208,11 +211,13 @@ function Systems({ systems, selected, onSelect }: { systems: SystemNode[]; selec
                 type="button"
                 aria-current={s.id === selected || undefined}
                 onClick={() => onSelect(s.id)}
-                className={cn('flex w-full flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2 text-left text-sm hover:bg-surface-2 aria-[current]:bg-accent-soft', s.anonymous && 'text-fg-subtle')}
+                className={cn('flex w-full flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2 text-left text-sm hover:bg-surface-2 aria-[current]:bg-accent-soft', s.anonymous && 'text-fg-subtle', !s.mapped && 'text-fg-muted')}
               >
                 <span className={cn('min-w-0 flex-1 font-medium [overflow-wrap:anywhere]', s.anonymous && 'italic')}>{systemLabel(s, t)}</span>
                 {s.node !== 'project' ? (
                   <span className="text-xs text-fg-muted">{[t(`mesh.node.${s.node}`), engineOf(s)].filter(Boolean).join(' · ')}</span>
+                ) : !s.mapped ? (
+                  <span className="text-xs text-fg-muted">{t('mesh.unmapped')}</span>
                 ) : (
                   !s.anonymous && <span className="text-xs text-fg-muted">{t('mesh.counts', { interfaces: s.interfaces, dependencies: s.dependencies })}</span>
                 )}
@@ -244,13 +249,14 @@ function Attention({ edges, names, onSelect }: { edges: MeshEdge[]; names: Map<s
                     <AlertTriangle aria-hidden className={cn('size-3.5', e.status === 'unresolved' ? 'text-danger' : 'text-warning')} />
                     <span className="font-medium">{systemLabel(names.get(e.from.system), t)}</span>
                     <span aria-hidden className="text-fg-subtle">→</span>
-                    <span>{e.to ? systemLabel(names.get(e.to.system), t) : (e.target ?? t('mesh.panel.noProvider'))}</span>
+                    <span>{e.to ? systemLabel(names.get(e.to.system), t) : t('mesh.panel.noTarget')}</span>
                     <StatusBadge status={e.status} />
                   </span>
                   <span className="flex flex-wrap items-center gap-1.5">
                     <KindBadge kind={e.kind} />
                     <code className="text-xs [overflow-wrap:anywhere]">{e.identity}</code>
                   </span>
+                  {e.note && <span className="text-xs text-fg-muted">{e.note}</span>}
                 </button>
               </li>
             ))}

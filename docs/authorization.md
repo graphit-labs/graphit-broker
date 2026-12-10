@@ -75,7 +75,7 @@ Grants add up; there is no deny rule. A request that no grant matches is refused
 | `hub` | Project discovery (`/v1/hub/catalog/projects`), Hub storage scopes, project Hub reads |
 | `s3`, or `s3:read`, `s3:write`, `s3:publish`, `s3:delete` | Storage credentials. The suffixed forms grant one operation |
 | `task:read`, `task:write`, `memory:read`, `memory:write`, `knowledge:read`, `knowledge:write`, `ast:read`, `ast:write`, `answer:read`, `answer:write` | `/v1/project/access/authorize` checks for project modules (`answer` is Graphit's saved and shared Live search answers) |
-| `mesh:read` | The [service mesh](mesh.md): shows a system in full (others are anonymous nodes) and opens its detail and impact. The mesh is read-only: only indexing workers (`indexing:work`) push documents, so there is no `mesh:write`. The mesh has no storage scope |
+| `mesh:read` | The [service mesh](mesh.md): shows a project in full, with a document on the Broker or only pointed at (others are anonymous nodes) and opens its detail and impact. The mesh is read-only: only indexing workers (`indexing:work`) push documents, so there is no `mesh:write`. The mesh has no storage scope |
 | `embeddings` | `/v1/embeddings` |
 | `rerank` | `/v1/rerank` (separate from `embeddings`) |
 | `presence:read`, `presence:publish` | Instance inventory and realtime |

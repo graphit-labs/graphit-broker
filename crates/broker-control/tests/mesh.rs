@@ -1,8 +1,8 @@
 //! The mesh store on every backend: documents persist with their resolution, a recompute only
 //! writes what changed, a document lives as long as its branch is indexed, the catalogue
 //! decides which projects take part, concurrent pushes serialise, only the worker indexing a
-//! branch pushes it, grants decide which systems a caller reads, and resources keep their
-//! owners.
+//! branch pushes it, grants decide which systems a caller reads, resources keep their owners,
+//! and projects only others point at follow the catalogue.
 use broker_control::{
     Action, Listing, Mesh, MeshCatalog, Module,
     db::Value,
@@ -33,6 +33,8 @@ backend_test!(
     grants_select_readable_systems,
     pushes_need_the_branch_lease,
     resources_keep_their_owners,
+    unmapped_projects_follow_the_catalogue,
+    migration_6_drops_v1_documents,
 );
 
 const ORDERS: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
@@ -66,7 +68,7 @@ impl MeshCatalog for Catalog {
 
 fn document(id: &str, name: &str, version: &str, body: Json) -> MeshDocument {
     let mut value = json!({
-        "format": "graphit.mesh/v1", "project": {"id": id, "name": name}, "version": version,
+        "format": "graphit.mesh/v2", "project": {"id": id, "name": name}, "version": version,
         "generated_at": "2026-12-10T12:00:00Z", "digest": DIGEST,
     });
     value
@@ -89,6 +91,7 @@ fn shop() -> MeshDocument {
         "shop",
         "main",
         json!({"dependencies": [{"kind":"http","identity":"GET /orders/{}","role":"calls",
+            "target": {"project": ORDERS, "name": "orders"}, "note": "cart page",
             "evidence":[{"path":"src/client.rs","start_line":10,"end_line":12}]}]}),
     )
 }
@@ -96,10 +99,7 @@ fn mesh(f: &Fixture) -> Mesh {
     Mesh::new(f.control.clone(), Duration::from_secs(30))
 }
 async fn push(mesh: &Mesh, catalog: &Catalog, document: &MeshDocument) -> bool {
-    let listing = mesh
-        .listing(catalog, Some(&document.project.id))
-        .await
-        .unwrap();
+    let listing = mesh.listing(catalog, Some(document)).await.unwrap();
     mesh.put(document, &listing).await.unwrap()
 }
 /// The repository id pinned to `project` by [`pin`].
@@ -160,7 +160,16 @@ async fn documents_persist_with_their_resolution(backend: Backend) {
     assert!(push(&mesh, &catalog, &shop()).await);
     let snapshot = mesh.snapshot().await.unwrap();
     assert_eq!(snapshot.systems.len(), 1);
+    // orders has no document yet: shop's call points at it, unresolved, an unmapped project the
+    // catalogue lists.
     assert_eq!(snapshot.edges[0].status, EdgeStatus::Unresolved);
+    assert_eq!(snapshot.edges[0].to.as_ref().unwrap().system, ORDERS);
+    assert_eq!(
+        snapshot.systems[0].unmapped,
+        [(ORDERS.to_owned(), Some("orders".to_owned()))].into()
+    );
+    assert_eq!(snapshot.systems[0].hints[0].name, "orders");
+    assert_eq!(snapshot.projects(), [SHOP, ORDERS]);
     assert!(push(&mesh, &catalog, &orders("main")).await);
     let snapshot = mesh.snapshot().await.unwrap();
     assert_eq!(snapshot.systems.len(), 2);
@@ -169,8 +178,12 @@ async fn documents_persist_with_their_resolution(backend: Backend) {
     assert_eq!(edge.status, EdgeStatus::Resolved);
     assert_eq!(edge.to.as_ref().unwrap().system, ORDERS);
     assert_eq!(edge.evidence[0].path, "src/client.rs");
-    // An edge id names its provider, so the resolved edge replaced the unresolved one.
+    assert_eq!(edge.note.as_deref(), Some("cart page"));
+    assert!(snapshot.system(SHOP).unwrap().unmapped.is_empty());
+    // An edge id names the project it points at, so the resolved edge updated the unresolved
+    // one in place.
     assert_eq!(count(&f, "mesh_edges").await, 1);
+    assert_eq!(count(&f, "mesh_system_details").await, 2);
     assert_eq!(
         f.scalar("SELECT to_project FROM mesh_edges", &[]).await,
         Value::Text(ORDERS.into())
@@ -215,7 +228,8 @@ async fn resources_keep_their_owners(backend: Backend) {
         ORDERS,
         "orders",
         "main",
-        json!({"interfaces": [{"kind":"resource","identity":"postgres://orders-db","role":"owns"}],
+        json!({"description": "Orders API",
+            "interfaces": [{"kind":"resource","identity":"postgres://orders-db","role":"owns"}],
             "dependencies": [{"kind":"resource","identity":"postgres://orders-db/orders","role":"uses"}]}),
     );
     let user = document(
@@ -224,8 +238,8 @@ async fn resources_keep_their_owners(backend: Backend) {
         "main",
         json!({"dependencies": [
             {"kind":"resource","identity":"postgres://orders-db/orders","role":"uses"},
-            {"kind":"http","identity":"GET /v1/charges","role":"calls","attributes":{"host":"api.stripe.com"}}
-        ]}),
+            {"kind":"http","identity":"GET /v1/charges","role":"calls","target":{"external":"stripe"}}
+        ], "externals": [{"id":"stripe","name":"Stripe","aliases":["api.stripe.com"]}]}),
     );
     assert!(push(&mesh, &catalog, &owner).await);
     assert!(push(&mesh, &catalog, &user).await);
@@ -255,9 +269,13 @@ async fn resources_keep_their_owners(backend: Backend) {
     let stripe = graph
         .systems
         .iter()
-        .find(|s| s.id == "external:api.stripe.com")
+        .find(|s| s.id == "external:stripe")
         .unwrap();
     assert_eq!(stripe.node, NodeType::External);
+    assert_eq!(stripe.name.as_deref(), Some("Stripe"));
+    assert_eq!(stripe.aliases, ["api.stripe.com"]);
+    let orders = graph.systems.iter().find(|s| s.id == ORDERS).unwrap();
+    assert_eq!(orders.description.as_deref(), Some("Orders API"));
     // An owner that stops owning leaves no row behind.
     let plain = document(
         ORDERS,
@@ -326,6 +344,7 @@ async fn documents_follow_their_branches(backend: Backend) {
     assert!(mesh.reconcile(&*catalog).await.unwrap());
     assert_eq!(count(&f, "mesh_documents").await, 0);
     assert_eq!(count(&f, "mesh_systems").await, 0);
+    assert_eq!(count(&f, "mesh_system_details").await, 0);
     assert_eq!(count(&f, "mesh_edges").await, 0);
 }
 
@@ -359,6 +378,107 @@ async fn the_catalogue_decides_which_projects_take_part(backend: Backend) {
     changed.aliases = vec!["shop-svc".into()];
     assert!(mesh.put(&changed, &partial).await.unwrap());
     assert_eq!(mesh.snapshot().await.unwrap().systems.len(), 2);
+}
+
+async fn unmapped_projects_follow_the_catalogue(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let mesh = mesh(&f);
+    let catalog = Catalog::with(&[(SHOP, "shop")]);
+    pin(&f, 2, SHOP, &["main"]).await;
+    push(&mesh, &catalog, &shop()).await;
+    // orders is unknown to the Broker: a reader of shop sees it by the name shop wrote.
+    let snapshot = mesh.snapshot().await.unwrap();
+    assert_eq!(
+        snapshot.systems[0].unmapped,
+        [(ORDERS.to_owned(), None)].into()
+    );
+    assert_eq!(snapshot.projects(), [SHOP]);
+    let only_shop = |id: &str| id == SHOP;
+    let graph = snapshot.graph(&only_shop, VersionMode::Default, None);
+    let orders = graph.systems.iter().find(|s| s.id == ORDERS).unwrap();
+    assert!(!orders.mapped && !orders.anonymous);
+    assert_eq!(orders.name.as_deref(), Some("orders"));
+    assert!(!mesh.reconcile(&*catalog).await.unwrap());
+    // orders joins the catalogue, still without a document: the next reconciliation records
+    // it, and grants decide who sees it.
+    catalog.set(&[(SHOP, "shop"), (ORDERS, "orders-api")]);
+    assert!(mesh.reconcile(&*catalog).await.unwrap());
+    assert!(!mesh.reconcile(&*catalog).await.unwrap());
+    let snapshot = mesh.snapshot().await.unwrap();
+    assert_eq!(
+        snapshot.systems[0].unmapped,
+        [(ORDERS.to_owned(), Some("orders-api".to_owned()))].into()
+    );
+    assert_eq!(snapshot.projects(), [SHOP, ORDERS]);
+    let graph = snapshot.graph(&only_shop, VersionMode::Default, None);
+    assert!(!serde_json::to_string(&graph).unwrap().contains(ORDERS));
+    let hidden = graph.systems.iter().find(|s| s.anonymous).unwrap();
+    assert_eq!((hidden.id.as_str(), hidden.mapped), ("anon:1", false));
+    let graph = snapshot.graph(&|_: &str| true, VersionMode::Default, None);
+    let orders = graph.systems.iter().find(|s| s.id == ORDERS).unwrap();
+    assert_eq!(orders.name.as_deref(), Some("orders"));
+    // Leaving the catalogue is noticed too.
+    catalog.set(&[(SHOP, "shop")]);
+    assert!(mesh.reconcile(&*catalog).await.unwrap());
+    assert_eq!(
+        mesh.snapshot().await.unwrap().systems[0].unmapped,
+        [(ORDERS.to_owned(), None)].into()
+    );
+}
+
+async fn migration_6_drops_v1_documents(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    // A Broker before 0.7.0 stored graphit.mesh/v1 documents and their resolution.
+    let v1 = json!({"format": "graphit.mesh/v1", "project": {"id": SHOP, "name": "shop"},
+        "version": "main", "generated_at": "2026-12-10T12:00:00Z", "digest": DIGEST,
+        "dependencies": [{"kind":"http","identity":"GET /x","role":"calls","origin":"extracted",
+            "confidence":"high","attributes":{"host":"orders"}}]});
+    f.exec(
+        "INSERT INTO mesh_documents(project_id,version,commit_sha,digest,document,updated_at) \
+         VALUES($1,'main',NULL,$2,$3,1)",
+        &[SHOP.into(), DIGEST.into(), v1.to_string().into()],
+    )
+    .await;
+    f.exec(
+        "INSERT INTO mesh_systems(project_id,name,default_version,versions_json,aliases_json,\
+         interfaces,dependencies,generated_stamp) VALUES($1,'shop','main','[\"main\"]','[]',0,1,'x')",
+        &[SHOP.into()],
+    )
+    .await;
+    f.exec(
+        "INSERT INTO mesh_system_resources(project_id,resources_json) VALUES($1,'[]')",
+        &[SHOP.into()],
+    )
+    .await;
+    f.exec(
+        "INSERT INTO mesh_edges(edge_id,from_project,from_version,to_project,kind,status,edge) \
+         VALUES('e1',$1,'main',NULL,'http','ambiguous','{}')",
+        &[SHOP.into()],
+    )
+    .await;
+    f.exec("DELETE FROM schema_migrations WHERE version=6", &[])
+        .await;
+    let reopened = f.harness.open().await.unwrap();
+    drop(reopened);
+    for table in [
+        "mesh_documents",
+        "mesh_systems",
+        "mesh_system_resources",
+        "mesh_system_details",
+        "mesh_edges",
+    ] {
+        assert_eq!(count(&f, table).await, 0, "{table}");
+    }
+    assert_eq!(
+        f.scalar("SELECT MAX(version) FROM schema_migrations", &[])
+            .await,
+        Value::Int(6)
+    );
+    // The mesh starts over from the next v2 push.
+    let mesh = mesh(&f);
+    let catalog = Catalog::with(&[(ORDERS, "orders"), (SHOP, "shop")]);
+    assert!(push(&mesh, &catalog, &shop()).await);
+    assert_eq!(mesh.snapshot().await.unwrap().systems.len(), 1);
 }
 
 async fn concurrent_pushes_take_turns(backend: Backend) {

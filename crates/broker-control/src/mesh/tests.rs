@@ -1,16 +1,21 @@
 //! The resolver, the views and validation, without a database.
 use super::{
-    resolve::{SystemInput, VersionInput, default_version, edge_id, resolve},
+    resolve::{Resolution, SystemInput, VersionInput, default_version, edge_id, resolve},
     validate::{parse_document, repository_relative},
     view::{Snapshot, VersionMode},
-    wire::{Edge, EdgeStatus, Endpoint, Kind, MeshDocument, NodeType, Origin},
+    wire::{Edge, EdgeStatus, Endpoint, Kind, MeshDocument, MeshGraph, NodeType, Origin},
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const ORDERS: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
 const SHOP: &str = "01D39ZY06FGSCTVN4T2V9PKHG0";
-const BILLING: &str = "01D39ZY06FGSCTVN4T2V9PKHG1";
-const BILLING2: &str = "01D39ZY06FGSCTVN4T2V9PKHG2";
+const PAYMENTS: &str = "01D39ZY06FGSCTVN4T2V9PKHG1";
+const REPORTS: &str = "01D39ZY06FGSCTVN4T2V9PKHG2";
+/// Listed in the Hub catalogue, without a document.
+const INVENTORY: &str = "01D39ZY06FGSCTVN4T2V9PKHG3";
+/// Unknown to the Broker.
+const LEGACY: &str = "01D39ZY06FGSCTVN4T2V9PKHG4";
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 fn document(id: &str, name: &str, version: &str, body: Value) -> MeshDocument {
@@ -19,7 +24,7 @@ fn document(id: &str, name: &str, version: &str, body: Value) -> MeshDocument {
 /// A document generated `second` seconds into the minute.
 fn stamped(id: &str, name: &str, version: &str, second: i64, body: Value) -> MeshDocument {
     let mut value = json!({
-        "format": "graphit.mesh/v1",
+        "format": "graphit.mesh/v2",
         "project": {"id": id, "name": name},
         "version": version,
         "generated_at": format!("2026-12-10T12:00:{second:02}Z"),
@@ -47,8 +52,11 @@ fn system(id: &str, name: &str, versions: Vec<(&str, i64, Value)>) -> SystemInpu
 fn serves(kind: &str, identity: &str) -> Value {
     json!({"kind": kind, "identity": identity, "role": "serves"})
 }
-fn calls(kind: &str, identity: &str) -> Value {
-    json!({"kind": kind, "identity": identity, "role": "calls"})
+fn calls(kind: &str, identity: &str, target: Value) -> Value {
+    json!({"kind": kind, "identity": identity, "role": "calls", "target": target})
+}
+fn uses(identity: &str) -> Value {
+    json!({"kind": "resource", "identity": identity, "role": "uses"})
 }
 fn edge<'a>(edges: &'a [Edge], from: &str, identity: &str) -> &'a Edge {
     edges
@@ -62,700 +70,384 @@ fn at(system: &str, version: &str) -> Option<Endpoint> {
         version: version.into(),
     })
 }
-
-#[test]
-fn every_status_comes_from_the_rules() {
-    let orders = system(
-        ORDERS,
-        "orders",
-        vec![(
-            "main",
-            1,
-            json!({
-                "aliases": ["orders-svc"],
-                "interfaces": [serves("http", "GET /orders/{}"), serves("grpc", "shop.v1.Orders/*"),
-                    {"kind":"topic","identity":"kafka:orders.created","role":"publishes"},
-                    {"kind":"database","identity":"sql:orders","role":"owns"}],
-            }),
-        )],
-    );
-    let billing = system(
-        BILLING,
-        "billing",
-        vec![(
-            "main",
-            1,
-            json!({"interfaces": [serves("graphql", "query.invoice")]}),
-        )],
-    );
-    let billing2 = system(
-        BILLING2,
-        "billing-eu",
-        vec![(
-            "main",
-            1,
-            json!({"interfaces": [serves("graphql", "query.invoice")]}),
-        )],
-    );
-    let shop = system(
-        SHOP,
-        "shop",
-        vec![(
-            "main",
-            1,
-            json!({
-                "interfaces": [serves("http", "GET /cart")],
-                "dependencies": [
-                    calls("http", "GET /orders/{}"),
-                    {"kind":"http","identity":"POST /orders","role":"calls","attributes":{"host":"orders-svc"}},
-                    {"kind":"http","identity":"GET /status","role":"calls","attributes":{"host":"api.stripe.com"}},
-                    calls("grpc", "Orders/Get"),
-                    {"kind":"topic","identity":"topic:orders.created","role":"subscribes"},
-                    {"kind":"topic","identity":"nats:payments","role":"subscribes"},
-                    calls("graphql", "query.invoice"),
-                    {"kind":"package","identity":"npm:left-pad","role":"links","version":"^1"},
-                    {"kind":"database","identity":"sql:sessions","role":"reads"},
-                    {"kind":"database","identity":"sql:orders","role":"reads"},
-                    calls("http", "GET /cart"),
-                    {"kind":"graphql","identity":"query.order","role":"calls","target":{"project":"ORDERS"}},
-                    {"kind":"http","identity":"GET /orders/{}/items","role":"calls","target":{"project":ORDERS,"version":"release/9"}}
-                ],
-            }),
-        )],
-    );
-    let resolution = resolve(&[shop, orders, billing, billing2]);
-    let snapshot = Snapshot {
-        systems: resolution.systems.clone(),
-        edges: resolution.edges.clone(),
-    };
-    let edges = &resolution.edges;
-    let get = |identity: &str| edge(edges, SHOP, identity);
-
-    let plain = edges
-        .iter()
-        .find(|e| e.identity == "GET /orders/{}" && e.status == EdgeStatus::Resolved)
-        .unwrap();
-    assert_eq!(plain.to, at(ORDERS, "main"));
-    assert_eq!(
-        plain.from,
-        Endpoint {
-            system: SHOP.into(),
-            version: "main".into()
-        }
-    );
-    assert_eq!(
-        plain.id,
-        edge_id(SHOP, "main", Kind::Http, "GET /orders/{}", Some(ORDERS))
-    );
-    // A host that names an alias keeps that system; it lacks POST /orders, so drift.
-    let post = get("POST /orders");
-    assert_eq!(
-        (post.status, post.to.clone()),
-        (EdgeStatus::Drift, at(ORDERS, "main"))
-    );
-    // A host no system answers to is outside the mesh, a node of its own.
-    let stripe = get("GET /status");
-    assert_eq!(stripe.status, EdgeStatus::External);
-    assert_eq!(
-        (stripe.to.clone(), stripe.target.as_deref()),
-        (at("external:api.stripe.com", ""), Some("api.stripe.com"))
-    );
-    assert_eq!(
-        stripe.id,
-        edge_id(
-            SHOP,
-            "main",
-            Kind::Http,
-            "GET /status",
-            Some("external:api.stripe.com")
-        )
-    );
-    assert_eq!(get("Orders/Get").status, EdgeStatus::Resolved);
-    // The generic topic broker matches any broker of the same name.
-    assert_eq!(get("topic:orders.created").to, at(ORDERS, "main"));
-    let nats = get("nats:payments");
-    assert_eq!(
-        (nats.status, nats.target.as_deref()),
-        (EdgeStatus::Unresolved, None)
-    );
-    let invoice = get("query.invoice");
-    assert_eq!(invoice.status, EdgeStatus::Ambiguous);
-    assert_eq!(invoice.to, at(BILLING, "main"));
-    assert_eq!(
-        invoice.candidates,
-        [at(BILLING, "main").unwrap(), at(BILLING2, "main").unwrap()]
-    );
-    let pad = get("npm:left-pad");
-    assert_eq!(
-        (pad.status, pad.target.as_deref()),
-        (EdgeStatus::External, None)
-    );
-    assert_eq!(pad.version.as_deref(), Some("^1"));
-    // A table nobody owns is no finding; one another system owns resolves.
-    assert!(edges.iter().all(|e| e.identity != "sql:sessions"));
-    assert_eq!(get("sql:orders").to, at(ORDERS, "main"));
-    // The system's own interface satisfies its own dependency.
-    assert!(edges.iter().all(|e| e.identity != "GET /cart"));
-    // A target by case-insensitive name keeps that system even when it lacks the interface;
-    // the edge's target is the project the declaration named.
-    let order = get("query.order");
-    assert_eq!(
-        (order.status, order.to.clone()),
-        (EdgeStatus::Drift, at(ORDERS, "main"))
-    );
-    assert_eq!(order.target.as_deref(), Some("ORDERS"));
-    // A targeted version that was never pushed falls back to the provider version.
-    let pinned = get("GET /orders/{}/items");
-    assert_eq!(
-        (pinned.status, pinned.to.clone()),
-        (EdgeStatus::Drift, at(ORDERS, "main"))
-    );
-    // A host's edge names the host even when it resolves.
-    assert_eq!(post.target.as_deref(), Some("orders-svc"));
-    assert_eq!(resolution.systems[0].id, ORDERS, "systems are in id order");
-    assert_eq!(
-        resolution
-            .systems
-            .iter()
-            .find(|s| s.id == SHOP)
-            .unwrap()
-            .dependencies,
-        13
-    );
-    // The graph lists the projects, then the outside host the edges reach.
-    let graph = snapshot.graph(&|_: &str| true, VersionMode::Default, None);
-    let nodes: Vec<_> = graph
-        .systems
-        .iter()
-        .map(|s| (s.id.as_str(), s.node, s.name.as_deref()))
-        .collect();
-    assert_eq!(nodes.len(), 5);
-    assert_eq!(
-        nodes[4],
-        (
-            "external:api.stripe.com",
-            NodeType::External,
-            Some("api.stripe.com")
-        )
-    );
-    assert!(nodes[..4].iter().all(|n| n.1 == NodeType::Project));
+fn node<'g>(graph: &'g MeshGraph, id: &str) -> Option<&'g super::wire::SystemNode> {
+    graph.systems.iter().find(|s| s.id == id)
 }
-
-#[test]
-fn hosts_match_names_aliases_and_first_labels_and_targets_win() {
-    let orders = system(
-        ORDERS,
-        "orders",
-        vec![("main", 1, json!({"interfaces": [serves("http", "GET /x")]}))],
-    );
-    let billing = system(
-        BILLING,
-        "billing",
-        vec![("main", 1, json!({"interfaces": [serves("http", "GET /x")]}))],
-    );
-    let shop = system(
-        SHOP,
-        "shop",
-        vec![(
-            "main",
-            1,
-            json!({"dependencies": [
-                {"kind":"http","identity":"GET /x","role":"calls","attributes":{"host":"Orders.internal.example"}},
-                {"kind":"grpc","identity":"a.B/C","role":"calls","attributes":{"host":"nowhere.example"}},
-                {"kind":"http","identity":"* /x","role":"calls","target":{"project":"billing"}},
-                {"kind":"topic","identity":"kafka:t","role":"subscribes","target":{"project":"unknown"}},
-                {"kind":"database","identity":"sql:t","role":"reads","target":{"project":"unknown"}},
-                {"kind":"http","identity":"GET /self","role":"calls","attributes":{"host":"shop"}},
-                {"kind":"http","identity":"GET /y","role":"calls","attributes":{"host":"both.example"}}
-            ]}),
-        )],
-    );
-    let both = |id: &str, name: &str| {
-        system(
-            id,
-            name,
-            vec![(
-                "main",
-                1,
-                json!({"aliases": ["both"], "interfaces": [serves("http", "GET /x")]}),
-            )],
-        )
-    };
-    let edges = resolve(&[orders, billing, shop]).edges;
-    let by_host = edge(&edges, SHOP, "GET /x");
-    assert_eq!(
-        (by_host.status, by_host.to.clone()),
-        (EdgeStatus::Resolved, at(ORDERS, "main"))
-    );
-    assert_eq!(edge(&edges, SHOP, "a.B/C").status, EdgeStatus::External);
-    let targeted = edge(&edges, SHOP, "* /x");
-    assert_eq!(
-        (targeted.status, targeted.to.clone()),
-        (EdgeStatus::Resolved, at(BILLING, "main"))
-    );
-    let unknown = edge(&edges, SHOP, "kafka:t");
-    assert_eq!(
-        (unknown.status, unknown.to.clone()),
-        (EdgeStatus::Unresolved, None)
-    );
-    assert_eq!(unknown.target.as_deref(), Some("unknown"));
-    // An unknown target is unresolved even for a table.
-    assert_eq!(edge(&edges, SHOP, "sql:t").status, EdgeStatus::Unresolved);
-    // A host naming the consumer itself needs no edge.
-    assert!(edges.iter().all(|e| e.identity != "GET /self"));
-    // A host several systems answer to pins the first by id, here as drift.
-    let shared = vec![
-        both(BILLING2, "eu"),
-        both(BILLING, "us"),
-        system(
-            SHOP,
-            "shop",
-            vec![(
-                "main",
-                1,
-                json!({"dependencies": [
-                    {"kind":"http","identity":"GET /y","role":"calls","attributes":{"host":"both.example"}}
-                ]}),
-            )],
-        ),
-    ];
-    let pinned = &resolve(&shared).edges[0];
-    assert_eq!(
-        (pinned.status, pinned.to.clone()),
-        (EdgeStatus::Drift, at(BILLING, "main"))
-    );
-}
-
-#[test]
-fn provider_versions_follow_defaults_and_semver_constraints() {
-    let t = |s: &'static str| s;
-    assert_eq!(
-        default_version(&[("dev", t("9")), ("main", "1"), ("master", "5")]),
-        Some("main")
-    );
-    assert_eq!(
-        default_version(&[("dev", t("9")), ("master", "5")]),
-        Some("master")
-    );
-    assert_eq!(
-        default_version(&[("a", t("3")), ("b", "9"), ("c", "1")]),
-        Some("b")
-    );
-    assert_eq!(
-        default_version(&[("a", t("3")), ("b", "3")]),
-        Some("b"),
-        "the last on a tie"
-    );
-    assert_eq!(default_version(&[]), None);
-    let lib = system(
-        ORDERS,
-        "orders-client",
-        vec![
-            (
-                "main",
-                5,
-                json!({"interfaces": [{"kind":"package","identity":"cargo:orders-client","role":"exports","version":"3.0.0"}]}),
-            ),
-            (
-                "release/1",
-                1,
-                json!({"interfaces": [{"kind":"package","identity":"cargo:orders-client","role":"exports","version":"1.2.0"}]}),
-            ),
-            (
-                "release/1.4",
-                2,
-                json!({"interfaces": [{"kind":"package","identity":"cargo:orders-client","role":"exports","version":"1.4.1"}]}),
-            ),
-            (
-                "dev",
-                9,
-                json!({"interfaces": [serves("http", "GET /dev")]}),
-            ),
-        ],
-    );
-    let shop = system(
-        SHOP,
-        "shop",
-        vec![
-            (
-                "main",
-                1,
-                json!({"dependencies": [
-                    {"kind":"package","identity":"cargo:orders-client","role":"links","version":"^1.2"},
-                    calls("http", "GET /dev")
-                ]}),
-            ),
-            (
-                "old",
-                1,
-                json!({"dependencies": [
-                    {"kind":"package","identity":"cargo:orders-client","role":"links","version":"^9"}
-                ]}),
-            ),
-            (
-                "loose",
-                1,
-                json!({"dependencies": [
-                    {"kind":"package","identity":"cargo:orders-client","role":"links"}
-                ]}),
-            ),
-        ],
-    );
-    let edges = resolve(&[lib, shop]).edges;
-    let find = |version: &str, identity: &str| {
-        edges
-            .iter()
-            .find(|e| e.from.version == version && e.identity == identity)
-            .unwrap()
-    };
-    // The highest 1.x the constraint accepts.
-    assert_eq!(
-        find("main", "cargo:orders-client").to,
-        at(ORDERS, "release/1.4")
-    );
-    // No version satisfies ^9: the default version, which still exports the package.
-    assert_eq!(find("old", "cargo:orders-client").to, at(ORDERS, "main"));
-    assert_eq!(find("loose", "cargo:orders-client").to, at(ORDERS, "main"));
-    // Only the default version (main) is resolved against for other kinds: dev's route is not.
-    assert_eq!(find("main", "GET /dev").status, EdgeStatus::Unresolved);
-}
-
-#[test]
-fn items_on_one_edge_merge_origins_and_evidence() {
-    let orders = system(
-        ORDERS,
-        "orders",
-        vec![(
-            "main",
-            1,
-            json!({"interfaces": [serves("http", "GET /o/{}")]}),
-        )],
-    );
-    let evidence = |n: u32| json!({"path": format!("src/f{n}.rs"), "start_line": n, "end_line": n});
-    let shop = system(
-        SHOP,
-        "shop",
-        vec![(
-            "main",
-            1,
-            json!({"dependencies": [
-                {"kind":"http","identity":"GET /o/{}","role":"calls","origin":"agent",
-                 "evidence": (0..6).map(evidence).collect::<Vec<_>>()},
-                {"kind":"http","identity":"GET /o/{}","role":"calls","origin":"extracted",
-                 "evidence": (4..10).map(evidence).collect::<Vec<_>>()}
-            ]}),
-        )],
-    );
-    let edges = resolve(&[orders, shop]).edges;
-    assert_eq!(edges.len(), 1);
-    assert_eq!(edges[0].origins, [Origin::Extracted, Origin::Agent]);
-    assert_eq!(edges[0].evidence.len(), 8);
-    assert_eq!(edges[0].evidence[0].path, "src/f0.rs");
-}
-
-fn snapshot() -> Snapshot {
-    let orders = system(
-        ORDERS,
-        "orders",
-        vec![
-            (
-                "main",
-                1,
-                json!({"aliases":["o"],"interfaces": [serves("http", "GET /orders/{}")], "dependencies": [calls("http", "GET /invoices")]}),
-            ),
-            (
-                "dev",
-                2,
-                json!({"interfaces": [serves("http", "GET /orders/{}")], "dependencies": [calls("http", "GET /dev-only")]}),
-            ),
-        ],
-    );
-    let billing = system(
-        BILLING,
-        "billing",
-        vec![(
-            "main",
-            1,
-            json!({"interfaces": [serves("http", "GET /invoices")], "dependencies": [
-                {"kind":"http","identity":"GET /orders/7","role":"calls","evidence":[{"path":"src/b.rs","start_line":1,"end_line":2}],"attributes":{"host":"o"}}
-            ]}),
-        )],
-    );
-    let shop = system(
-        SHOP,
-        "shop",
-        vec![(
-            "main",
-            1,
-            json!({"dependencies": [calls("http", "GET /orders/{}")]}),
-        )],
-    );
-    let resolution = resolve(&[orders, billing, shop]);
+/// The snapshot of `inputs`, with `INVENTORY` listed in the catalogue as `inventory`.
+fn snapshot_of(inputs: &[SystemInput]) -> Snapshot {
+    let mut resolution: Resolution = resolve(inputs);
+    resolution.mark_unmapped(|id| (id == INVENTORY).then(|| "inventory".to_owned()));
     Snapshot {
         systems: resolution.systems,
         edges: resolution.edges,
     }
 }
 
+/// orders calls payments (resolved, and a refund route payments' default version lacks),
+/// inventory (listed, unmapped), legacy (unknown, unmapped), Stripe (outside), itself and
+/// nothing (no target); payments has a v2 version with the refund route; reports calls orders.
+fn corpus() -> Vec<SystemInput> {
+    vec![
+        system(
+            ORDERS,
+            "orders",
+            vec![(
+                "main",
+                1,
+                json!({
+                    "description": "Orders API",
+                    "aliases": ["orders-svc"],
+                    "interfaces": [serves("http", "GET /orders/{}"),
+                        {"kind": "resource", "identity": "postgres://orders-db", "role": "owns"}],
+                    "dependencies": [
+                        {"kind": "http", "identity": "POST /pay", "role": "calls",
+                         "target": {"project": PAYMENTS, "name": "payments"},
+                         "evidence": [{"path": "src/pay.rs", "start_line": 3, "end_line": 3}],
+                         "note": "checkout"},
+                        calls("http", "POST /refunds", json!({"project": PAYMENTS})),
+                        calls("http", "GET /stock", json!({"project": INVENTORY, "name": "stock"})),
+                        calls("http", "GET /old", json!({"project": LEGACY, "name": "legacy", "version": "v1"})),
+                        calls("http", "POST /v1/charges", json!({"external": "stripe"})),
+                        calls("http", "GET /self", json!({"project": ORDERS})),
+                        {"kind": "topic", "identity": "kafka:nowhere", "role": "subscribes"},
+                        uses("postgres://orders-db/orders"),
+                        uses("redis://local"),
+                        uses("not a resource")
+                    ],
+                    "externals": [{"id": "stripe", "name": "Stripe", "aliases": ["api.stripe.com"], "note": "Payments SaaS"}]
+                }),
+            )],
+        ),
+        system(
+            PAYMENTS,
+            "payments",
+            vec![
+                (
+                    "main",
+                    1,
+                    json!({
+                        "interfaces": [serves("http", "POST /pay")],
+                        "dependencies": [uses("postgres://orders-db/ledger"), uses("redis://local"),
+                            calls("http", "GET /v2/charges", json!({"external": "stripe"}))],
+                        "externals": [{"id": "stripe", "name": "Stripe Inc", "aliases": ["stripe.com"]}]
+                    }),
+                ),
+                (
+                    "v2",
+                    2,
+                    json!({"interfaces": [serves("http", "POST /pay"), serves("http", "POST /refunds")]}),
+                ),
+            ],
+        ),
+        system(
+            REPORTS,
+            "reports",
+            vec![(
+                "main",
+                1,
+                json!({"dependencies": [
+                    {"kind": "http", "identity": "GET /orders/{}", "role": "calls",
+                     "target": {"project": ORDERS, "name": "orders"},
+                     "evidence": [{"path": "src/r.rs", "start_line": 1, "end_line": 2}]},
+                    calls("http", "POST /refunds", json!({"project": PAYMENTS, "version": "v2"})),
+                    calls("http", "GET /stock", json!({"project": INVENTORY}))
+                ]}),
+            )],
+        ),
+    ]
+}
+
 #[test]
-fn graphs_anonymise_systems_the_caller_cannot_read() {
-    let snapshot = snapshot();
-    let all = |_: &str| true;
-    let full = snapshot.graph(&all, VersionMode::Default, None);
-    assert_eq!(full.systems.len(), 3);
-    assert!(full.edges.iter().all(|e| e.identity != "GET /dev-only"));
-    let every = snapshot.graph(&all, VersionMode::All, None);
-    assert!(every.edges.iter().any(|e| e.identity == "GET /dev-only"));
-    let orders = full.systems.iter().find(|s| s.id == ORDERS).unwrap();
-    assert_eq!(orders.versions, ["dev", "main"]);
-    assert_eq!(orders.version.as_deref(), Some("main"));
-
-    let only_shop = |id: &str| id == SHOP;
-    let seen = snapshot.graph(&only_shop, VersionMode::Default, Some(Kind::Http));
-    // Edges between orders and billing, both hidden, are dropped, and billing with them: no
-    // remaining edge names it. Orders stays, as anon:1 (hidden systems count in id order).
-    assert_eq!(seen.edges.len(), 1);
-    let ids: Vec<_> = seen.systems.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["anon:1", SHOP]);
-    let anonymous: Vec<_> = seen.systems.iter().filter(|s| s.anonymous).collect();
-    assert_eq!(anonymous.len(), 1);
-    for node in &anonymous {
-        assert!(node.id.starts_with("anon:"));
-        assert_eq!((node.name.as_ref(), node.version.as_ref()), (None, None));
-        assert!(node.versions.is_empty() && node.aliases.is_empty() && node.labels.is_empty());
-    }
-    let json = serde_json::to_string(&seen).unwrap();
-    assert!(!json.contains(ORDERS) && !json.contains(BILLING));
-    assert!(!json.contains(r#""name":"orders""#) && !json.contains(r#""o""#));
-    let shop_edge = &seen.edges[0];
-    assert_eq!(shop_edge.from.system, SHOP);
-    assert_eq!(shop_edge.to, at("anon:1", ""));
-
-    // With billing alone hidden, its edges to and from orders stay, stripped of evidence and
-    // target.
-    let not_billing = |id: &str| id != BILLING;
-    let seen = snapshot.graph(&not_billing, VersionMode::Default, None);
-    assert_eq!(seen.systems.len(), 3);
-    let json = serde_json::to_string(&seen).unwrap();
-    assert!(!json.contains(BILLING) && !json.contains("src/b.rs"));
-    let from_billing = seen
-        .edges
-        .iter()
-        .find(|e| e.identity == "GET /orders/7")
-        .unwrap();
+fn targets_resolve_drift_stay_unmapped_or_go_outside() {
+    let resolution = resolve(&corpus());
+    let edges = &resolution.edges;
+    let pay = edge(edges, ORDERS, "POST /pay");
     assert_eq!(
-        from_billing.from,
-        Endpoint {
-            system: "anon:1".into(),
-            version: String::new()
-        }
+        (pay.status, pay.to.clone()),
+        (EdgeStatus::Resolved, at(PAYMENTS, "main"))
     );
-    assert!(from_billing.target.is_none() && from_billing.evidence.is_empty());
-    let into_billing = seen
-        .edges
-        .iter()
-        .find(|e| e.identity == "GET /invoices")
-        .unwrap();
-    assert_eq!(into_billing.to, at("anon:1", ""));
+    assert_eq!(
+        (pay.evidence[0].start_line, pay.note.as_deref()),
+        (3, Some("checkout"))
+    );
+    assert_eq!(pay.origins, [Origin::Agent]);
+    assert_eq!(
+        pay.id,
+        edge_id(ORDERS, "main", Kind::Http, "POST /pay", Some(PAYMENTS))
+    );
+    // payments' default version does not serve the refund route: one side is out of date.
+    let refunds = edge(edges, ORDERS, "POST /refunds");
+    assert_eq!(
+        (refunds.status, refunds.to.clone()),
+        (EdgeStatus::Drift, at(PAYMENTS, "main"))
+    );
+    // A pinned version that is pushed binds that version.
+    let pinned = edge(edges, REPORTS, "POST /refunds");
+    assert_eq!(
+        (pinned.status, pinned.to.clone()),
+        (EdgeStatus::Resolved, at(PAYMENTS, "v2"))
+    );
+    // A project without a document: unresolved, pointing at the project (pinned version kept).
+    let stock = edge(edges, ORDERS, "GET /stock");
+    assert_eq!(
+        (stock.status, stock.to.clone()),
+        (EdgeStatus::Unresolved, at(INVENTORY, ""))
+    );
+    assert_eq!(edge(edges, ORDERS, "GET /old").to, at(LEGACY, "v1"));
+    let charges = edge(edges, ORDERS, "POST /v1/charges");
+    assert_eq!(
+        (charges.status, charges.to.clone()),
+        (EdgeStatus::External, at("external:stripe", ""))
+    );
+    let nowhere = edge(edges, ORDERS, "kafka:nowhere");
+    assert_eq!(
+        (nowhere.status, nowhere.to.clone()),
+        (EdgeStatus::Unresolved, None)
+    );
     assert!(
-        snapshot
-            .graph(&all, VersionMode::Default, Some(Kind::Grpc))
-            .edges
-            .is_empty()
+        edges.iter().all(|e| e.identity != "GET /self"),
+        "a system does not depend on itself"
+    );
+    assert!(edges.iter().all(|e| e.identity != "not a resource"));
+    assert_eq!(
+        edge(edges, REPORTS, "GET /orders/{}").status,
+        EdgeStatus::Resolved
+    );
+    assert!(
+        edges
+            .iter()
+            .all(|e| !matches!(e.status, EdgeStatus::Resolved) || e.to.is_some())
+    );
+    let orders = &resolution.systems[0];
+    assert_eq!(orders.description.as_deref(), Some("Orders API"));
+    assert_eq!(orders.externals[0].id, "stripe");
+    assert_eq!(
+        orders
+            .hints
+            .iter()
+            .map(|h| (h.project.as_str(), h.name.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (PAYMENTS, "payments"),
+            (INVENTORY, "stock"),
+            (LEGACY, "legacy")
+        ]
     );
 }
 
 #[test]
-fn impact_walks_consumers_nearest_first() {
-    let snapshot = snapshot();
+fn the_graph_names_outside_systems_and_unmapped_projects() {
+    let snapshot = snapshot_of(&corpus());
+    assert_eq!(snapshot.projects(), [ORDERS, PAYMENTS, REPORTS, INVENTORY]);
     let all = |_: &str| true;
-    let origin = Endpoint {
-        system: ORDERS.into(),
-        version: "main".into(),
-    };
-    let impact = snapshot.impact(&all, origin.clone(), Kind::Http, "GET /orders/{}", 3);
-    let reached: Vec<_> = impact
-        .systems
+    let graph = snapshot.graph(&all, VersionMode::Default, None);
+    let orders = node(&graph, ORDERS).unwrap();
+    assert_eq!(
+        (orders.description.as_deref(), orders.mapped),
+        (Some("Orders API"), true)
+    );
+    let stripe = node(&graph, "external:stripe").unwrap();
+    assert_eq!(stripe.node, NodeType::External);
+    // The first registration (by system id) names it; aliases join.
+    assert_eq!(stripe.name.as_deref(), Some("Stripe"));
+    assert_eq!(stripe.aliases, ["api.stripe.com", "stripe.com"]);
+    assert_eq!(stripe.description.as_deref(), Some("Payments SaaS"));
+    let inventory = node(&graph, INVENTORY).unwrap();
+    assert_eq!(inventory.node, NodeType::Project);
+    assert!(!inventory.mapped && !inventory.anonymous);
+    assert_eq!(inventory.name.as_deref(), Some("stock"));
+    assert_eq!(
+        (inventory.version.as_ref(), inventory.interfaces),
+        (None, 0)
+    );
+    assert_eq!(
+        node(&graph, LEGACY).unwrap().name.as_deref(),
+        Some("legacy")
+    );
+    // Systems with a document first, then the other nodes by id.
+    let ids: Vec<&str> = graph.systems.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(&ids[..3], [ORDERS, PAYMENTS, REPORTS]);
+    assert_eq!(
+        ids.len(),
+        3 + 2 + 1 + 3,
+        "two unmapped projects, stripe, a shared and two local resources"
+    );
+    // Graph order: consumer, kind, identity.
+    let order: Vec<_> = graph
+        .edges
         .iter()
-        .map(|e| (e.system.id.as_str(), e.depth, e.path.len()))
+        .map(|e| (&e.from, e.kind, &e.identity))
         .collect();
-    // shop and billing call the route directly (by depth, then id); orders, which calls
-    // billing, is the origin.
-    assert_eq!(reached, [(SHOP, 1, 1), (BILLING, 1, 1)]);
-    // The edges on the paths come along, with the consumers' evidence.
-    let mut on_path: Vec<_> = impact.edges.iter().map(|e| e.id.clone()).collect();
-    on_path.sort();
-    let mut paths: Vec<_> = impact.systems.iter().flat_map(|e| e.path.clone()).collect();
-    paths.sort();
-    assert_eq!(on_path, paths);
-    assert!(
-        impact
-            .edges
-            .iter()
-            .any(|e| e.evidence.first().is_some_and(|ev| ev.path == "src/b.rs"))
-    );
-    // An empty identity is every interface of the kind; a caller's identity is normalised.
-    let any = snapshot.impact(&all, origin.clone(), Kind::Http, "", 3);
-    assert_eq!(any.systems.len(), 2);
-    let loose = snapshot.impact(&all, origin.clone(), Kind::Http, "get /orders/:id", 3);
-    assert_eq!(loose.systems.len(), 2);
-    assert_eq!(loose.identity, "get /orders/:id");
-    assert!(
-        snapshot
-            .impact(&all, origin.clone(), Kind::Grpc, "", 3)
-            .systems
-            .is_empty()
-    );
-    let through = snapshot.impact(
-        &all,
-        Endpoint {
-            system: BILLING.into(),
-            version: "main".into(),
-        },
-        Kind::Http,
-        "GET /invoices",
-        3,
-    );
-    let reached: Vec<_> = through
-        .systems
-        .iter()
-        .map(|e| (e.system.id.as_str(), e.depth))
-        .collect();
-    assert_eq!(reached, [(ORDERS, 1), (SHOP, 2)]);
-    assert_eq!(through.edges.len(), 2);
-    let shallow = snapshot.impact(
-        &all,
-        Endpoint {
-            system: BILLING.into(),
-            version: "main".into(),
-        },
-        Kind::Http,
-        "GET /invoices",
-        1,
-    );
-    assert_eq!(shallow.systems.len(), 1);
-    let hidden = snapshot.impact(
-        &|id: &str| id == BILLING,
-        Endpoint {
-            system: BILLING.into(),
-            version: "main".into(),
-        },
-        Kind::Http,
-        "GET /invoices",
-        3,
-    );
-    assert!(hidden.systems.iter().all(|e| e.system.anonymous));
-    let json = serde_json::to_string(&hidden).unwrap();
-    assert!(!json.contains(ORDERS) && !json.contains(SHOP) && !json.contains("src/b.rs"));
+    let mut sorted = order.clone();
+    sorted.sort();
+    assert_eq!(order, sorted);
 }
 
 #[test]
 fn resources_are_shared_nodes_unless_local_and_record_their_owners() {
-    let uses = |identity: &str| json!({"kind": "resource", "identity": identity, "role": "uses"});
-    let orders = system(
-        ORDERS,
-        "orders",
-        vec![(
-            "main",
-            1,
-            json!({
-                "interfaces": [{"kind": "resource", "identity": "postgres://orders-db", "role": "owns"}],
-                "dependencies": [uses("postgres://orders-db/orders"), uses("redis://local")],
-            }),
-        )],
-    );
-    let shop = system(
-        SHOP,
-        "shop",
-        vec![(
-            "main",
-            1,
-            json!({"dependencies": [uses("postgres://orders-db/orders"), uses("redis://local"),
-                uses("not a resource")]}),
-        )],
-    );
-    let resolution = resolve(&[orders, shop]);
-    let to = |from: &str, identity: &str| {
-        let edge = edge(&resolution.edges, from, identity);
-        assert_eq!(edge.status, EdgeStatus::Resolved);
-        let to = edge.to.clone().unwrap();
-        assert_eq!(to.version, "");
-        to.system
-    };
-    // The owner uses its own database too: resources are never provided to oneself.
+    let snapshot = snapshot_of(&corpus());
+    let shared = "resource:postgres://orders-db";
+    let users: BTreeSet<&str> = snapshot
+        .edges
+        .iter()
+        .filter(|e| e.to.as_ref().is_some_and(|t| t.system == shared))
+        .map(|e| e.from.system.as_str())
+        .collect();
+    assert_eq!(users, BTreeSet::from([ORDERS, PAYMENTS]));
     assert_eq!(
-        to(ORDERS, "postgres://orders-db/orders"),
-        "resource:postgres://orders-db"
-    );
-    assert_eq!(
-        to(SHOP, "postgres://orders-db/orders"),
-        "resource:postgres://orders-db"
-    );
-    assert_eq!(
-        to(SHOP, "redis://local"),
-        format!("resource:redis://local@{SHOP}")
-    );
-    // An identity that is no resource reaches nothing.
-    assert!(
-        resolution
-            .edges
-            .iter()
-            .all(|e| e.identity != "not a resource")
-    );
-    assert_eq!(
-        resolution.systems[0].owns,
+        snapshot.systems[0].owns,
         ["postgres://orders-db".to_owned()]
     );
-    let snapshot = Snapshot {
-        systems: resolution.systems,
-        edges: resolution.edges,
-    };
     let all = |_: &str| true;
     let graph = snapshot.graph(&all, VersionMode::Default, None);
-    let node = |graph: &super::wire::MeshGraph, id: &str| {
-        graph.systems.iter().find(|s| s.id == id).cloned()
-    };
-    let db = node(&graph, "resource:postgres://orders-db").unwrap();
+    let db = node(&graph, shared).unwrap();
     assert_eq!(db.node, NodeType::Resource);
     assert_eq!(db.name.as_deref(), Some("postgres://orders-db"));
     assert_eq!(db.labels["engine"], ["postgres"]);
     assert_eq!(db.labels["owner"], [ORDERS]);
-    assert_eq!((db.version, db.interfaces, db.anonymous), (None, 0, false));
+    assert_eq!((db.version.as_ref(), db.anonymous), (None, false));
+    // A local host is a different cache for each system that names it.
     let cache = node(&graph, &format!("resource:redis://local@{ORDERS}")).unwrap();
-    assert_eq!(cache.name.as_deref(), Some("redis://local"));
     assert_eq!(cache.labels["local_to"], [ORDERS]);
-    assert!(!cache.labels.contains_key("owner"));
-    assert_eq!(graph.systems.len(), 5);
-    // Projects first, then the synthetic nodes by id.
-    assert_eq!(graph.systems[0].id, ORDERS);
-    assert_eq!(graph.systems[2].id, "resource:postgres://orders-db");
-
-    // Hiding orders keeps the shared database (shop reaches it), without orders as its owner,
-    // and drops orders' local cache.
-    let seen = snapshot.graph(&|id: &str| id == SHOP, VersionMode::Default, None);
-    let db = node(&seen, "resource:postgres://orders-db").unwrap();
-    assert!(!db.labels.contains_key("owner"));
-    assert!(node(&seen, &format!("resource:redis://local@{ORDERS}")).is_none());
-    let json = serde_json::to_string(&seen).unwrap();
-    assert!(!json.contains(ORDERS));
-    // The hidden owner's edge to the shared database stays, anonymous and without evidence.
-    let anonymous = seen
-        .edges
-        .iter()
-        .find(|e| e.from.system == "anon:1")
-        .unwrap();
-    assert_eq!(anonymous.to, at("resource:postgres://orders-db", ""));
-    assert_eq!(seen.edges.len(), 3);
+    assert!(node(&graph, &format!("resource:redis://local@{PAYMENTS}")).is_some());
     // A resource kind filter keeps only resource edges and their nodes.
     let filtered = snapshot.graph(&all, VersionMode::Default, Some(Kind::Resource));
     assert_eq!(filtered.edges.len(), 4);
     assert!(
         snapshot
-            .graph(&all, VersionMode::Default, Some(Kind::Http))
+            .graph(&all, VersionMode::Default, Some(Kind::Topic))
             .systems
             .iter()
-            .all(|s| s.node == NodeType::Project)
+            .all(|s| s.node == NodeType::Project && s.mapped)
     );
+
+    // Hiding orders keeps the shared database (payments reaches it) without orders as its
+    // owner, and drops orders' local cache.
+    let seen = snapshot.graph(&|id: &str| id != ORDERS, VersionMode::Default, None);
+    let db = node(&seen, shared).unwrap();
+    assert!(!db.labels.contains_key("owner"));
+    assert!(node(&seen, &format!("resource:redis://local@{ORDERS}")).is_none());
+    let anonymous = seen
+        .edges
+        .iter()
+        .find(|e| e.from.system == "anon:1" && e.kind == Kind::Resource)
+        .unwrap();
+    assert_eq!(anonymous.to, at(shared, ""));
+    assert!(!serde_json::to_string(&seen).unwrap().contains(ORDERS));
+}
+
+#[test]
+fn graphs_anonymise_systems_and_their_notes() {
+    let snapshot = snapshot_of(&corpus());
+    let all = |_: &str| true;
+    let every = snapshot.graph(&all, VersionMode::All, None);
+    let payments = node(&every, PAYMENTS).unwrap();
+    assert_eq!(payments.versions, ["main", "v2"]);
+    assert_eq!(payments.version.as_deref(), Some("main"));
+
+    // payments hidden: orders' call keeps its target as anon:1, without evidence or note.
+    let seen = snapshot.graph(&|id: &str| id != PAYMENTS, VersionMode::Default, None);
+    let pay = edge(&seen.edges, ORDERS, "POST /pay");
+    assert_eq!(pay.to, at("anon:1", ""));
+    assert!(pay.evidence.is_empty() && pay.note.is_none());
+    let anon = node(&seen, "anon:1").unwrap();
+    assert!(anon.anonymous && anon.mapped && anon.name.is_none() && anon.description.is_none());
+    let json = serde_json::to_string(&seen).unwrap();
+    assert!(!json.contains(PAYMENTS) && !json.contains("Stripe Inc"));
+    // Stripe is reached by orders, so it stays, named by orders' registration alone.
+    let stripe = node(&seen, "external:stripe").unwrap();
+    assert_eq!(stripe.aliases, ["api.stripe.com"]);
+    // payments' own local cache is no longer shown.
+    assert!(node(&seen, &format!("resource:redis://local@{PAYMENTS}")).is_none());
+
+    // Only reports visible: orders is anon:1, payments anon:2, then the listed unmapped
+    // inventory anon:3; the unknown legacy, reached only by hidden orders, is gone.
+    let only_reports = |id: &str| id == REPORTS;
+    let seen = snapshot.graph(&only_reports, VersionMode::Default, None);
+    let json = serde_json::to_string(&seen).unwrap();
+    for hidden in [
+        ORDERS,
+        PAYMENTS,
+        INVENTORY,
+        LEGACY,
+        "legacy",
+        "checkout",
+        "src/pay.rs",
+    ] {
+        assert!(!json.contains(hidden), "{hidden}");
+    }
+    let stock = edge(&seen.edges, REPORTS, "GET /stock");
+    assert_eq!(stock.to, at("anon:3", ""));
+    let inventory = node(&seen, "anon:3").unwrap();
+    assert!(inventory.anonymous && !inventory.mapped);
+    // Edges between hidden systems are dropped: orders -> payments, orders -> inventory.
+    assert!(seen.edges.iter().all(|e| e.from.system == REPORTS));
+    assert!(seen.systems.iter().all(|s| s.node == NodeType::Project));
+
+    // The unknown legacy stays while a visible consumer reaches it, named as orders wrote it.
+    let only_orders = snapshot.graph(&|id: &str| id == ORDERS, VersionMode::Default, None);
+    let legacy = node(&only_orders, LEGACY).unwrap();
+    assert!(!legacy.anonymous && !legacy.mapped);
+    assert_eq!(legacy.name.as_deref(), Some("legacy"));
+    // The listed inventory follows grants: hidden here.
+    assert!(node(&only_orders, INVENTORY).is_none());
+    assert_eq!(
+        edge(&only_orders.edges, ORDERS, "GET /stock").to,
+        at("anon:3", "")
+    );
+}
+
+#[test]
+fn impact_follows_every_edge_with_a_target() {
+    let snapshot = snapshot_of(&corpus());
+    let all = |_: &str| true;
+    let at_main = |system: &str| Endpoint {
+        system: system.into(),
+        version: "main".into(),
+    };
+    let impact = snapshot.impact(&all, at_main(ORDERS), Kind::Http, "get /orders/:id", 3);
+    let reached: Vec<_> = impact
+        .systems
+        .iter()
+        .map(|e| (e.system.id.as_str(), e.depth))
+        .collect();
+    assert_eq!(reached, [(REPORTS, 1)]);
+    assert_eq!(impact.identity, "get /orders/:id");
+    assert_eq!(impact.edges.len(), 1);
+    assert_eq!(impact.edges[0].evidence[0].path, "src/r.rs");
+    // A drifted edge still carries the change: orders calls payments for refunds.
+    let refunds = snapshot.impact(&all, at_main(PAYMENTS), Kind::Http, "POST /refunds", 3);
+    let reached: Vec<_> = refunds
+        .systems
+        .iter()
+        .map(|e| (e.system.id.as_str(), e.depth))
+        .collect();
+    assert_eq!(reached, [(ORDERS, 1), (REPORTS, 1)]);
+    // An unmapped project's consumers are found through their unresolved edges.
+    let stock = snapshot.impact(&all, at_main(INVENTORY), Kind::Http, "", 3);
+    let reached: Vec<_> = stock.systems.iter().map(|e| e.system.id.as_str()).collect();
+    assert_eq!(reached, [ORDERS, REPORTS]);
+    // Depth: whoever calls a reached consumer follows, whatever the kind.
+    let deep = snapshot.impact(&all, at_main(PAYMENTS), Kind::Http, "POST /pay", 3);
+    let reached: Vec<_> = deep
+        .systems
+        .iter()
+        .map(|e| (e.system.id.as_str(), e.depth, e.path.len()))
+        .collect();
+    assert_eq!(reached, [(ORDERS, 1, 1), (REPORTS, 2, 2)]);
+    let shallow = snapshot.impact(&all, at_main(PAYMENTS), Kind::Http, "POST /pay", 1);
+    assert_eq!(shallow.systems.len(), 1);
+    // Hidden consumers are anonymous, without evidence.
+    let hidden = snapshot.impact(
+        &|id: &str| id == PAYMENTS,
+        at_main(PAYMENTS),
+        Kind::Http,
+        "POST /pay",
+        3,
+    );
+    assert!(hidden.systems.iter().all(|e| e.system.anonymous));
+    let json = serde_json::to_string(&hidden).unwrap();
+    assert!(!json.contains(ORDERS) && !json.contains("src/pay.rs") && !json.contains("checkout"));
 }
 
 #[test]
@@ -767,79 +459,138 @@ fn impact_never_walks_back_to_the_origin() {
             "main",
             1,
             json!({"interfaces": [serves("http", "GET /orders/{}")],
-                "dependencies": [calls("http", "GET /invoices")]}),
+                "dependencies": [calls("http", "GET /invoices", json!({"project": PAYMENTS}))]}),
         )],
     );
-    let billing = system(
-        BILLING,
-        "billing",
+    let payments = system(
+        PAYMENTS,
+        "payments",
         vec![(
             "main",
             1,
             json!({"interfaces": [serves("http", "GET /invoices")],
-                "dependencies": [calls("http", "GET /orders/7")]}),
+                "dependencies": [calls("http", "GET /orders/7", json!({"project": ORDERS}))]}),
         )],
     );
-    let resolution = resolve(&[orders, billing]);
-    let snapshot = Snapshot {
-        systems: resolution.systems,
-        edges: resolution.edges,
-    };
-    let all = |_: &str| true;
+    let snapshot = snapshot_of(&[orders, payments]);
     let origin = Endpoint {
         system: ORDERS.into(),
         version: "main".into(),
     };
-    let impact = snapshot.impact(&all, origin, Kind::Http, "GET /orders/{}", 3);
+    let impact = snapshot.impact(&|_: &str| true, origin, Kind::Http, "GET /orders/{}", 3);
     let reached: Vec<_> = impact
         .systems
         .iter()
         .map(|e| (e.system.id.as_str(), e.depth))
         .collect();
-    // billing calls orders, and orders calls billing back: the origin is never reached again.
-    assert_eq!(reached, [(BILLING, 1)]);
+    assert_eq!(reached, [(PAYMENTS, 1)]);
     assert_eq!(impact.edges.len(), 1);
-    assert_eq!(impact.edges[0].from.system, BILLING);
+}
+
+#[test]
+fn items_on_one_edge_merge_origins_evidence_and_notes() {
+    let evidence = |n: u32| json!({"path": format!("src/f{n}.rs"), "start_line": n, "end_line": n});
+    let shop = system(
+        SHOP,
+        "shop",
+        vec![(
+            "main",
+            1,
+            json!({"dependencies": [
+                {"kind":"http","identity":"GET /o/{}","role":"calls","origin":"person",
+                 "target": {"project": ORDERS},
+                 "evidence": (0..6).map(evidence).collect::<Vec<_>>()},
+                {"kind":"http","identity":"GET /o/{}","role":"calls",
+                 "target": {"project": ORDERS, "name": "orders"}, "note": "second",
+                 "evidence": (4..10).map(evidence).collect::<Vec<_>>()}
+            ]}),
+        )],
+    );
+    let edges = resolve(&[shop]).edges;
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].origins, [Origin::Agent, Origin::Person]);
+    assert_eq!(edges[0].evidence.len(), 8);
+    assert_eq!(edges[0].evidence[0].path, "src/f0.rs");
+    assert_eq!(edges[0].note.as_deref(), Some("second"));
+}
+
+#[test]
+fn default_versions_prefer_main_then_master_then_the_latest() {
+    assert_eq!(
+        default_version(&[("dev", "2"), ("main", "1"), ("master", "3")]),
+        Some("main")
+    );
+    assert_eq!(
+        default_version(&[("dev", "2"), ("master", "1")]),
+        Some("master")
+    );
+    assert_eq!(default_version(&[("a", "1"), ("b", "2")]), Some("b"));
+    assert_eq!(default_version(&[]), None);
+    // A pinned version that is not pushed binds the default one.
+    let orders = system(
+        ORDERS,
+        "orders",
+        vec![
+            (
+                "dev",
+                5,
+                json!({"interfaces": [serves("grpc", "shop.v1.Orders/*")]}),
+            ),
+            ("release", 1, json!({})),
+        ],
+    );
+    let shop = system(
+        SHOP,
+        "shop",
+        vec![(
+            "main",
+            1,
+            json!({"dependencies": [calls("grpc", "Orders/Get", json!({"project": ORDERS, "version": "gone"}))]}),
+        )],
+    );
+    let edges = resolve(&[orders, shop]).edges;
+    assert_eq!(
+        (edges[0].status, edges[0].to.clone()),
+        (EdgeStatus::Resolved, at(ORDERS, "dev"))
+    );
 }
 
 #[test]
 fn details_list_inbound_and_outbound_edges() {
-    let snapshot = snapshot();
-    let orders = snapshot.system(ORDERS).unwrap().clone();
-    let document = document(ORDERS, "orders", "main", json!({}));
-    let detail = snapshot.detail(&|_: &str| true, &orders, document);
-    assert_eq!(detail.outbound.len(), 1);
+    let snapshot = snapshot_of(&corpus());
+    let all = |_: &str| true;
+    let payments = snapshot.system(PAYMENTS).unwrap().clone();
+    let main = document(PAYMENTS, "payments", "main", json!({"description": "Pays"}));
+    let detail = snapshot.detail(&all, &payments, main);
+    assert_eq!(detail.system.description.as_deref(), Some("Pays"));
+    assert!(detail.system.mapped);
+    assert_eq!(detail.outbound.len(), 3);
+    // orders' pay and refund calls bind main; reports pins v2.
     assert_eq!(detail.inbound.len(), 2);
-    // Another version: the node describes it; only edges binding that version come in.
-    let dev = stamped(
-        ORDERS,
-        "orders",
-        "dev",
-        2,
-        json!({"interfaces": [serves("http", "GET /orders/{}")]}),
-    );
-    let detail = snapshot.detail(&|_: &str| true, &orders, dev);
-    assert_eq!(detail.system.version.as_deref(), Some("dev"));
-    assert_eq!(
-        (detail.system.interfaces, detail.system.dependencies),
-        (1, 0)
-    );
+    assert_eq!(detail.inbound[0].note.as_deref(), Some("checkout"));
+    let v2 = stamped(PAYMENTS, "payments", "v2", 2, json!({}));
+    let detail = snapshot.detail(&all, &payments, v2);
+    assert_eq!(detail.system.version.as_deref(), Some("v2"));
     assert_eq!(
         detail.system.updated_at.as_deref(),
         Some("2026-12-10T12:00:02Z")
     );
-    assert_eq!(detail.outbound[0].identity, "GET /dev-only");
-    assert!(detail.inbound.is_empty());
+    assert_eq!(detail.inbound.len(), 1);
+    assert_eq!(detail.inbound[0].from.system, REPORTS);
+    assert!(detail.outbound.is_empty());
     assert_eq!(snapshot.find("ORDERS").unwrap().id, ORDERS);
 }
 
 #[test]
 fn documents_are_validated() {
     let good = json!({
-        "format": "graphit.mesh/v1", "project": {"id": ORDERS, "name": "orders"}, "version": "main",
-        "generated_at": "2026-12-10T12:00:00Z", "digest": DIGEST,
+        "format": "graphit.mesh/v2", "project": {"id": ORDERS, "name": "orders"}, "version": "main",
+        "generated_at": "2026-12-10T12:00:00Z", "digest": DIGEST, "description": "Orders",
+        "externals": [{"id": "stripe", "name": "Stripe", "aliases": ["api.stripe.com"]}],
         "interfaces": [serves("http", "GET /x")],
-        "dependencies": [{"kind":"http","identity":"GET /y","role":"calls","evidence":[{"path":"src/a.rs","start_line":1,"end_line":3}]}]
+        "dependencies": [{"kind":"http","identity":"GET /y","role":"calls",
+            "target": {"project": SHOP, "name": "shop", "version": "main"}, "origin": "person",
+            "evidence":[{"path":"src/a.rs","start_line":1,"end_line":3}], "note": "why"}]
     });
     let parse = |value: &Value| parse_document(value.to_string().as_bytes(), ORDERS, "main");
     parse(&good).unwrap();
@@ -855,34 +606,105 @@ fn documents_are_validated() {
         *slot = value;
         doc
     };
-    for (doc, field) in [
-        (broken("format", json!("graphit.mesh/v2")), "format"),
-        (broken("project.id", json!(SHOP)), "project.id"),
-        (broken("version", json!("dev")), "version"),
-        (broken("digest", json!("XYZ")), "digest"),
-        (broken("generated_at", json!("yesterday")), "generated_at"),
-        (broken("interfaces.0.role", json!("calls")), "interfaces"),
+    for (doc, field, reason) in [
+        (
+            broken("format", json!("graphit.mesh/v3")),
+            "format",
+            "unsupported",
+        ),
+        (broken("project.id", json!(SHOP)), "project.id", "mismatch"),
+        (broken("version", json!("dev")), "version", "mismatch"),
+        (broken("digest", json!("XYZ")), "digest", "invalid"),
+        (
+            broken("generated_at", json!("yesterday")),
+            "generated_at",
+            "invalid",
+        ),
+        (
+            broken("interfaces.0.role", json!("calls")),
+            "interfaces",
+            "role",
+        ),
         (
             broken("dependencies.0.evidence.0.path", json!("/etc/passwd")),
             "dependencies",
+            "evidence_path",
         ),
         (
             broken("dependencies.0.evidence.0.path", json!("../x")),
             "dependencies",
+            "evidence_path",
         ),
         (
             broken("dependencies.0.evidence.0.end_line", json!(0)),
             "dependencies",
+            "evidence_lines",
         ),
-        (broken("aliases", json!(["a b"])), "aliases"),
+        (broken("aliases", json!(["a b"])), "aliases", "invalid"),
+        (
+            broken(
+                "dependencies.0.target",
+                json!({"project": SHOP, "external": "stripe"}),
+            ),
+            "dependencies",
+            "target",
+        ),
+        (
+            broken("dependencies.0.target", json!({"name": "shop"})),
+            "dependencies",
+            "target",
+        ),
+        (
+            broken("dependencies.0.target", json!({"project": "shop"})),
+            "dependencies",
+            "target",
+        ),
+        (
+            broken("dependencies.0.target", json!({"external": "Stripe"})),
+            "dependencies",
+            "target",
+        ),
+        (
+            broken("externals.0.id", json!("Stripe API")),
+            "externals",
+            "invalid",
+        ),
+        (
+            broken(
+                "externals",
+                json!([{"id": "a", "name": "A"}, {"id": "a", "name": "B"}]),
+            ),
+            "externals",
+            "duplicate",
+        ),
+        (
+            broken("description", json!("d".repeat(4097))),
+            "description",
+            "invalid",
+        ),
     ] {
         let error = parse(&doc).unwrap_err();
         assert_eq!(error.code, "invalid_mesh_document");
-        assert_eq!(error.field.unwrap().field, field);
+        let refused = error.field.unwrap();
+        assert_eq!((refused.field, refused.reason), (field, reason));
     }
+    // A graphit.mesh/v1 document is refused for its format, not for the fields it had.
+    let v1 = json!({
+        "format": "graphit.mesh/v1", "project": {"id": ORDERS, "name": "orders"}, "version": "main",
+        "generated_at": "2026-12-10T12:00:00Z", "digest": DIGEST,
+        "dependencies": [{"kind":"http","identity":"GET /y","role":"calls","confidence":"high",
+            "attributes":{"host":"shop"},"origin":"extracted"}]
+    });
+    let refused = parse(&v1).unwrap_err().field.unwrap();
+    assert_eq!((refused.field, refused.reason), ("format", "unsupported"));
     let unknown = broken("labels", json!({}));
     assert_eq!(
         parse(&unknown).unwrap_err().field.unwrap().reason,
+        "invalid_json"
+    );
+    let extracted = broken("dependencies.0.origin", json!("extracted"));
+    assert_eq!(
+        parse(&extracted).unwrap_err().field.unwrap().reason,
         "invalid_json"
     );
     let long = "v".repeat(256);
@@ -904,5 +726,6 @@ fn documents_are_validated() {
         assert!(!repository_relative(path), "{path}");
     }
     assert_eq!(EdgeStatus::parse("drift"), Some(EdgeStatus::Drift));
+    assert_eq!(EdgeStatus::parse("ambiguous"), None);
     let _: MeshDocument = serde_json::from_value(good).unwrap();
 }
