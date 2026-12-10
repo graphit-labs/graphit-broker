@@ -31,6 +31,9 @@ function style(): StylesheetJson {
       },
     },
     { selector: 'node.anonymous', style: { color: token('--fg-subtle'), 'background-color': token('--surface-2'), 'border-style': 'dashed' } },
+    // A resource is a barrel tinted with the resource kind's colour; an outside host is dashed.
+    { selector: 'node.resource', style: { shape: 'barrel', height: 38, 'border-color': token(KIND_TOKEN.resource), 'background-color': token('--surface-2') } },
+    { selector: 'node.external', style: { 'font-size': 11, color: token('--fg-muted'), 'background-color': token('--bg'), 'border-style': 'dashed' } },
     { selector: 'node.outside', style: { 'font-size': 11, color: token('--fg-muted'), 'background-color': token('--bg'), 'border-style': 'dashed' } },
     { selector: 'node.outside.unresolved', style: { 'border-color': token('--danger'), color: token('--danger') } },
     { selector: 'node:selected', style: { 'border-width': 3, 'border-color': token('--accent'), 'background-color': token('--accent-soft') } },

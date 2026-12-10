@@ -1080,7 +1080,8 @@
       "graphql": "GraphQL",
       "topic": "Tópicos",
       "package": "Pacotes",
-      "database": "Bancos de dados"
+      "database": "Bancos de dados",
+      "resource": "Recursos"
     },
     "status": {
       "resolved": "Resolvida",
@@ -1105,12 +1106,22 @@
       "subscribes": "Assina",
       "links": "Usa",
       "reads": "Lê",
-      "writes": "Escreve"
+      "writes": "Escreve",
+      "uses": "Utiliza"
     },
     "origin": {
       "extracted": "encontrada no código",
       "declared": "declarada no mesh.yaml",
       "agent": "registrada por um agente"
+    },
+    "node": {
+      "project": "Projeto",
+      "resource": "Recurso",
+      "external": "Host externo"
+    },
+    "nodeHelp": {
+      "resource": "Infraestrutura à qual os sistemas se conectam, como um servidor de banco de dados, cache, motor de busca, armazenamento de objetos ou broker de mensagens. Sistemas que indicam o mesmo servidor se encontram aqui; um recurso em host local ou de modelo pertence ao sistema que o indica.",
+      "external": "Um host fora do Hub que os sistemas chamam. Nenhum projeto responde por esse nome."
     },
     "graph": "Grafo de dependências: {{systems}} sistemas, {{edges}} dependências",
     "legend": "Legenda",
@@ -1138,6 +1149,9 @@
       "aliases": "Apelidos",
       "commit": "Commit",
       "updated": "Atualizado",
+      "engine": "Motor",
+      "owners": "Pertence a",
+      "localTo": "Local de",
       "interfaces": "Oferece",
       "dependencies": "Consome",
       "inbound": "Usado por",

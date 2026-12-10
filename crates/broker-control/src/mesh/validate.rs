@@ -162,7 +162,7 @@ fn check_item(item: &Item, field: &'static str, interface: bool) -> Result<(), E
         return Err(refused(
             field,
             "role",
-            "An item's role does not fit its list (serves, publishes, owns or exports for interfaces; calls, subscribes, links, reads or writes for dependencies)",
+            "An item's role does not fit its list (serves, publishes, owns or exports for interfaces; calls, subscribes, links, reads, writes or uses for dependencies)",
         ));
     }
     if item.version.as_deref().is_some_and(|v| !plain(v, 255)) {

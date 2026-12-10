@@ -13,7 +13,17 @@ pub fn matches(kind: Kind, dependency: &str, interface: &str) -> bool {
         Kind::Grpc => grpc_matches(dependency, interface),
         Kind::Topic => topic_matches(dependency, interface),
         Kind::Graphql | Kind::Package | Kind::Database => dependency == interface,
+        Kind::Resource => resource_matches(dependency, interface),
     }
+}
+
+/// `engine://host[/name]`: equal, or the interface names the server and the dependency one
+/// database on it. An owner names the server, or one database on it.
+fn resource_matches(dependency: &str, interface: &str) -> bool {
+    dependency == interface
+        || dependency
+            .strip_prefix(interface)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// `METHOD /path`: the methods are equal or either is `*`; the paths have as many segments and
@@ -69,7 +79,9 @@ fn topic_matches(dependency: &str, interface: &str) -> bool {
 
 /// An identity as a caller wrote it, in the normalised form documents use: `http` gets an
 /// upper-case method (`*` when missing, `ALL` or `ANY`) and every path parameter written `{}`;
-/// `database` gets a lower-case table without schema or quotes. Other kinds are kept as given.
+/// `database` gets a lower-case table without schema or quotes; `resource` a connection URL or
+/// `engine host[/name]` as `engine://host[/name]` (see [`resource`]), else the identity in lower
+/// case. Other kinds are kept as given.
 pub fn normalise(kind: Kind, identity: &str) -> String {
     let identity = identity.trim();
     match kind {
@@ -82,8 +94,145 @@ pub fn normalise(kind: Kind, identity: &str) -> String {
             .and_then(|(engine, table)| self::table(Some(engine), table))
             .or_else(|| self::table(None, identity))
             .unwrap_or_else(|| identity.to_owned()),
+        Kind::Resource => resource_url(identity)
+            .or_else(|| {
+                let (engine, rest) = identity.split_once(char::is_whitespace)?;
+                let rest = rest.trim();
+                let (host, name) = rest
+                    .split_once('/')
+                    .map_or((rest, None), |(h, n)| (h, Some(n)));
+                resource(engine, Some(host), name)
+            })
+            .unwrap_or_else(|| identity.to_ascii_lowercase()),
         _ => identity.to_owned(),
     }
+}
+
+/// The host a resource identity uses when it is local to the system that names it: a loopback
+/// address, a template placeholder or no host at all.
+pub const LOCAL_HOST: &str = "local";
+
+/// The engine names resource identities use, from a URL scheme or product name.
+pub fn resource_engine(name: &str) -> Option<&'static str> {
+    let name = name.trim().to_ascii_lowercase();
+    let name = name.strip_prefix("jdbc:").unwrap_or(&name);
+    let name = name.split(['+', ':']).next().unwrap_or(name);
+    Some(match name {
+        "postgres" | "postgresql" | "pgsql" | "pg" | "cockroachdb" | "cockroach" => "postgres",
+        "mysql" | "mysqlx" => "mysql",
+        "mariadb" => "mariadb",
+        "sqlserver" | "mssql" => "sqlserver",
+        "oracle" => "oracle",
+        "mongodb" | "mongo" => "mongodb",
+        "redis" | "rediss" | "valkey" => "redis",
+        "memcached" | "memcache" => "memcached",
+        "amqp" | "amqps" | "rabbitmq" => "rabbitmq",
+        "kafka" => "kafka",
+        "nats" => "nats",
+        "elasticsearch" | "elastic" => "elasticsearch",
+        "opensearch" => "opensearch",
+        "clickhouse" => "clickhouse",
+        "cassandra" | "scylla" | "scylladb" => "cassandra",
+        "neo4j" | "bolt" => "neo4j",
+        "influxdb" | "influx" => "influxdb",
+        "couchdb" => "couchdb",
+        "s3" | "minio" => "s3",
+        "gs" | "gcs" => "gcs",
+        "dynamodb" => "dynamodb",
+        "sqs" => "sqs",
+        "pulsar" => "pulsar",
+        _ => return None,
+    })
+}
+
+/// A resource identity: `<engine>://<host>[/<name>]`, lower case, without user, port, query or
+/// credentials. A loopback, placeholder or missing host becomes [`LOCAL_HOST`]. `name` is the
+/// database, bucket or index; numeric names (Redis database numbers) are dropped.
+pub fn resource(engine: &str, host: Option<&str>, name: Option<&str>) -> Option<String> {
+    let engine = resource_engine(engine)?;
+    let host = host
+        .map(|h| h.trim().trim_matches(['[', ']']).to_ascii_lowercase())
+        .filter(|h| !h.is_empty() && !is_local_host(h) && !is_placeholder(h))
+        .unwrap_or_else(|| LOCAL_HOST.to_owned());
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+    {
+        return None;
+    }
+    let name = name
+        .map(|n| n.trim().trim_matches('/').to_ascii_lowercase())
+        .filter(|n| {
+            !n.is_empty()
+                && !is_placeholder(n)
+                && !n.chars().all(|c| c.is_ascii_digit())
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        });
+    Some(match name {
+        Some(name) => format!("{engine}://{host}/{name}"),
+        None => format!("{engine}://{host}"),
+    })
+}
+
+/// A resource identity from a connection URL (`postgres://user:pw@db:5432/orders?ssl=1`,
+/// `jdbc:sqlserver://db:1433;databaseName=orders`, `mongodb+srv://a,b/app`, `s3://bucket/key`).
+pub fn resource_url(url: &str) -> Option<String> {
+    let url = url.trim().trim_matches(['"', '\'', '`']);
+    let (scheme, rest) = url.split_once("://")?;
+    let engine = resource_engine(scheme)?;
+    let (rest, sqlserver_name) = match rest.split_once(';') {
+        Some((head, options)) => (
+            head,
+            options.split(';').find_map(|option| {
+                let (key, value) = option.split_once('=')?;
+                matches!(
+                    key.trim().to_ascii_lowercase().as_str(),
+                    "databasename" | "database"
+                )
+                .then_some(value)
+            }),
+        ),
+        None => (rest, None),
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let first = authority.split(',').next().unwrap_or("");
+    let host = match first.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => first.split(':').next().unwrap_or(""),
+    };
+    // Object stores name the bucket as the host; the key is not part of the identity.
+    let name = match engine {
+        "s3" | "gcs" => None,
+        _ => sqlserver_name.or_else(|| path.split('/').next()),
+    };
+    resource(engine, Some(host), name)
+}
+
+/// Splits a resource identity into its engine, host and optional name.
+pub fn resource_parts(identity: &str) -> Option<(&str, &str, Option<&str>)> {
+    let (engine, rest) = identity.split_once("://")?;
+    Some(match rest.split_once('/') {
+        Some((host, name)) => (engine, host, Some(name)),
+        None => (engine, rest, None),
+    })
+}
+
+fn is_local_host(host: &str) -> bool {
+    matches!(
+        host,
+        "localhost" | "127.0.0.1" | "0.0.0.0" | "::1" | "host.docker.internal" | "local"
+    ) || host.ends_with(".localhost")
+}
+
+fn is_placeholder(text: &str) -> bool {
+    text.contains('$')
+        || text.contains('{')
+        || text.contains('%')
+        || text.contains('<')
+        || text.contains('*')
 }
 
 fn http(method: &str, path: &str) -> String {
@@ -179,6 +328,7 @@ pub(crate) struct Provided<'a> {
     topics: HashMap<&'a str, Vec<&'a str>>,
     /// The version the first interface of each `package` identity exports.
     packages: HashMap<&'a str, Option<&'a str>>,
+    resources: Vec<&'a str>,
 }
 impl<'a> Provided<'a> {
     pub(crate) fn new(interfaces: &'a [Item]) -> Self {
@@ -211,6 +361,7 @@ impl<'a> Provided<'a> {
                         provided.topics.entry(name).or_default().push(broker);
                     }
                 }
+                Kind::Resource => provided.resources.push(identity),
                 Kind::Graphql | Kind::Package | Kind::Database => {}
             }
         }
@@ -237,6 +388,7 @@ impl<'a> Provided<'a> {
                         .any(|b| *b == broker || broker == "topic" || *b == "topic")
                 })
             }),
+            Kind::Resource => self.resources.iter().any(|i| resource_matches(identity, i)),
             Kind::Graphql | Kind::Package | Kind::Database => false,
         }
     }
@@ -304,6 +456,64 @@ mod tests {
         assert!(!matches(Kind::Package, "npm:x", "npm:y"));
         assert!(matches(Kind::Graphql, "query.order", "query.order"));
         assert!(!matches(Kind::Database, "sql:orders", "postgres:orders"));
+        assert!(matches(Kind::Resource, "postgres://db", "postgres://db"));
+        assert!(matches(
+            Kind::Resource,
+            "postgres://db/orders",
+            "postgres://db"
+        ));
+        assert!(!matches(
+            Kind::Resource,
+            "postgres://db",
+            "postgres://db/orders"
+        ));
+        assert!(!matches(
+            Kind::Resource,
+            "postgres://db2/x",
+            "postgres://db"
+        ));
+    }
+
+    #[test]
+    fn resource_urls_normalise() {
+        for (url, expected) in [
+            (
+                "postgresql://u:p@Orders-DB:5432/orders?ssl=1",
+                Some("postgres://orders-db/orders"),
+            ),
+            (
+                "jdbc:postgresql://db.internal/app",
+                Some("postgres://db.internal/app"),
+            ),
+            (
+                "jdbc:sqlserver://sql1:1433;databaseName=Sales",
+                Some("sqlserver://sql1/sales"),
+            ),
+            (
+                "mongodb+srv://u:p@a.mongo.net,b.mongo.net/app",
+                Some("mongodb://a.mongo.net/app"),
+            ),
+            ("redis://localhost:6379/0", Some("redis://local")),
+            (
+                "postgres://${DB_HOST}:5432/orders",
+                Some("postgres://local/orders"),
+            ),
+            ("s3://my-bucket/some/key.json", Some("s3://my-bucket")),
+            ("amqps://mq.example.com", Some("rabbitmq://mq.example.com")),
+            ("https://example.com", None),
+        ] {
+            assert_eq!(resource_url(url).as_deref(), expected, "{url}");
+        }
+        assert_eq!(
+            normalise(Kind::Resource, "postgres orders-db/orders"),
+            "postgres://orders-db/orders"
+        );
+        assert_eq!(normalise(Kind::Resource, "Postgres://DB"), "postgres://db");
+        assert_eq!(normalise(Kind::Resource, "Unknown-Thing"), "unknown-thing");
+        assert_eq!(
+            resource_parts("postgres://db/orders"),
+            Some(("postgres", "db", Some("orders")))
+        );
     }
 
     #[test]
@@ -312,7 +522,8 @@ mod tests {
             {"kind":"http","identity":"GET /orders/{}","role":"serves"},
             {"kind":"grpc","identity":"shop.v1.Orders/*","role":"serves"},
             {"kind":"topic","identity":"kafka:orders.created","role":"publishes"},
-            {"kind":"package","identity":"cargo:orders-client","role":"exports","version":"1.4.0"}
+            {"kind":"package","identity":"cargo:orders-client","role":"exports","version":"1.4.0"},
+            {"kind":"resource","identity":"postgres://orders-db","role":"owns"}
         ]))
         .unwrap();
         let provided = Provided::new(&items);
@@ -328,6 +539,9 @@ mod tests {
             (Kind::Package, "cargo:orders-client", true),
             (Kind::Package, "cargo:other", false),
             (Kind::Database, "sql:orders", false),
+            (Kind::Resource, "postgres://orders-db/orders", true),
+            (Kind::Resource, "postgres://orders-db", true),
+            (Kind::Resource, "postgres://other-db", false),
         ] {
             assert_eq!(provided.provides(kind, identity), expected, "{identity}");
         }

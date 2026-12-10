@@ -13,7 +13,7 @@ use crate::{error::Error, flow::now_micros};
 use broker_store::{
     schema::{
         MIGRATION_1_TABLES, MIGRATION_2_TABLES, MIGRATION_3_TABLES, MIGRATION_4_TABLES,
-        SchemaVersion, TABLES, Table,
+        MIGRATION_5_TABLES, SchemaVersion, TABLES, Table,
     },
     seeds::InitialSeeds,
     time::TimestampMicros,
@@ -44,6 +44,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 4,
         statements: mesh,
+    },
+    Migration {
+        version: 5,
+        statements: mesh_resources,
     },
 ];
 pub const LATEST: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -88,6 +92,11 @@ fn mesh(dialect: Dialect) -> Vec<String> {
         _ => format!("{state} ON CONFLICT(id) DO NOTHING"),
     });
     statements
+}
+/// Migration 5: the resources each mesh system owns, for the graph's owner labels. The next
+/// recomputation fills it.
+fn mesh_resources(dialect: Dialect) -> Vec<String> {
+    create(dialect, MIGRATION_5_TABLES)
 }
 /// PostgreSQL sessions search `pg_catalog` first, so new tables and indexes name their schema.
 fn qualify(dialect: Dialect, ddl: String) -> String {
@@ -274,6 +283,7 @@ mod tests {
             .chain(MIGRATION_2_TABLES)
             .chain(MIGRATION_3_TABLES)
             .chain(MIGRATION_4_TABLES)
+            .chain(MIGRATION_5_TABLES)
             .collect();
         all.sort_by_key(|table| table.name());
         let mut declared: Vec<_> = TABLES.iter().collect();
@@ -302,6 +312,7 @@ mod tests {
         );
         assert!(mesh.last().unwrap().ends_with("ON CONFLICT(id) DO NOTHING"));
         assert!(super::mesh(Dialect::Mysql)[1].contains("document LONGTEXT NOT NULL"));
-        assert_eq!(LATEST, 4);
+        assert!(mesh_resources(Dialect::Mysql)[0].contains("resources_json LONGTEXT NOT NULL"));
+        assert_eq!(LATEST, 5);
     }
 }

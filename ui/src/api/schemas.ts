@@ -431,7 +431,7 @@ export type ApiTokens = z.infer<typeof apiTokens>
 
 /* Service mesh (crates/broker-control/src/mesh/wire.rs, docs/mesh.md). */
 
-export const MESH_KINDS = ['http', 'grpc', 'graphql', 'topic', 'package', 'database'] as const
+export const MESH_KINDS = ['http', 'grpc', 'graphql', 'topic', 'package', 'database', 'resource'] as const
 export type MeshKind = (typeof MESH_KINDS)[number]
 export const EDGE_STATUSES = ['resolved', 'ambiguous', 'drift', 'external', 'unresolved'] as const
 export type EdgeStatus = (typeof EDGE_STATUSES)[number]
@@ -456,8 +456,13 @@ const meshEdge = z.object({
 })
 export type MeshEdge = z.infer<typeof meshEdge>
 
+/** What a graph node stands for: a project, a resource systems connect to, or a host outside the mesh. */
+export const NODE_TYPES = ['project', 'resource', 'external'] as const
+export type NodeType = (typeof NODE_TYPES)[number]
+
 const systemNode = z.object({
   id: z.string(),
+  node: z.enum(NODE_TYPES).default('project'),
   name: z.string().nullable(),
   anonymous: z.boolean(),
   version: z.string().nullable(),

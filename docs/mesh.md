@@ -33,7 +33,34 @@ on a tie). A system's name is its Hub catalogue name.
 | `topic` | `<broker>:<name>`; `topic:<name>` when the broker is unknown | `kafka:orders.created` |
 | `package` | `<ecosystem>:<name>` | `cargo:orders-client` |
 | `database` | `<engine>:<table>`; `sql:<table>` when the engine is unknown | `sql:orders` |
+| `resource` | `<engine>://<host>[/<name>]`, lower case, without user, port, query or credentials | `postgres://orders-db/orders` |
 
+A `resource` is infrastructure a system connects to: a database server, cache, search engine,
+object store or message broker. The engine comes from the URL scheme or product name
+(`postgresql` and `pg` are `postgres`, `amqp` is `rabbitmq`, `minio` is `s3`, …); `name` is
+the database, bucket or index, and a numeric name (a Redis database number) is dropped. A
+loopback address, a template placeholder (`${DB_HOST}`) or a missing host becomes the host
+`local`. A system that owns a resource declares it as an interface with role `owns`, naming
+the server (`postgres://orders-db`) or one database on it; a system that connects to one
+declares a dependency with role `uses`.
+
+## Nodes
+
+The graph's `systems` are nodes of three types (`node`):
+
+- `project`: a system, with id its `ProjectId`.
+- `resource`: a resource systems connect to, with id `resource:<engine>://<host>`, shared by
+  every system that names that server whatever database on it they use. A resource on host
+  `local` belongs to the system that names it: its id is `resource:<identity>@<ProjectId>`,
+  since nothing shows that two systems mean the same one.
+- `external`: a host outside the Hub that systems call, with id `external:<host>`.
+
+A resource or external node has `name` (the resource identity without prefix and without
+`@<ProjectId>`, or the host), no version, versions or aliases and zero counts. A resource's
+`labels` hold `engine`, `local_to` (the system a local resource belongs to) and `owner`: the
+systems whose default version has an `owns` interface of kind `resource` that names the node,
+or that the node names, by the `resource` matching rule. Project nodes come first, in id
+order, then the resource and external nodes the edges reach, in id order.
 ## Resolution
 
 The Broker resolves with the same rules as Graphit Code's local partial mesh, so both give the
@@ -41,14 +68,19 @@ same edges. Systems are taken in id order and each system's versions in name ord
 `version=default` the edges start from each system's default version, with `version=all` from
 every version. For every dependency:
 
-1. **Own interface.** A dependency the same version's own interfaces satisfy produces no edge.
+1. **Resource.** A `resource` dependency always produces a `resolved` edge to its resource
+   node (see [nodes](#nodes)), at version `""`; a system never provides a resource to itself.
+   An identity that is not `<engine>://<host>[/<name>]` produces no edge. Otherwise, **own
+   interface**: a dependency the same version's own interfaces satisfy produces no edge.
 2. **Matching.** An interface of the same kind matches when: `http`, the methods are equal or
    either is `*`, and the paths have as many segments, each equal or `{}` on either side;
    `grpc`, the identities are equal, or an unqualified `Service/Method` equals the end of a
    qualified one, with `pkg.Service/*` matching any method; `topic`, the names are equal and
    the brokers are equal or either is the generic `topic`; `graphql`, `package`, `database`,
-   the identities are equal. Only interfaces that provide (`serves`, `publishes`, `owns`,
-   `exports`) are matched.
+   the identities are equal; `resource`, the identities are equal or the dependency names a
+   database on the server the interface names (`postgres://db/orders` matches
+   `postgres://db`). Only interfaces that provide (`serves`, `publishes`, `owns`, `exports`)
+   are matched.
 3. **Pinned provider.** A `target` (`{"project": id or case-insensitive name, "version"?}`)
    pins that system; an unknown project is `unresolved`. Without a target,
    `attributes.host` pins the first system by id whose name, or one of whose aliases, equals
@@ -61,8 +93,9 @@ every version. For every dependency:
    version the requirement accepts; every other dependency binds the default version.
 5. **Count.** One candidate is `resolved`; several are `ambiguous`, with `to` the first by
    name and `candidates` listing all by name. No candidate gives no edge for `database`
-   (tables nobody owns are private), `external` for `package` and for `http` or `grpc` with a
-   host, and `unresolved` otherwise; these edges have `to: null`.
+   (tables nobody owns are private); `external` for `http`, `grpc` or `graphql` with a host,
+   with `to` the host's external node at version `""`; `external` for `package` and
+   `unresolved` otherwise, both with `to: null`.
 
 An edge's `target` is the project a declaration named, else the host the code called. Items
 that land on the same edge merge: their `origins` (`extracted`, `declared`, `agent`) are
@@ -95,8 +128,12 @@ is shown in full; any other is an anonymous node (`anon:1`, `anon:2`, … number
 per answer) without name, version, versions, aliases, labels or counts. Edges touching an
 anonymous system lose their evidence and target, and their anonymous end has version `""`;
 edges between two anonymous systems are dropped, and so are anonymous systems no remaining
-edge names. A system's detail and an impact query need `mesh:read` on that system; by name, a
-system the caller cannot read is not found.
+edge names. Resource and external nodes are never anonymous, but one stays only while a
+system the caller reads has an edge to it: the edges of anonymous systems to any other
+resource or external node are dropped, with the node, so infrastructure only hidden systems
+use is not revealed. A resource's `owner` label lists only systems the caller reads. A
+system's detail and an impact query need `mesh:read` on that system; by name, a system the
+caller cannot read is not found.
 
 In the console, `projects.read` opens the **Mesh** page; an administrator who may read every
 grant (`grants.read`) sees every system, anyone else sees through their own grants.
@@ -106,7 +143,10 @@ grant (`grants.read`) sees every system, anyone else sees through their own gran
 Documents live in the Broker database (`mesh_documents`), as sent. Each push, removal or
 catalogue change recomputes the whole mesh in one transaction that first locks the
 `mesh_state` row, so concurrent writers on any replica take turns, and writes only the systems
-(`mesh_systems`) and edges (`mesh_edges`) that changed. Reads never resolve: they read the
-stored systems and edges. A document is at most 8 MiB and 100 000 items.
+(`mesh_systems`, with the resources each one's default version owns in
+`mesh_system_resources`) and edges (`mesh_edges`) that changed. An edge's `to_project` column
+holds its provider only when that is a project. Reads never resolve: they read the stored
+systems and edges and add the resource and external nodes the edges reach. A document is at
+most 8 MiB and 100 000 items.
 
 See the [API](api.md#service-mesh) for the routes and shapes.

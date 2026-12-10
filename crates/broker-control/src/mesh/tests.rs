@@ -3,7 +3,7 @@ use super::{
     resolve::{SystemInput, VersionInput, default_version, edge_id, resolve},
     validate::{parse_document, repository_relative},
     view::{Snapshot, VersionMode},
-    wire::{Edge, EdgeStatus, Endpoint, Kind, MeshDocument, Origin},
+    wire::{Edge, EdgeStatus, Endpoint, Kind, MeshDocument, NodeType, Origin},
 };
 use serde_json::{Value, json};
 
@@ -124,6 +124,10 @@ fn every_status_comes_from_the_rules() {
         )],
     );
     let resolution = resolve(&[shop, orders, billing, billing2]);
+    let snapshot = Snapshot {
+        systems: resolution.systems.clone(),
+        edges: resolution.edges.clone(),
+    };
     let edges = &resolution.edges;
     let get = |identity: &str| edge(edges, SHOP, identity);
 
@@ -149,12 +153,22 @@ fn every_status_comes_from_the_rules() {
         (post.status, post.to.clone()),
         (EdgeStatus::Drift, at(ORDERS, "main"))
     );
-    // A host no system answers to is outside the mesh.
+    // A host no system answers to is outside the mesh, a node of its own.
     let stripe = get("GET /status");
     assert_eq!(stripe.status, EdgeStatus::External);
     assert_eq!(
         (stripe.to.clone(), stripe.target.as_deref()),
-        (None, Some("api.stripe.com"))
+        (at("external:api.stripe.com", ""), Some("api.stripe.com"))
+    );
+    assert_eq!(
+        stripe.id,
+        edge_id(
+            SHOP,
+            "main",
+            Kind::Http,
+            "GET /status",
+            Some("external:api.stripe.com")
+        )
     );
     assert_eq!(get("Orders/Get").status, EdgeStatus::Resolved);
     // The generic topic broker matches any broker of the same name.
@@ -208,6 +222,23 @@ fn every_status_comes_from_the_rules() {
             .dependencies,
         13
     );
+    // The graph lists the projects, then the outside host the edges reach.
+    let graph = snapshot.graph(&|_: &str| true, VersionMode::Default, None);
+    let nodes: Vec<_> = graph
+        .systems
+        .iter()
+        .map(|s| (s.id.as_str(), s.node, s.name.as_deref()))
+        .collect();
+    assert_eq!(nodes.len(), 5);
+    assert_eq!(
+        nodes[4],
+        (
+            "external:api.stripe.com",
+            NodeType::External,
+            Some("api.stripe.com")
+        )
+    );
+    assert!(nodes[..4].iter().all(|n| n.1 == NodeType::Project));
 }
 
 #[test]
@@ -548,9 +579,21 @@ fn impact_walks_consumers_nearest_first() {
         .iter()
         .map(|e| (e.system.id.as_str(), e.depth, e.path.len()))
         .collect();
-    // shop and billing call the route directly (in edge order: by consumer id); orders, which
-    // calls billing, is the origin.
+    // shop and billing call the route directly (by depth, then id); orders, which calls
+    // billing, is the origin.
     assert_eq!(reached, [(SHOP, 1, 1), (BILLING, 1, 1)]);
+    // The edges on the paths come along, with the consumers' evidence.
+    let mut on_path: Vec<_> = impact.edges.iter().map(|e| e.id.clone()).collect();
+    on_path.sort();
+    let mut paths: Vec<_> = impact.systems.iter().flat_map(|e| e.path.clone()).collect();
+    paths.sort();
+    assert_eq!(on_path, paths);
+    assert!(
+        impact
+            .edges
+            .iter()
+            .any(|e| e.evidence.first().is_some_and(|ev| ev.path == "src/b.rs"))
+    );
     // An empty identity is every interface of the kind; a caller's identity is normalised.
     let any = snapshot.impact(&all, origin.clone(), Kind::Http, "", 3);
     assert_eq!(any.systems.len(), 2);
@@ -579,6 +622,7 @@ fn impact_walks_consumers_nearest_first() {
         .map(|e| (e.system.id.as_str(), e.depth))
         .collect();
     assert_eq!(reached, [(ORDERS, 1), (SHOP, 2)]);
+    assert_eq!(through.edges.len(), 2);
     let shallow = snapshot.impact(
         &all,
         Endpoint {
@@ -601,6 +645,161 @@ fn impact_walks_consumers_nearest_first() {
         3,
     );
     assert!(hidden.systems.iter().all(|e| e.system.anonymous));
+    let json = serde_json::to_string(&hidden).unwrap();
+    assert!(!json.contains(ORDERS) && !json.contains(SHOP) && !json.contains("src/b.rs"));
+}
+
+#[test]
+fn resources_are_shared_nodes_unless_local_and_record_their_owners() {
+    let uses = |identity: &str| json!({"kind": "resource", "identity": identity, "role": "uses"});
+    let orders = system(
+        ORDERS,
+        "orders",
+        vec![(
+            "main",
+            1,
+            json!({
+                "interfaces": [{"kind": "resource", "identity": "postgres://orders-db", "role": "owns"}],
+                "dependencies": [uses("postgres://orders-db/orders"), uses("redis://local")],
+            }),
+        )],
+    );
+    let shop = system(
+        SHOP,
+        "shop",
+        vec![(
+            "main",
+            1,
+            json!({"dependencies": [uses("postgres://orders-db/orders"), uses("redis://local"),
+                uses("not a resource")]}),
+        )],
+    );
+    let resolution = resolve(&[orders, shop]);
+    let to = |from: &str, identity: &str| {
+        let edge = edge(&resolution.edges, from, identity);
+        assert_eq!(edge.status, EdgeStatus::Resolved);
+        let to = edge.to.clone().unwrap();
+        assert_eq!(to.version, "");
+        to.system
+    };
+    // The owner uses its own database too: resources are never provided to oneself.
+    assert_eq!(
+        to(ORDERS, "postgres://orders-db/orders"),
+        "resource:postgres://orders-db"
+    );
+    assert_eq!(
+        to(SHOP, "postgres://orders-db/orders"),
+        "resource:postgres://orders-db"
+    );
+    assert_eq!(
+        to(SHOP, "redis://local"),
+        format!("resource:redis://local@{SHOP}")
+    );
+    // An identity that is no resource reaches nothing.
+    assert!(
+        resolution
+            .edges
+            .iter()
+            .all(|e| e.identity != "not a resource")
+    );
+    assert_eq!(
+        resolution.systems[0].owns,
+        ["postgres://orders-db".to_owned()]
+    );
+    let snapshot = Snapshot {
+        systems: resolution.systems,
+        edges: resolution.edges,
+    };
+    let all = |_: &str| true;
+    let graph = snapshot.graph(&all, VersionMode::Default, None);
+    let node = |graph: &super::wire::MeshGraph, id: &str| {
+        graph.systems.iter().find(|s| s.id == id).cloned()
+    };
+    let db = node(&graph, "resource:postgres://orders-db").unwrap();
+    assert_eq!(db.node, NodeType::Resource);
+    assert_eq!(db.name.as_deref(), Some("postgres://orders-db"));
+    assert_eq!(db.labels["engine"], ["postgres"]);
+    assert_eq!(db.labels["owner"], [ORDERS]);
+    assert_eq!((db.version, db.interfaces, db.anonymous), (None, 0, false));
+    let cache = node(&graph, &format!("resource:redis://local@{ORDERS}")).unwrap();
+    assert_eq!(cache.name.as_deref(), Some("redis://local"));
+    assert_eq!(cache.labels["local_to"], [ORDERS]);
+    assert!(!cache.labels.contains_key("owner"));
+    assert_eq!(graph.systems.len(), 5);
+    // Projects first, then the synthetic nodes by id.
+    assert_eq!(graph.systems[0].id, ORDERS);
+    assert_eq!(graph.systems[2].id, "resource:postgres://orders-db");
+
+    // Hiding orders keeps the shared database (shop reaches it), without orders as its owner,
+    // and drops orders' local cache.
+    let seen = snapshot.graph(&|id: &str| id == SHOP, VersionMode::Default, None);
+    let db = node(&seen, "resource:postgres://orders-db").unwrap();
+    assert!(!db.labels.contains_key("owner"));
+    assert!(node(&seen, &format!("resource:redis://local@{ORDERS}")).is_none());
+    let json = serde_json::to_string(&seen).unwrap();
+    assert!(!json.contains(ORDERS));
+    // The hidden owner's edge to the shared database stays, anonymous and without evidence.
+    let anonymous = seen
+        .edges
+        .iter()
+        .find(|e| e.from.system == "anon:1")
+        .unwrap();
+    assert_eq!(anonymous.to, at("resource:postgres://orders-db", ""));
+    assert_eq!(seen.edges.len(), 3);
+    // A resource kind filter keeps only resource edges and their nodes.
+    let filtered = snapshot.graph(&all, VersionMode::Default, Some(Kind::Resource));
+    assert_eq!(filtered.edges.len(), 4);
+    assert!(
+        snapshot
+            .graph(&all, VersionMode::Default, Some(Kind::Http))
+            .systems
+            .iter()
+            .all(|s| s.node == NodeType::Project)
+    );
+}
+
+#[test]
+fn impact_never_walks_back_to_the_origin() {
+    let orders = system(
+        ORDERS,
+        "orders",
+        vec![(
+            "main",
+            1,
+            json!({"interfaces": [serves("http", "GET /orders/{}")],
+                "dependencies": [calls("http", "GET /invoices")]}),
+        )],
+    );
+    let billing = system(
+        BILLING,
+        "billing",
+        vec![(
+            "main",
+            1,
+            json!({"interfaces": [serves("http", "GET /invoices")],
+                "dependencies": [calls("http", "GET /orders/7")]}),
+        )],
+    );
+    let resolution = resolve(&[orders, billing]);
+    let snapshot = Snapshot {
+        systems: resolution.systems,
+        edges: resolution.edges,
+    };
+    let all = |_: &str| true;
+    let origin = Endpoint {
+        system: ORDERS.into(),
+        version: "main".into(),
+    };
+    let impact = snapshot.impact(&all, origin, Kind::Http, "GET /orders/{}", 3);
+    let reached: Vec<_> = impact
+        .systems
+        .iter()
+        .map(|e| (e.system.id.as_str(), e.depth))
+        .collect();
+    // billing calls orders, and orders calls billing back: the origin is never reached again.
+    assert_eq!(reached, [(BILLING, 1)]);
+    assert_eq!(impact.edges.len(), 1);
+    assert_eq!(impact.edges[0].from.system, BILLING);
 }
 
 #[test]

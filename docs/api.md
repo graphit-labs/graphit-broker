@@ -185,8 +185,9 @@ worker indexed (at most 8 MiB) and recomputes the mesh:
 }
 ```
 
-An item has `kind`, `identity`, `role` (interfaces `serves`, `publishes`, `owns`, `exports`;
-dependencies `calls`, `subscribes`, `links`, `reads`, `writes`) and optionally `version`,
+An item has `kind` (`http`, `grpc`, `graphql`, `topic`, `package`, `database`, `resource`),
+`identity`, `role` (interfaces `serves`, `publishes`, `owns`, `exports`; dependencies `calls`,
+`subscribes`, `links`, `reads`, `writes`, `uses`) and optionally `version`,
 `attributes` (a string map: `host`, `method`, `path`, `topic`, `package`…), `target`
 (`{"project": id or name, "version"?}`), `origin` (`extracted` by default, `declared`,
 `agent`), `confidence` (`high`, `medium` by default, `low`), `evidence` (at most 8
@@ -210,11 +211,19 @@ system's default version, `version=all` from every version; `kind` keeps one kin
   "format": "graphit.mesh.graph/v1",
   "scope": "broker",
   "systems": [
-    {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "name": "orders", "anonymous": false, "version": "main",
-     "versions": ["main", "release/1"], "aliases": ["orders-svc"], "labels": {},
-     "interfaces": 12, "dependencies": 7, "updated_at": "2026-12-10T12:00:00Z"},
-    {"id": "anon:1", "name": null, "anonymous": true, "version": null, "versions": [],
-     "aliases": [], "labels": {}, "interfaces": 0, "dependencies": 0}
+    {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "node": "project", "name": "orders",
+     "anonymous": false, "version": "main", "versions": ["main", "release/1"],
+     "aliases": ["orders-svc"], "labels": {}, "interfaces": 12, "dependencies": 7,
+     "updated_at": "2026-12-10T12:00:00Z"},
+    {"id": "anon:1", "node": "project", "name": null, "anonymous": true, "version": null,
+     "versions": [], "aliases": [], "labels": {}, "interfaces": 0, "dependencies": 0},
+    {"id": "external:api.stripe.com", "node": "external", "name": "api.stripe.com",
+     "anonymous": false, "version": null, "versions": [], "aliases": [], "labels": {},
+     "interfaces": 0, "dependencies": 0},
+    {"id": "resource:postgres://orders-db", "node": "resource", "name": "postgres://orders-db",
+     "anonymous": false, "version": null, "versions": [], "aliases": [],
+     "labels": {"engine": ["postgres"], "owner": ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]},
+     "interfaces": 0, "dependencies": 0}
   ],
   "edges": [
     {"id": "5d41402abc4b2a76b9719d911017c592", "kind": "http", "identity": "GET /orders/{}",
@@ -224,15 +233,27 @@ system's default version, `version=all` from every version; `kind` keeps one kin
     {"id": "…", "kind": "package", "identity": "npm:left-pad",
      "from": {"system": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "version": "main"}, "to": null,
      "status": "external", "origins": ["extracted"], "version": "^1",
-     "evidence": [{"path": "package.json", "start_line": 9, "end_line": 9}]}
+     "evidence": [{"path": "package.json", "start_line": 9, "end_line": 9}]},
+    {"id": "…", "kind": "http", "identity": "POST /v1/charges",
+     "from": {"system": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "version": "main"},
+     "to": {"system": "external:api.stripe.com", "version": ""},
+     "status": "external", "origins": ["extracted"], "target": "api.stripe.com"},
+    {"id": "…", "kind": "resource", "identity": "postgres://orders-db/orders",
+     "from": {"system": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "version": "main"},
+     "to": {"system": "resource:postgres://orders-db", "version": ""},
+     "status": "resolved", "origins": ["extracted"]}
   ]
 }
 ```
 
 `systems` holds one node per system, also with `version=all`: `version` is its default version
-and `versions` every stored one. Statuses are `resolved`, `ambiguous` (`to` is the first
-provider by name, `candidates` lists all), `drift` (the targeted or host-named system does not
-offer the interface), `external` and `unresolved` (`to` is null). `target` is the project a
+and `versions` every stored one. After the systems come the resource and external
+[nodes](mesh.md#nodes) the edges reach; `node` says which type a node is (`project`,
+`resource`, `external`). Statuses are `resolved` (for a `resource` edge, `to` is its resource
+node), `ambiguous` (`to` is the first provider by name, `candidates` lists all), `drift` (the
+targeted or host-named system does not offer the interface), `external` (`to` is the host's
+external node for an `http`, `grpc` or `graphql` call, null for a package) and `unresolved`
+(`to` is null). `target` is the project a
 declaration named, else the host the code called. Anonymous systems follow the
 [visibility rules](mesh.md#who-feeds-it-and-who-reads-it). `400 invalid_query` for an unknown or
 repeated parameter or another `version`, `400 invalid_kind`.
@@ -246,17 +267,24 @@ systems' default versions that bind it or list it as a candidate. `403 forbidden
 
 **`GET /v1/mesh/impact?project=orders&kind=http&identity=GET%20%2Forders%2F%7B%7D&depth=3`**
 lists the systems that consume the interface, then their consumers, up to `depth` hops (default
-3, clamped to 1..8), nearest first. Depth 1 is the systems whose default version has a
-`resolved`, `ambiguous` or `drift` edge of that kind to the project with a matching identity (no
-`identity` means any interface of the kind); deeper levels follow any such edge into the
-systems already found. `project` is an id or a name; `version` defaults to the default version.
+3, clamped to 1..8), by depth and then id. Depth 1 is the systems whose default version has a
+`resolved`, `ambiguous` (through any candidate) or `drift` edge of that kind to the project
+whose identity matches the given one in either direction (no `identity` means any interface of
+the kind); deeper levels follow any such edge, of any kind, into the systems already found. An
+edge the project itself consumes is never followed. `edges` holds every edge on the paths, as
+in the graph, with each consumer's evidence. `project` is an id or a name; `version` defaults
+to the default version.
 
 ```json
 {"format": "graphit.mesh.impact/v1", "scope": "broker",
  "origin": {"system": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "version": "main"},
  "kind": "http", "identity": "GET /orders/{}",
  "systems": [{"system": {"id": "01BX5ZZKBKACTAV9WEVGEMMVRZ", "name": "shop", "…": "…"},
-   "depth": 1, "path": ["5d41402abc4b2a76b9719d911017c592"]}]}
+   "depth": 1, "path": ["5d41402abc4b2a76b9719d911017c592"]}],
+ "edges": [{"id": "5d41402abc4b2a76b9719d911017c592", "kind": "http",
+   "identity": "GET /orders/{}", "from": {"system": "01BX5ZZKBKACTAV9WEVGEMMVRZ", "version": "main"},
+   "to": {"system": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "version": "main"}, "status": "resolved",
+   "origins": ["extracted"], "evidence": [{"path": "src/orders.ts", "start_line": 4, "end_line": 4}]}]}
 ```
 
 `path` lists the edge ids from the interface to the system. `400 invalid_identity` (over 4096

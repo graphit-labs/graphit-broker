@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { EyeOff, X } from 'lucide-react'
+import { Database, EyeOff, Globe, X } from 'lucide-react'
 import { useMeshSystem } from '@/api/queries'
 import type { MeshEdge, MeshItem, SystemNode } from '@/api/schemas'
 import { SectionTitle } from '@/components/page'
@@ -13,14 +13,18 @@ import { SkeletonList } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { errorMessage } from '@/lib/errors'
 import { EvidenceList, KindBadge, StatusBadge } from './parts'
-import { systemLabel } from './elements'
+import { engineOf, systemLabel } from './elements'
 
-/** What one system provides and consumes, and the edges into and out of it. */
-export function SystemPanel({ system, names, onClose, onSelect }: { system: SystemNode; names: Map<string, SystemNode>; onClose: () => void; onSelect: (id: string) => void }) {
+/**
+ * What one system provides and consumes, and the edges into and out of it. A resource or an
+ * outside host has no document: it shows what the graph says of it and the edges into it.
+ */
+export function SystemPanel({ system, names, edges, onClose, onSelect }: { system: SystemNode; names: Map<string, SystemNode>; edges: MeshEdge[]; onClose: () => void; onSelect: (id: string) => void }) {
   const { t } = useTranslation()
   const [version, setVersion] = useState<string | null>(null)
   const chosen = version ?? system.version
-  const detail = useMeshSystem(system.anonymous ? null : system.id, chosen)
+  const project = system.node === 'project'
+  const detail = useMeshSystem(system.anonymous || !project ? null : system.id, chosen)
   const name = systemLabel(system, t)
 
   return (
@@ -30,13 +34,15 @@ export function SystemPanel({ system, names, onClose, onSelect }: { system: Syst
           <h2 id="mesh-system" className="font-semibold [overflow-wrap:anywhere]">
             {name}
           </h2>
-          {!system.anonymous && <p className="font-mono text-xs text-fg-muted">{system.id}</p>}
+          {!project ? <p className="text-xs text-fg-muted">{t(`mesh.node.${system.node}`)}</p> : !system.anonymous && <p className="font-mono text-xs text-fg-muted">{system.id}</p>}
         </div>
         <Button size="icon" variant="ghost" onClick={onClose} aria-label={t('mesh.panel.close')}>
           <X />
         </Button>
       </div>
-      {system.anonymous ? (
+      {!project ? (
+        <NodeDetails system={system} names={names} edges={edges} onSelect={onSelect} />
+      ) : system.anonymous ? (
         <EmptyState compact icon={<EyeOff />} title={t('mesh.anonymous')}>
           {t('mesh.anonymousHelp')}
         </EmptyState>
@@ -105,6 +111,53 @@ export function SystemPanel({ system, names, onClose, onSelect }: { system: Syst
         </div>
       )}
     </Card>
+  )
+}
+
+/** A resource or an outside host: its engine, owners and the systems that reach it. */
+function NodeDetails({ system, names, edges, onSelect }: { system: SystemNode; names: Map<string, SystemNode>; edges: MeshEdge[]; onSelect: (id: string) => void }) {
+  const { t } = useTranslation()
+  const engine = engineOf(system)
+  const owners = system.labels.owner ?? []
+  const local = system.labels.local_to ?? []
+  const inbound = edges.filter((e) => e.to?.system === system.id)
+  const link = (id: string) => (
+    <button key={id} type="button" className="font-medium text-accent hover:underline" onClick={() => onSelect(id)}>
+      {names.has(id) ? systemLabel(names.get(id), t) : id}
+    </button>
+  )
+  return (
+    <div className="grid gap-5 p-4">
+      <p className="flex items-start gap-2 text-sm text-fg-muted">
+        {system.node === 'resource' ? <Database aria-hidden className="mt-0.5 size-4 shrink-0" /> : <Globe aria-hidden className="mt-0.5 size-4 shrink-0" />}
+        {t(`mesh.nodeHelp.${system.node}`)}
+      </p>
+      {(engine || owners.length > 0 || local.length > 0) && (
+        <dl className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 text-sm">
+          {engine && (
+            <>
+              <dt className="text-fg-muted">{t('mesh.panel.engine')}</dt>
+              <dd>
+                <Badge className="font-mono">{engine}</Badge>
+              </dd>
+            </>
+          )}
+          {owners.length > 0 && (
+            <>
+              <dt className="text-fg-muted">{t('mesh.panel.owners')}</dt>
+              <dd className="flex flex-wrap gap-x-3 gap-y-1">{owners.map(link)}</dd>
+            </>
+          )}
+          {local.length > 0 && (
+            <>
+              <dt className="text-fg-muted">{t('mesh.panel.localTo')}</dt>
+              <dd className="flex flex-wrap gap-x-3 gap-y-1">{local.map(link)}</dd>
+            </>
+          )}
+        </dl>
+      )}
+      <Edges title={t('mesh.panel.inbound')} edges={inbound} side="from" names={names} onSelect={onSelect} />
+    </div>
   )
 }
 

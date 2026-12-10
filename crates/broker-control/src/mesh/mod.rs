@@ -4,8 +4,9 @@
 //! Indexing workers push one `graphit.mesh/v1` document per project branch while they hold
 //! the branch's index job ([`Mesh::leased`]). The Broker resolves only the documents of
 //! projects active in its Hub catalogue ([`MeshCatalog`]), resolves every document of every
-//! listed project together ([`resolve::resolve`]) and stores the result in `mesh_systems` and
-//! `mesh_edges`, so reads never resolve. A document lives as long as its branch is indexed:
+//! listed project together ([`resolve::resolve`]) and stores the result in `mesh_systems`,
+//! `mesh_system_resources` (the resources each system owns) and `mesh_edges`, so reads never
+//! resolve. A document lives as long as its branch is indexed:
 //! [`Mesh::reconcile`] drops the documents of branches that were deleted, retired or excluded
 //! and of repositories being deleted. Each push and reconciliation recomputes the whole mesh in
 //! one transaction that first locks the `mesh_state` row, so concurrent writers (on any
@@ -103,14 +104,18 @@ static ORPHANS: Sql = Sql::new(
 static DELETE_DOCUMENT: Sql =
     Sql::new("DELETE FROM mesh_documents WHERE project_id=$1 AND version=$2");
 static SYSTEMS: Sql = Sql::new(
-    "SELECT project_id,name,default_version,versions_json,aliases_json,interfaces,dependencies,\
-     generated_stamp FROM mesh_systems ORDER BY project_id",
+    "SELECT s.project_id,s.name,s.default_version,s.versions_json,s.aliases_json,s.interfaces,\
+     s.dependencies,s.generated_stamp,r.resources_json FROM mesh_systems s \
+     LEFT JOIN mesh_system_resources r ON r.project_id=s.project_id ORDER BY s.project_id",
 );
 static INSERT_SYSTEM: Sql = Sql::new(
     "INSERT INTO mesh_systems(project_id,name,default_version,versions_json,aliases_json,\
      interfaces,dependencies,generated_stamp) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
 );
 static DELETE_SYSTEM: Sql = Sql::new("DELETE FROM mesh_systems WHERE project_id=$1");
+static INSERT_RESOURCES: Sql =
+    Sql::new("INSERT INTO mesh_system_resources(project_id,resources_json) VALUES($1,$2)");
+static DELETE_RESOURCES: Sql = Sql::new("DELETE FROM mesh_system_resources WHERE project_id=$1");
 static EDGES: Sql = Sql::new("SELECT edge_id,edge FROM mesh_edges ORDER BY edge_id");
 static INSERT_EDGE: Sql = Sql::new(
     "INSERT INTO mesh_edges(edge_id,from_project,from_version,to_project,kind,status,edge) \
@@ -321,6 +326,10 @@ async fn read_systems(tx: &mut Tx) -> Result<Vec<SystemSummary>, Error> {
                 interfaces: usize::try_from(row.int(5)?).map_err(corrupt)?,
                 dependencies: usize::try_from(row.int(6)?).map_err(corrupt)?,
                 generated_at: row.take_text(7)?,
+                owns: match row.opt_text(8)? {
+                    Some(json) => serde_json::from_str(json).map_err(corrupt)?,
+                    None => Vec::new(),
+                },
             })
         })
         .collect()
@@ -360,6 +369,8 @@ async fn recompute(tx: &mut Tx, listing: &Listing, now: i64) -> Result<(), Error
         if !new.contains(system.id.as_str()) {
             tx.exec(&DELETE_SYSTEM, &[system.id.as_str().into()])
                 .await?;
+            tx.exec(&DELETE_RESOURCES, &[system.id.as_str().into()])
+                .await?;
         }
     }
     for system in &resolution.systems {
@@ -368,6 +379,18 @@ async fn recompute(tx: &mut Tx, listing: &Listing, now: i64) -> Result<(), Error
         }
         tx.exec(&DELETE_SYSTEM, &[system.id.as_str().into()])
             .await?;
+        tx.exec(&DELETE_RESOURCES, &[system.id.as_str().into()])
+            .await?;
+        if !system.owns.is_empty() {
+            tx.exec(
+                &INSERT_RESOURCES,
+                &[
+                    system.id.as_str().into(),
+                    serde_json::to_string(&system.owns).map_err(corrupt)?.into(),
+                ],
+            )
+            .await?;
+        }
         tx.exec(
             &INSERT_SYSTEM,
             &[
@@ -397,7 +420,13 @@ async fn recompute(tx: &mut Tx, listing: &Listing, now: i64) -> Result<(), Error
     for edge in &resolution.edges {
         let text = serde_json::to_string(edge).map_err(corrupt)?;
         kept.insert(edge.id.as_str());
-        let to = edge.to.as_ref().map(|to| to.system.as_str());
+        // Only a project provider fills `to_project`; resource and outside nodes stay in the
+        // edge's JSON.
+        let to = edge
+            .to
+            .as_ref()
+            .map(|to| to.system.as_str())
+            .filter(|id| resolve::is_project_node(id));
         match stored.get(&edge.id) {
             Some(existing) if *existing == text => {}
             Some(_) => {

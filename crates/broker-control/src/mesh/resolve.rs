@@ -2,7 +2,10 @@
 //! system that provides it, or an edge that says why none does. Graphit Code resolves its local
 //! partial mesh with the same rules (its `graphit-mesh` crate, mirrored here, not shared):
 //!
-//! 1. A dependency the same version's own interfaces satisfy produces no edge.
+//! 1. A `resource` dependency always reaches its resource node, `resolved`, at version `""`
+//!    (see [`resource_node`]); a resource is never provided to oneself. An identity that is
+//!    not `engine://host[/name]` produces no edge. Otherwise a dependency the same version's
+//!    own interfaces satisfy produces no edge.
 //! 2. Matching is per kind, see [`super::identity::matches`].
 //! 3. A `target` (project id, or case-insensitive name) pins the provider: an unknown project is
 //!    `unresolved`; a known one is `resolved` when its provider version (the targeted version
@@ -13,7 +16,8 @@
 //!    candidate. The provider version of a `package` dependency with a semver requirement is
 //!    the highest version whose exported package matches it; any other binds the default
 //!    version (`main`, else `master`, else the latest `generated_at`).
-//! 5. No candidate: a `package`, or an `http`/`grpc` call with a host, is `external`; a
+//! 5. No candidate: a `package` is `external` with no provider; an `http`, `grpc` or `graphql`
+//!    call with a host is `external` to the node `external:<host>` at version `""`; a
 //!    `database` dependency produces no edge; anything else is `unresolved`. One candidate is
 //!    `resolved`; several are `ambiguous`, with `to` the first by name and `candidates` all of
 //!    them by name.
@@ -22,11 +26,33 @@
 //!
 //! An edge's `target` is the project a declaration named, else the host the code called.
 use super::{
-    identity::Provided,
-    wire::{Edge, EdgeStatus, Endpoint, Item, Kind, MAX_EVIDENCE, MeshDocument},
+    identity::{LOCAL_HOST, Provided, resource_parts},
+    wire::{Edge, EdgeStatus, Endpoint, Item, Kind, MAX_EVIDENCE, MeshDocument, Role},
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+
+/// Graph node ids of resources and of hosts outside the mesh start with these.
+pub const RESOURCE_PREFIX: &str = "resource:";
+pub const EXTERNAL_PREFIX: &str = "external:";
+
+/// The node a resource dependency reaches: its server (`resource:postgres://orders-db`), shared
+/// by every system naming it, or, when the host is local or a placeholder, the resource as that
+/// system names it (`resource:postgres://local/orders@<system>`), since nothing shows that two
+/// systems mean the same one.
+pub fn resource_node(system: &str, identity: &str) -> Option<String> {
+    let (engine, host, _) = resource_parts(identity)?;
+    Some(if host == LOCAL_HOST {
+        format!("{RESOURCE_PREFIX}{identity}@{system}")
+    } else {
+        format!("{RESOURCE_PREFIX}{engine}://{host}")
+    })
+}
+
+/// Whether a node id names a project rather than a resource or an outside host.
+pub fn is_project_node(id: &str) -> bool {
+    !id.starts_with(RESOURCE_PREFIX) && !id.starts_with(EXTERNAL_PREFIX)
+}
 
 /// One stored document of a system.
 pub struct VersionInput {
@@ -53,6 +79,9 @@ pub struct SystemSummary {
     pub dependencies: usize,
     /// The default version's `generated_at`.
     pub generated_at: String,
+    /// The resources the default version owns (`owns` interfaces of kind `resource`), in
+    /// identity order, once each.
+    pub owns: Vec<String>,
 }
 pub struct Resolution {
     /// By id.
@@ -195,14 +224,30 @@ pub fn resolve(inputs: &[SystemInput]) -> Resolution {
         for version in &system.versions {
             let mut own: Vec<Edge> = Vec::new();
             for dependency in &version.document.dependencies {
-                if version
+                let decision = if dependency.kind == Kind::Resource {
+                    // Resources are nodes of their own: every system naming the same server
+                    // meets there.
+                    let Some(node) = resource_node(system.id, &dependency.identity) else {
+                        continue;
+                    };
+                    Decision {
+                        status: EdgeStatus::Resolved,
+                        to: Some(Endpoint {
+                            system: node,
+                            version: String::new(),
+                        }),
+                        candidates: Vec::new(),
+                    }
+                } else if version
                     .provided
                     .provides(dependency.kind, &dependency.identity)
                 {
                     continue; // The system provides it to itself.
-                }
-                let Some(decision) = decide(&systems, index, dependency) else {
-                    continue;
+                } else {
+                    let Some(decision) = decide(&systems, index, dependency) else {
+                        continue;
+                    };
+                    decision
                 };
                 let edge = Edge {
                     id: edge_id(
@@ -256,6 +301,15 @@ fn summary(system: &System) -> SystemSummary {
         interfaces: default.document.interfaces.len(),
         dependencies: default.document.dependencies.len(),
         generated_at: default.document.generated_at.clone(),
+        owns: default
+            .document
+            .interfaces
+            .iter()
+            .filter(|i| i.kind == Kind::Resource && i.role == Role::Owns)
+            .map(|i| i.identity.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -331,16 +385,23 @@ fn decide(systems: &[System], consumer: usize, dependency: &Item) -> Option<Deci
         .collect();
     match candidates.len() {
         0 => {
-            let status = match dependency.kind {
+            let (status, to) = match (dependency.kind, dependency.host()) {
                 // Tables nobody else owns are private, not findings.
-                Kind::Database => return None,
-                Kind::Package => EdgeStatus::External,
-                Kind::Http | Kind::Grpc if dependency.host().is_some() => EdgeStatus::External,
-                _ => EdgeStatus::Unresolved,
+                (Kind::Database, _) => return None,
+                (Kind::Package, _) => (EdgeStatus::External, None),
+                // A host outside the mesh is a node, so what reaches it can be followed.
+                (Kind::Http | Kind::Grpc | Kind::Graphql, Some(host)) => (
+                    EdgeStatus::External,
+                    Some(Endpoint {
+                        system: format!("{EXTERNAL_PREFIX}{host}"),
+                        version: String::new(),
+                    }),
+                ),
+                _ => (EdgeStatus::Unresolved, None),
             };
             Some(Decision {
                 status,
-                to: None,
+                to,
                 candidates: Vec::new(),
             })
         }

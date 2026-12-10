@@ -1,11 +1,15 @@
 //! The mesh store on every backend: documents persist with their resolution, a recompute only
 //! writes what changed, a document lives as long as its branch is indexed, the catalogue
 //! decides which projects take part, concurrent pushes serialise, only the worker indexing a
-//! branch pushes it, and grants decide which systems a caller reads.
+//! branch pushes it, grants decide which systems a caller reads, and resources keep their
+//! owners.
 use broker_control::{
     Action, Listing, Mesh, MeshCatalog, Module,
     db::Value,
-    mesh::wire::{EdgeStatus, MeshDocument},
+    mesh::{
+        view::VersionMode,
+        wire::{EdgeStatus, MeshDocument, NodeType},
+    },
 };
 use broker_test_support::{
     backend::Backend,
@@ -28,6 +32,7 @@ backend_test!(
     large_documents_round_trip,
     grants_select_readable_systems,
     pushes_need_the_branch_lease,
+    resources_keep_their_owners,
 );
 
 const ORDERS: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
@@ -200,6 +205,70 @@ async fn documents_persist_with_their_resolution(backend: Backend) {
         Some(orders("release/1"))
     );
     assert_eq!(count(&f, "mesh_documents").await, 3);
+}
+
+async fn resources_keep_their_owners(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let mesh = mesh(&f);
+    let catalog = Catalog::with(&[(ORDERS, "orders"), (SHOP, "shop")]);
+    let owner = document(
+        ORDERS,
+        "orders",
+        "main",
+        json!({"interfaces": [{"kind":"resource","identity":"postgres://orders-db","role":"owns"}],
+            "dependencies": [{"kind":"resource","identity":"postgres://orders-db/orders","role":"uses"}]}),
+    );
+    let user = document(
+        SHOP,
+        "shop",
+        "main",
+        json!({"dependencies": [
+            {"kind":"resource","identity":"postgres://orders-db/orders","role":"uses"},
+            {"kind":"http","identity":"GET /v1/charges","role":"calls","attributes":{"host":"api.stripe.com"}}
+        ]}),
+    );
+    assert!(push(&mesh, &catalog, &owner).await);
+    assert!(push(&mesh, &catalog, &user).await);
+    assert_eq!(count(&f, "mesh_system_resources").await, 1);
+    // Resource and outside nodes are no projects: `to_project` stays empty for them.
+    assert_eq!(
+        f.scalar(
+            "SELECT COUNT(*) FROM mesh_edges WHERE to_project IS NULL",
+            &[]
+        )
+        .await,
+        Value::Int(3)
+    );
+    let snapshot = mesh.snapshot().await.unwrap();
+    assert_eq!(
+        snapshot.system(ORDERS).unwrap().owns,
+        ["postgres://orders-db"]
+    );
+    let graph = snapshot.graph(&|_: &str| true, VersionMode::Default, None);
+    let db = graph
+        .systems
+        .iter()
+        .find(|s| s.id == "resource:postgres://orders-db")
+        .unwrap();
+    assert_eq!(db.node, NodeType::Resource);
+    assert_eq!(db.labels["owner"], [ORDERS]);
+    let stripe = graph
+        .systems
+        .iter()
+        .find(|s| s.id == "external:api.stripe.com")
+        .unwrap();
+    assert_eq!(stripe.node, NodeType::External);
+    // An owner that stops owning leaves no row behind.
+    let plain = document(
+        ORDERS,
+        "orders",
+        "main",
+        json!({"dependencies": [{"kind":"resource","identity":"postgres://orders-db/orders","role":"uses"}]}),
+    );
+    assert!(push(&mesh, &catalog, &plain).await);
+    assert_eq!(count(&f, "mesh_system_resources").await, 0);
+    let snapshot = mesh.snapshot().await.unwrap();
+    assert!(snapshot.system(ORDERS).unwrap().owns.is_empty());
 }
 
 async fn documents_follow_their_branches(backend: Backend) {

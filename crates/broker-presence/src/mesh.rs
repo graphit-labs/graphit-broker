@@ -185,7 +185,7 @@ fn kind(text: &str) -> Result<Kind, Error> {
     Kind::parse(text).ok_or_else(|| {
         Error::invalid(
             "invalid_kind",
-            "kind must be http, grpc, graphql, topic, package or database",
+            "kind must be http, grpc, graphql, topic, package, database or resource",
         )
     })
 }

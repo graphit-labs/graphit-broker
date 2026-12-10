@@ -13,7 +13,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { errorMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
-import { filterMesh, issues, KIND_TOKEN, statusCounts, systemLabel, toElements } from './elements'
+import { engineOf, filterMesh, issues, KIND_TOKEN, statusCounts, systemLabel, toElements } from './elements'
 import { MeshGraph } from './MeshGraph'
 import { KindBadge, StatusBadge } from './parts'
 import { SystemPanel } from './SystemPanel'
@@ -119,7 +119,7 @@ export function MeshPage() {
               </div>
               <div className="xl:sticky xl:top-4">
                 {current ? (
-                  <SystemPanel key={`${current.id}|${mode}`} system={current} names={names} onClose={() => select(null)} onSelect={select} />
+                  <SystemPanel key={`${current.id}|${mode}`} system={current} names={names} edges={mesh.data.edges} onClose={() => select(null)} onSelect={select} />
                 ) : (
                   <Card className="p-4 text-sm text-fg-muted">{t('mesh.select')}</Card>
                 )}
@@ -179,6 +179,16 @@ function Legend() {
         <span aria-hidden className="h-3 w-5 rounded-sm border border-dashed border-border-strong bg-surface-2" />
         {t('mesh.anonymous')}
       </li>
+      <li className="flex items-center gap-1.5">
+        <svg aria-hidden width="20" height="14" className="shrink-0">
+          <path d="M3 1.5h14l2 3v5l-2 3H3l-2-3v-5z" fill="var(--surface-2)" stroke={`var(${KIND_TOKEN.resource})`} strokeWidth="1.5" />
+        </svg>
+        {t('mesh.node.resource')}
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span aria-hidden className="h-3 w-5 rounded-sm border border-dashed border-border-strong bg-bg" />
+        {t('mesh.node.external')}
+      </li>
     </ul>
   )
 }
@@ -201,7 +211,11 @@ function Systems({ systems, selected, onSelect }: { systems: SystemNode[]; selec
                 className={cn('flex w-full flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2 text-left text-sm hover:bg-surface-2 aria-[current]:bg-accent-soft', s.anonymous && 'text-fg-subtle')}
               >
                 <span className={cn('min-w-0 flex-1 font-medium [overflow-wrap:anywhere]', s.anonymous && 'italic')}>{systemLabel(s, t)}</span>
-                {!s.anonymous && <span className="text-xs text-fg-muted">{t('mesh.counts', { interfaces: s.interfaces, dependencies: s.dependencies })}</span>}
+                {s.node !== 'project' ? (
+                  <span className="text-xs text-fg-muted">{[t(`mesh.node.${s.node}`), engineOf(s)].filter(Boolean).join(' · ')}</span>
+                ) : (
+                  !s.anonymous && <span className="text-xs text-fg-muted">{t('mesh.counts', { interfaces: s.interfaces, dependencies: s.dependencies })}</span>
+                )}
               </button>
             </li>
           ))}

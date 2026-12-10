@@ -175,6 +175,11 @@ tables! {
     MeshEdges => ("mesh_edges", [
         column("edge_id", Varchar(32), false), column("from_project", Varchar(26), true), column("from_version", Varchar(255), true), column("to_project", Varchar(26), false), column("kind", Varchar(16), true), column("status", Varchar(16), true), column("edge", LargeText, true)
     ], primary(&["edge_id"], true), [], [index("mesh_edges_from", &["from_project", "from_version"]), index("mesh_edges_to", &["to_project"])]),
+    // The resources each system's default version owns (migration 5), for the graph's owner
+    // labels: a JSON array of `resource` identities, one row per system that owns any.
+    MeshSystemResources => ("mesh_system_resources", [
+        column("project_id", Varchar(26), false), column("resources_json", LargeText, true)
+    ], primary(&["project_id"], true), []),
 }
 
 /// The tables migration 1 creates. Later tables belong to later migrations.
@@ -227,6 +232,9 @@ pub const MIGRATION_4_TABLES: &[Table] = &[
     Table::MeshSystems,
     Table::MeshEdges,
 ];
+
+/// The tables migration 5 adds: the resources each mesh system owns.
+pub const MIGRATION_5_TABLES: &[Table] = &[Table::MeshSystemResources];
 
 /// Generate the fixed schema in foreign-key creation order from its single declaration:
 /// every table, each followed by its separately created indexes.

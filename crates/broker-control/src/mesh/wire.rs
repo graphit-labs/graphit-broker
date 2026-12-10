@@ -20,16 +20,21 @@ pub enum Kind {
     Graphql,
     Topic,
     Package,
+    /// A table or view in a SQL schema.
     Database,
+    /// Infrastructure a system connects to: a database server, cache, search engine, object
+    /// store or message broker, named `engine://host[/name]`.
+    Resource,
 }
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Http,
         Kind::Grpc,
         Kind::Graphql,
         Kind::Topic,
         Kind::Package,
         Kind::Database,
+        Kind::Resource,
     ];
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -39,6 +44,7 @@ impl Kind {
             Kind::Topic => "topic",
             Kind::Package => "package",
             Kind::Database => "database",
+            Kind::Resource => "resource",
         }
     }
     pub fn parse(text: &str) -> Option<Self> {
@@ -60,6 +66,8 @@ pub enum Role {
     Links,
     Reads,
     Writes,
+    /// Connects to a resource.
+    Uses,
 }
 impl Role {
     /// Whether the role describes something a system provides.
@@ -224,10 +232,28 @@ pub struct Edge {
     pub evidence: Vec<Evidence>,
 }
 
+/// What a graph node stands for.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeType {
+    /// A project in the Hub catalogue.
+    #[default]
+    Project,
+    /// A resource systems connect to (`resource:<engine>://<host>`, or
+    /// `resource:<identity>@<system>` when the host is local or a placeholder).
+    Resource,
+    /// A host outside the mesh that systems call (`external:<host>`).
+    External,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SystemNode {
     pub id: String,
+    #[serde(default)]
+    pub node: NodeType,
     pub name: Option<String>,
     pub anonymous: bool,
     pub version: Option<String>,
@@ -288,4 +314,7 @@ pub struct Impact {
     pub kind: Kind,
     pub identity: String,
     pub systems: Vec<ImpactEntry>,
+    /// Every edge on a path, with the consumer's evidence: where each consumer uses it.
+    #[serde(default)]
+    pub edges: Vec<Edge>,
 }

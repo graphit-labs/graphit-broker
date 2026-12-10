@@ -379,6 +379,13 @@ async fn mesh_http_contract() {
     assert_eq!(graph["format"], "graphit.mesh.graph/v1");
     assert_eq!(graph["scope"], "broker");
     assert_eq!(graph["systems"].as_array().unwrap().len(), 2);
+    assert!(
+        graph["systems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["node"] == "project")
+    );
     let resolved = graph["edges"]
         .as_array()
         .unwrap()
@@ -489,7 +496,12 @@ async fn mesh_http_contract() {
         json!({"system": ORDERS, "version": "main"})
     );
     assert_eq!(impact["systems"][0]["system"]["id"], SHOP);
+    assert_eq!(impact["systems"][0]["system"]["node"], "project");
     assert_eq!(impact["systems"][0]["depth"], 1);
+    // The edges on the paths come with the answer.
+    assert_eq!(impact["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(impact["edges"][0]["id"], impact["systems"][0]["path"][0]);
+    assert_eq!(impact["edges"][0]["from"]["system"], SHOP);
     // By name, a system the caller cannot read is not found; by id it is forbidden.
     call(
         base,

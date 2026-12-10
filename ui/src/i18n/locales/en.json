@@ -1080,7 +1080,8 @@
       "graphql": "GraphQL",
       "topic": "Topics",
       "package": "Packages",
-      "database": "Databases"
+      "database": "Databases",
+      "resource": "Resources"
     },
     "status": {
       "resolved": "Resolved",
@@ -1105,12 +1106,22 @@
       "subscribes": "Subscribes",
       "links": "Links",
       "reads": "Reads",
-      "writes": "Writes"
+      "writes": "Writes",
+      "uses": "Uses"
     },
     "origin": {
       "extracted": "found in the code",
       "declared": "declared in mesh.yaml",
       "agent": "recorded by an agent"
+    },
+    "node": {
+      "project": "Project",
+      "resource": "Resource",
+      "external": "Outside host"
+    },
+    "nodeHelp": {
+      "resource": "Infrastructure systems connect to, such as a database server, cache, search engine, object store or message broker. Systems that name the same server meet here; one on a local or placeholder host belongs to the system that names it.",
+      "external": "A host outside the Hub that systems call. No project answers to its name."
     },
     "graph": "Dependency graph: {{systems}} systems, {{edges}} dependencies",
     "legend": "Legend",
@@ -1138,6 +1149,9 @@
       "aliases": "Aliases",
       "commit": "Commit",
       "updated": "Updated",
+      "engine": "Engine",
+      "owners": "Owned by",
+      "localTo": "Local to",
       "interfaces": "Provides",
       "dependencies": "Consumes",
       "inbound": "Used by",
