@@ -188,7 +188,7 @@ async fn broker_project_access_http_contract() {
     write(root.path(), &format!("{base}{project}"));
     let child = native::start(BROKER, &path, addr).await;
     let client = reqwest::Client::new();
-    for route in ["/healthz", "/v1/oidc/keys"] {
+    for route in ["/healthz", "/readyz", "/v1/oidc/keys"] {
         assert_eq!(
             client
                 .get(format!("http://{addr}{route}"))

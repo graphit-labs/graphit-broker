@@ -102,6 +102,10 @@ pub struct Fixture {
 )]
 pub struct FixtureCleanupError;
 impl Fixture {
+    /// The container id, for fixtures that freeze the server.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
     #[allow(
         dead_code,
         reason = "public Presence fixtures consume explicit cleanup; SQL suites use RAII"

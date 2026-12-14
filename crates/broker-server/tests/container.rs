@@ -342,7 +342,7 @@ async fn broker_native_container_contract() {
         ),
         "init\npre-start"
     );
-    for route in ["healthz"] {
+    for route in ["healthz", "readyz"] {
         let result = reqwest::get(format!("http://{address}/{route}"))
             .await
             .unwrap();

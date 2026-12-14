@@ -1,5 +1,6 @@
 //! The real binary on every database: bootstrap the first administrator, start, answer
-//! `/healthz` and complete a local sign-in round trip.
+//! `/healthz` and `/readyz` (503 while a database server is frozen) and complete a local
+//! sign-in round trip.
 use broker_test_support::{backend::Backend, backend_test, native};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, path::Path, process::Stdio, time::Duration};
@@ -87,6 +88,10 @@ async fn server_serves_and_signs_in(backend: Backend) {
     )
     .await;
     assert_eq!(health, json!({"status":"ok"}));
+    let ready = client.get(format!("{base}/readyz")).send().await.unwrap();
+    assert_eq!(ready.headers()["cache-control"], "no-store");
+    let ready = json(ready, 200).await;
+    assert_eq!(ready, json!({"status":"ready"}));
     let post = |path: &str, body: Value| {
         client
             .post(format!("{base}{path}"))
@@ -136,6 +141,34 @@ async fn server_serves_and_signs_in(backend: Backend) {
             .unwrap()
             .contains(&json!("admin"))
     );
+    if harness.backend != Backend::Sqlite {
+        harness.freeze(true);
+        let unready = client.get(format!("{base}/readyz")).send().await;
+        let alive = client.get(format!("{base}/healthz")).send().await;
+        harness.freeze(false);
+        assert_eq!(
+            json(unready.unwrap(), 503).await,
+            json!({"status":"database_unavailable"})
+        );
+        assert_eq!(alive.unwrap().status(), 200);
+        let ready = tokio::time::timeout(Duration::from_secs(30), async {
+            while client
+                .get(format!("{base}/readyz"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                != 200
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await;
+        assert!(
+            ready.is_ok(),
+            "the Broker did not become ready after the thaw"
+        );
+    }
     native::stop(child, true).await;
 }
 

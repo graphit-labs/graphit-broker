@@ -121,6 +121,26 @@ impl Harness {
             Server::My(f) => network("mysql", f.port, "broker", "root", PASSWORD, &f.ca),
         }
     }
+    /// Freezes (`docker pause`) or thaws the database server, so its clients stall until
+    /// their deadlines. SQLite has no server to freeze.
+    pub fn freeze(&self, frozen: bool) {
+        let id = match &self.server {
+            Server::Postgres(fixture) => fixture.id(),
+            Server::My(fixture) => &fixture.id,
+            Server::Sqlite(_) => panic!("SQLite has no server to freeze"),
+        };
+        let output = command::output(
+            Command::new("docker").args([if frozen { "pause" } else { "unpause" }, id]),
+            &[],
+            Instant::now() + Duration::from_secs(60),
+        )
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     pub fn sqlite_path(&self) -> PathBuf {
         match &self.server {
             Server::Sqlite(dir) => dir.path().join("private").join("broker.db"),

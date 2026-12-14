@@ -35,7 +35,8 @@ include tokens, provider responses or secrets.
 
 | Method | Path | Enabled by | Purpose |
 |---|---|---|---|
-| GET | `/healthz` | always | `{"status":"ok"}` while serving, 503 `{"status":"draining"}` during shutdown |
+| GET | `/healthz` | always | Liveness: `{"status":"ok"}` whenever the process answers, also while it shuts down |
+| GET | `/readyz` | always | Readiness: `{"status":"ready"}` while the Broker accepts work and its database answers a read within 2 s; 503 `{"status":"draining"}` once shutdown begins, 503 `{"status":"database_unavailable"}` otherwise |
 | GET | `/v1/oidc/keys` | always | JWKS of the Broker signing key |
 | GET | `/.well-known/openid-configuration` | `oidc` | OpenID Provider metadata and Graphit client discovery |
 | GET | `/.well-known/oauth-authorization-server` | `oidc` | The same document, as OAuth authorization server metadata (RFC 8414) |

@@ -103,6 +103,14 @@ impl Db {
             pooled: true,
         })
     }
+    /// Answers whether the database takes a read before `deadline` (`SELECT 1` in a read
+    /// snapshot), for the readiness probe.
+    pub async fn ping(&self, deadline: Instant) -> Result<(), Error> {
+        static PING: Sql = Sql::new("SELECT 1");
+        let mut tx = self.read(deadline).await?;
+        tx.one(&PING, &[]).await?;
+        tx.commit().await
+    }
     /// A MySQL connection outside any transaction, for DDL (which commits implicitly).
     pub(crate) async fn session(&self, deadline: Instant) -> Result<Tx, Error> {
         let Self::MySql(pool) = self else {

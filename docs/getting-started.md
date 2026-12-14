@@ -13,12 +13,12 @@ verify its SHA-256 sidecar, and install the executable with its bundled runtime 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/graphit-labs/graphit-broker/main/install.sh
 sh install.sh                          # latest release into ~/.local/bin
-sh install.sh --version v0.7.0 --install-dir /opt/graphit/bin
+sh install.sh --version v0.7.1 --install-dir /opt/graphit/bin
 ```
 
 ```powershell
 ./install.ps1                          # latest release into %LOCALAPPDATA%\Programs\graphit-broker
-./install.ps1 -Version v0.7.0 -InstallDir C:\graphit\bin
+./install.ps1 -Version v0.7.1 -InstallDir C:\graphit\bin
 ```
 
 Both installers also accept a local archive (`--archive FILE` / `-Archive FILE`) that has its
@@ -197,7 +197,9 @@ graphit-broker healthcheck --url http://127.0.0.1:8080/healthz
 graphit-broker --version
 ```
 
-`/healthz` returns 200 while the Broker serves and 503 once shutdown begins. `healthcheck` exits non-zero unless it gets a 2xx; it
+`/healthz` (liveness) returns 200 whenever the process answers; `/readyz` (readiness) returns 200
+while the Broker accepts work and its database answers, and 503 once shutdown begins or when the
+database does not answer within 2 s (see [monitoring](operations.md#monitoring)). `healthcheck` exits non-zero unless it gets a 2xx; it
 follows no redirects, times out after five seconds and does not read the configuration.
 
 CLI results go to stdout and errors go to stderr as one `Error:` line. Exit codes are 0 for

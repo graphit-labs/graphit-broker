@@ -51,6 +51,18 @@ async fn close_partial(
     let _ = control.close().await;
 }
 
+/// How long `/readyz` waits for the database before answering 503.
+const READY_PROBE: Duration = Duration::from_secs(2);
+
+/// A probe's answer: a status word, never cached.
+fn probe(status: StatusCode, word: &'static str) -> impl axum::response::IntoResponse {
+    (
+        status,
+        [("cache-control", "no-store")],
+        Json(serde_json::json!({ "status": word })),
+    )
+}
+
 /// Closes the realtime hub; past `end` it still waits for its sockets before SQL closes.
 async fn shutdown_realtime(hub: Option<Arc<RealtimeHub>>, end: Instant) -> Result<(), ServerError> {
     let Some(hub) = hub else {
@@ -596,6 +608,7 @@ async fn serve_inner(
     });
     let ready = Arc::new(AtomicBool::new(false));
     let ready_route = ready.clone();
+    let ready_control = control.clone();
     let router = Router::new()
         .route(
             "/favicon.svg",
@@ -610,18 +623,21 @@ async fn serve_inner(
                 )
             }),
         )
+        // Liveness: the process answers HTTP, also while it drains.
+        .route("/healthz", get(|| async { probe(StatusCode::OK, "ok") }))
+        // Readiness: accepting work and the database answers within the probe budget.
         .route(
-            "/healthz",
+            "/readyz",
             get(move || {
                 let ready = ready_route.clone();
+                let control = ready_control.clone();
                 async move {
-                    if ready.load(Ordering::Acquire) {
-                        (StatusCode::OK, Json(serde_json::json!({"status":"ok"})))
-                    } else {
-                        (
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            Json(serde_json::json!({"status":"draining"})),
-                        )
+                    if !ready.load(Ordering::Acquire) {
+                        return probe(StatusCode::SERVICE_UNAVAILABLE, "draining");
+                    }
+                    match control.db().ping(Instant::now() + READY_PROBE).await {
+                        Ok(()) => probe(StatusCode::OK, "ready"),
+                        Err(_) => probe(StatusCode::SERVICE_UNAVAILABLE, "database_unavailable"),
                     }
                 }
             }),

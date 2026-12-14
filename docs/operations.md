@@ -60,9 +60,27 @@ the public internet, add rate limiting at the load balancer or WAF too.
 
 ## Monitoring
 
-- **Probe.** `/healthz` returns 200 while the Broker serves and 503 once shutdown begins.
-  `graphit-broker healthcheck --url ...` wraps it for container health checks. It does not
-  keep checking the database after startup.
+- **Probes.** Both are unauthenticated `GET`s answered with JSON and never cached.
+  - `/healthz` (liveness) returns 200 whenever the process answers HTTP, also while it shuts
+    down. Point a liveness probe here: it fails only when the process is stuck.
+  - `/readyz` (readiness) returns 200 while the Broker accepts work and its database answers
+    a read (`SELECT 1`) within 2 s; it returns 503 `draining` once shutdown begins and 503
+    `database_unavailable` when the database does not answer. Point a readiness probe or a
+    load balancer's health check here. Object storage and model backends are not checked.
+  - `graphit-broker healthcheck --url ...` wraps either for container health checks; the image
+    probes `/healthz`.
+
+  In Kubernetes:
+
+  ```yaml
+  livenessProbe:
+    httpGet: {path: /healthz, port: 8080}
+    periodSeconds: 10
+  readinessProbe:
+    httpGet: {path: /readyz, port: 8080}
+    periodSeconds: 5
+    timeoutSeconds: 3
+  ```
 - **Logs** (on stderr; set `GRAPHIT_BROKER_LOG`, see [configuration](configuration.md)) never
   contain tokens, credentials, request bodies or provider responses. Admin responses carry an `X-Request-Id` header to correlate with logs.
 - **Response headers** to watch: `X-Graphit-Cache` (HIT/MISS) on embeddings and rerank, and
