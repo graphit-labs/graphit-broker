@@ -50,7 +50,9 @@ vectors keyed by a SHA-256 of the input, never the input text.
 - Inject the pepper, database password, provider API keys and client secrets from a secret
   manager through `${VAR}` references.
 - Give each storage route a dedicated role with only the bucket permissions it needs and a
-  short `session_duration`.
+  short `session_duration`. The Broker's own identity (task role, instance profile or static
+  pair) needs only `sts:AssumeRole` on that role, no S3 permission; see
+  [storage permissions](authorization.md#storage-permissions).
 - Prefer grants for exact projects over `*`.
 - Allow egress only to the database, the IdPs, STS/S3 and the AI providers you use.
 - Alert on bursts of 401, 403 and 429 responses, STS errors and database errors.
@@ -157,6 +159,7 @@ work around it with cached grants; restore the database.
 | Storage credentials: 400 | Wrong scope/module pair or field | [API](api.md#storage-credentials) |
 | Storage credentials: 403 | No `s3` grant, or grants select different routes | Grants for that project and their `s3_route` |
 | Storage credentials: 503 | STS refused: trust policy, role, region, or policy over 2048 bytes | Route settings and STS logs |
+| Storage card **Failing**, Projects and Artifacts **Unavailable** | The Hub catalog cannot read through the route's role | `storage.error` and `storage.stage` in the status, the `Hub catalog storage read failed` warning; `forbidden` at `assume_role`: the identity's `sts:AssumeRole` or the role's trust policy; at `read`: the role's `s3:ListBucket`/`s3:GetObject` under `base_prefix` ([storage permissions](authorization.md#storage-permissions)) |
 | Embeddings cache misses after a change | Provider, endpoint, model, model revision, recipe, dimensions or `send_dimensions` changed | Expected: these start a new cache space |
 | Embeddings cache keeps few vectors | `cache.max_entries`, `cache.max_bytes` or `cache.ttl` too small | `models.embeddings.cache` in the status: `entries` and `bytes` against the limits |
 | Local model fails on first request | Missing or corrupt weights, device unavailable | Bundle files, `device`, GPU runtime |

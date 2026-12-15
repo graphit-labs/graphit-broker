@@ -1,7 +1,11 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
+import { API } from '@/api/schemas'
 import { setMock } from '@/mocks/control'
+import * as f from '@/mocks/fixtures'
+import { server } from '@/mocks/node'
 import { renderApp } from './render'
 
 describe('platform status', () => {
@@ -16,6 +20,14 @@ describe('platform status', () => {
   it('shows how much of the current vector space the embedding cache reuses', async () => {
     renderApp('/platform')
     expect(await screen.findByText(/84\.9% of inputs reused · 182,406 vectors · 560\.4 MB/)).toBeInTheDocument()
+  })
+
+  it('says why storage fails and where', async () => {
+    const failing = f.status()
+    failing.storage = { ...failing.storage, status: 'error', error: 'forbidden', stage: 'read' }
+    server.use(http.get(`${API}/status`, () => HttpResponse.json(failing)))
+    renderApp('/platform')
+    expect(await screen.findByText('Access denied to the storage role or bucket · while reading the bucket')).toBeInTheDocument()
   })
 
   it('opens the raw redacted configuration on demand', async () => {

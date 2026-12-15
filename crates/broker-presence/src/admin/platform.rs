@@ -12,7 +12,7 @@ use broker_control::{
 };
 use broker_models::{Backend, EmbeddingBackend, RerankBackend};
 use broker_security::LocalAuthPurpose;
-use broker_storage::{HubCatalogProject, HubCatalogReader};
+use broker_storage::{FaultKind, FaultStage, HubCatalogError, HubCatalogProject, HubCatalogReader};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -60,28 +60,63 @@ impl Default for Caches {
     }
 }
 
+/// Why the catalog read failed, for the status page: the storage fault's category and stage,
+/// or what else stopped the read.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(super) struct CatalogFailure {
+    error: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage: Option<FaultStage>,
+}
+impl CatalogFailure {
+    fn of(error: &HubCatalogError) -> Self {
+        let (error, stage) = match error {
+            HubCatalogError::Storage(fault) => (
+                match fault.kind {
+                    FaultKind::Forbidden => "forbidden",
+                    FaultKind::Credentials => "credentials",
+                    FaultKind::Timeout => "timeout",
+                    FaultKind::Network => "network",
+                    FaultKind::Configuration => "configuration",
+                    FaultKind::Unavailable => "unavailable",
+                },
+                Some(fault.stage),
+            ),
+            HubCatalogError::Deadline => ("timeout", None),
+            HubCatalogError::InvalidMetadata => ("invalid_metadata", None),
+            _ => ("unavailable", None),
+        };
+        Self { error, stage }
+    }
+}
+
 impl AdminState {
-    /// Every named Hub project, or `None` without storage or when the catalog fails.
-    pub(super) async fn directory(&self) -> Option<Arc<Vec<HubCatalogProject>>> {
-        let catalog = self.config.platform.catalog.as_ref()?;
+    /// Every named Hub project, `Ok(None)` without storage, or why the catalog failed.
+    pub(super) async fn directory(
+        &self,
+    ) -> Result<Option<Arc<Vec<HubCatalogProject>>>, CatalogFailure> {
+        let Some(catalog) = self.config.platform.catalog.as_ref() else {
+            return Ok(None);
+        };
         if let Some(cached) = self.caches.directory.get(&()) {
-            return Some(cached);
+            return Ok(Some(cached));
         }
         // Boxed: the storage client's futures are large and the caller is already deep.
         let read = Box::pin(catalog.reader.directory(&catalog.routes, DIRECTORY_LIMIT));
         let projects = Arc::new(
-            within(self.config.request_timeout, async {
-                read.await.map_err(|_| Error::temporarily_unavailable())
-            })
-            .await
-            .ok()?,
+            tokio::time::timeout(self.config.request_timeout, read)
+                .await
+                .unwrap_or(Err(HubCatalogError::Deadline))
+                .map_err(|e| CatalogFailure::of(&e))?,
         );
         self.caches.directory.insert((), projects.clone());
-        Some(projects)
+        Ok(Some(projects))
     }
     pub(super) async fn names(&self) -> BTreeMap<String, String> {
         self.directory()
             .await
+            .ok()
+            .flatten()
             .map(|projects| {
                 projects
                     .iter()
@@ -309,11 +344,16 @@ pub(super) async fn status(State(state): State<Arc<AdminState>>, headers: Header
             broker_control::db::Dialect::Mysql => "mysql",
         };
         let directory = state.directory().await;
-        let storage = match (&platform.catalog, &directory) {
-            (None, _) => "disabled",
-            (Some(_), Some(_)) => "ok",
-            (Some(_), None) => "error",
+        let mut storage = match &directory {
+            Ok(None) => serde_json::json!({"status": "disabled"}),
+            Ok(Some(_)) => serde_json::json!({"status": "ok"}),
+            Err(failure) => {
+                let mut value = serde_json::to_value(failure).unwrap_or_default();
+                value["status"] = "error".into();
+                value
+            }
         };
+        let directory = directory.ok().flatten();
         let artifacts = match (&platform.catalog, &directory) {
             (Some(catalog), Some(projects)) => match state.caches.artifacts.get(&()) {
                 Some(count) => Some(count),
@@ -402,12 +442,14 @@ pub(super) async fn status(State(state): State<Arc<AdminState>>, headers: Header
         }
         let mut routes = state.config.routes.names().map(str::to_owned).collect::<Vec<_>>();
         routes.sort();
+        storage["routes"] = routes.into();
+        storage["default_route"] = state.config.routes.default_route().into();
         let value = serde_json::json!({
             "version": platform.version,
             "started_at": started_at,
             "uptime_seconds": uptime,
             "database": database,
-            "storage": {"status": storage, "routes": routes, "default_route": state.config.routes.default_route()},
+            "storage": storage,
             "models": {
                 "embeddings": embeddings_status,
                 "rerank": model(rerank.map(RerankBackend::closed), rerank.map(RerankBackend::model),

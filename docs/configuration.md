@@ -367,12 +367,12 @@ Route keys:
 | Key | Default | Meaning |
 |---|---|---|
 | `bucket`, `base_prefix` | required | Bucket and the prefix all object keys live under |
-| `role_arn` | required | Role assumed through STS for every issued session |
+| `role_arn` | required | Role assumed through STS for every bucket access: issued sessions and the Broker's own Hub catalog reads ([permissions](authorization.md#storage-permissions)) |
 | `region` | `us-east-1` | |
 | `endpoint`, `sts_endpoint` | AWS | Override for S3-compatible services |
-| `access_key_id`, `secret_access_key` | AWS default chain | Static source credentials, set both or neither |
+| `access_key_id`, `secret_access_key` | AWS default chain | Static source credentials, set both or neither. They (or the default chain) only assume `role_arn` and need no S3 permission |
 | `session_duration` | `1h` | Lifetime of issued credentials |
-| `session_name` | `graphit-broker` | STS role session name |
+| `session_name` | `graphit-broker` | STS role session name; issued sessions add a hash of the subject, the catalog's add `-catalog` |
 | `allow_loopback_http` | `false` | Allow an `http://` loopback endpoint (development) |
 | `conditional_delete` | `false` | Tell clients the store supports `If-Match` on DELETE |
 

@@ -129,7 +129,11 @@ uptime; counts of projects, people, services, administrators, grants, Hub artifa
 Graphit instances; and the newest changes to grants, accounts and admin roles. The Broker keeps
 no audit log, so recent changes come from record timestamps. The effective `config.yaml`, with
 secrets replaced by `[configured-secret]`, is available below as a fallback. Project and
-artifact counts need storage; artifacts are counted up to 10,000.
+artifact counts need storage; artifacts are counted up to 10,000. They come from the Hub
+catalog, which the Broker reads through each route's role; when it cannot, the storage card
+says why (access denied, credentials, timeout, network) and at which step (assuming the role or
+reading the bucket), and the counts show as unavailable. See
+[storage permissions](authorization.md#storage-permissions).
 
 ### Agent instructions
 
@@ -196,7 +200,7 @@ The console uses this API; scripts can call it too. Authenticate with the consol
 | `GET mesh?version=default\|all&kind=K` | `projects.read` | The service mesh graph (`graphit.mesh.graph/v2`); with `grants.read` every system, otherwise systems without the caller's own `mesh:read` are anonymous. `404 capability_disabled` without storage |
 | `GET mesh/projects/{project_id}?version=V` | `projects.read` | One system version (`graphit.mesh.system/v2`) the caller may read |
 | `GET config` | `configuration.read` | Redacted configuration |
-| `GET status` | `configuration.read` | Health, version, uptime, counts and recent changes |
+| `GET status` | `configuration.read` | Health, version, uptime, counts and recent changes; a failing `storage` carries `error` and `stage` ([storage permissions](authorization.md#storage-permissions)) |
 | `GET grants` | `grants.read` | All grants, plus `projects`: every Hub project and every project a grant names, with names |
 | `POST grants` | `grants.write` | Create a grant |
 | `PUT grants/{id}`, `DELETE grants/{id}` | `grants.write` | Replace or delete a grant |

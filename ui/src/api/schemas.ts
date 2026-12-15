@@ -243,7 +243,15 @@ export const status = z.object({
   started_at: z.string(),
   uptime_seconds: z.number(),
   database: z.object({ status: health, engine: z.string(), latency_ms: z.number().nullish() }),
-  storage: z.object({ status: health, routes: z.array(z.string()), default_route: z.string().nullish() }),
+  storage: z.object({
+    status: health,
+    routes: z.array(z.string()),
+    default_route: z.string().nullish(),
+    /** Why the catalog read failed: forbidden, credentials, timeout, network, configuration, invalid_metadata or unavailable. */
+    error: z.string().nullish(),
+    /** Where: obtaining the role's session (assume_role) or reading the bucket with it (read). */
+    stage: z.string().nullish(),
+  }),
   models: z.object({ embeddings: model, rerank: model }),
   realtime: z.object({ status: health }),
   sign_in: z.object({ local: z.boolean(), providers: z.array(z.string()), captcha: z.string().nullish() }),

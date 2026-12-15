@@ -1,5 +1,8 @@
 //! Metadata-only discovery. No caller-selected storage route or issued S3 grant.
-use crate::StorageCredentialsService;
+use crate::{
+    StorageCredentialsService, StorageIssueError,
+    fault::{FaultKind, FaultLog, FaultStage, StorageFault},
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use broker_control::{Error, HubAccess};
 use futures_util::StreamExt;
@@ -21,7 +24,8 @@ pub enum HubCatalogError {
     Authorization,
     Access(Error),
     ConflictingRoutes,
-    Storage,
+    /// The route's storage failed to answer; the fault says why.
+    Storage(StorageFault),
     Deadline,
 }
 impl fmt::Display for HubCatalogError {
@@ -91,13 +95,45 @@ fn route_error(e: Error) -> HubCatalogError {
 pub struct HubCatalogReader {
     service: Arc<StorageCredentialsService>,
     metadata_bytes: NonZeroUsize,
+    log: FaultLog,
 }
 impl HubCatalogReader {
     pub fn new(service: Arc<StorageCredentialsService>, metadata_bytes: NonZeroUsize) -> Self {
         Self {
             service,
             metadata_bytes,
+            log: FaultLog::default(),
         }
+    }
+    /// A storage failure on `route`, logged at warn once per category and interval.
+    fn failed(&self, route: &str, fault: StorageFault) -> HubCatalogError {
+        self.log.record(route, &fault);
+        HubCatalogError::Storage(fault)
+    }
+    fn read_failed(&self, route: &str, error: &object_store::Error) -> HubCatalogError {
+        self.failed(route, StorageFault::read(error))
+    }
+    /// The route's catalog store and base prefix.
+    async fn store(
+        &self,
+        route: &str,
+    ) -> Result<(&object_store::aws::AmazonS3, &str), HubCatalogError> {
+        let configuration = || StorageFault::new(FaultKind::Configuration, FaultStage::AssumeRole);
+        let issuer = self
+            .service
+            .issuer(route)
+            .ok_or_else(|| self.failed(route, configuration()))?;
+        issuer.catalog(route).await.map_err(|e| {
+            self.failed(
+                route,
+                match e {
+                    StorageIssueError::Provider => {
+                        StorageFault::new(FaultKind::Credentials, FaultStage::AssumeRole)
+                    }
+                    _ => configuration(),
+                },
+            )
+        })
     }
     pub async fn page(
         &self,
@@ -284,17 +320,13 @@ impl HubCatalogReader {
         ids: &[String],
         cap: usize,
     ) -> Result<usize, HubCatalogError> {
-        let issuer = self.service.issuer(route).ok_or(HubCatalogError::Storage)?;
-        let (store, base) = issuer
-            .catalog(route)
-            .await
-            .map_err(|_| HubCatalogError::Storage)?;
+        let (store, base) = self.store(route).await?;
         let mut count = 0;
         for id in ids.iter().filter(|id| project_id(id)) {
             let prefix = Path::from(format!("{base}/v1/projects/{id}/artifacts"));
             let mut listing = store.list(Some(&prefix));
             while let Some(item) = listing.next().await {
-                item.map_err(|_| HubCatalogError::Storage)?;
+                item.map_err(|e| self.read_failed(route, &e))?;
                 count += 1;
                 if count >= cap {
                     return Ok(count);
@@ -309,11 +341,7 @@ impl HubCatalogReader {
         after: &str,
         limit: usize,
     ) -> Result<(Vec<String>, bool), HubCatalogError> {
-        let issuer = self.service.issuer(route).ok_or(HubCatalogError::Storage)?;
-        let (store, base) = issuer
-            .catalog(route)
-            .await
-            .map_err(|_| HubCatalogError::Storage)?;
+        let (store, base) = self.store(route).await?;
         let prefix = format!("{base}/v1/projects/");
         let result = store
             .list_paginated(
@@ -326,7 +354,7 @@ impl HubCatalogReader {
                 },
             )
             .await
-            .map_err(|_| HubCatalogError::Storage)?;
+            .map_err(|e| self.read_failed(route, &e))?;
         if !result.result.objects.is_empty() {
             return Err(HubCatalogError::InvalidMetadata);
         }
@@ -346,7 +374,10 @@ impl HubCatalogReader {
         ids.sort();
         ids.dedup();
         if ids.is_empty() && more {
-            return Err(HubCatalogError::Storage);
+            return Err(self.failed(
+                route,
+                StorageFault::new(FaultKind::Unavailable, FaultStage::Read),
+            ));
         }
         Ok((ids, more))
     }
@@ -380,16 +411,12 @@ impl HubCatalogReader {
     }
     /// The project's `project.json`, checked for its version, id and name.
     async fn document(&self, route: &str, id: &str) -> Result<Option<Document>, HubCatalogError> {
-        let issuer = self.service.issuer(route).ok_or(HubCatalogError::Storage)?;
         let bytes = {
-            let (store, base) = issuer
-                .catalog(route)
-                .await
-                .map_err(|_| HubCatalogError::Storage)?;
+            let (store, base) = self.store(route).await?;
             let got = match store.get(&Path::from(key(base, id))).await {
                 Ok(v) => v,
                 Err(object_store::Error::NotFound { .. }) => return Ok(None),
-                Err(_) => return Err(HubCatalogError::Storage),
+                Err(e) => return Err(self.read_failed(route, &e)),
             };
             if got.meta.size > self.metadata_bytes.get() as u64 {
                 return Err(HubCatalogError::InvalidMetadata);
@@ -397,7 +424,7 @@ impl HubCatalogReader {
             let mut bytes = Vec::new();
             let mut stream = got.into_stream();
             while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(|_| HubCatalogError::Storage)?;
+                let chunk = chunk.map_err(|e| self.read_failed(route, &e))?;
                 if chunk.len() > self.metadata_bytes.get() - bytes.len() {
                     return Err(HubCatalogError::InvalidMetadata);
                 }

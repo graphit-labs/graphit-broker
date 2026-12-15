@@ -169,6 +169,67 @@ refused rather than trimmed.
 A Graphit module root also covers every version (branch) of its datasets. Creating a version
 needs `write`; deleting one, compaction and pruning need `publish` or `delete`.
 
+### Storage permissions
+
+Every bucket access goes through the route's `role_arn`: client credentials are sessions of
+that role, and so is the Hub catalog, which the Broker itself reads to list projects, name
+them in the console and count artifacts. The catalog's session policy allows only
+`s3:ListBucket` under `<base_prefix>/*` and `s3:GetObject` on `<base_prefix>/*`; it uses the
+route's `sts_endpoint` (or `endpoint`) and the session name `<session_name>-catalog`, is
+renewed 5 minutes before it expires, and `storage.sts_timeout` bounds the STS call and each
+bucket request.
+
+**The Broker's identity** (the ECS task role, instance profile or environment credentials of
+the default chain, or the route's `access_key_id` pair) needs only:
+
+```json
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+  "Resource":"arn:aws:iam::123456789012:role/graphit-broker-sts"}]}
+```
+
+It needs no S3 permission. The Broker passes no session tags, so `sts:TagSession` is not
+needed.
+
+**The role** trusts that identity (`MaxSessionDuration` at least the route's
+`session_duration`):
+
+```json
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+  "Principal":{"AWS":"arn:aws:iam::123456789012:role/graphit-broker-task"}}]}
+```
+
+and allows on the bucket what issued sessions can ask for; each session policy narrows it
+further:
+
+```json
+{"Version":"2012-10-17","Statement":[
+  {"Effect":"Allow","Action":"s3:GetBucketLocation","Resource":"arn:aws:s3:::graphit-projects"},
+  {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::graphit-projects",
+   "Condition":{"StringLike":{"s3:prefix":["graphit/*"]}}},
+  {"Effect":"Allow","Resource":"arn:aws:s3:::graphit-projects/graphit/*",
+   "Action":["s3:GetObject","s3:PutObject","s3:DeleteObject",
+             "s3:AbortMultipartUpload","s3:ListMultipartUploadParts"]}]}
+```
+
+With SSE-KMS on a customer key, the role also needs `kms:Decrypt` and `kms:GenerateDataKey`
+on it. On S3-compatible stores (MinIO), a session has the permissions of the user who
+assumed it, narrowed by the session policy, so that user's policy plays the role's part.
+
+When the catalog cannot read, the console's storage card shows **Failing** with the category
+and stage (`storage.error` and `storage.stage` in `GET /admin/api/v1/status`), and the Broker
+logs a warning `Hub catalog storage read failed` with the route, category, stage, provider
+error code and HTTP status, once per route, category and stage every 5 minutes:
+
+| `error` | Meaning |
+|---|---|
+| `forbidden` | Access denied: at `assume_role`, the identity may not assume the role (its policy, the role's trust policy); at `read`, the role may not list or read the bucket under `base_prefix` |
+| `credentials` | The identity is missing, invalid or expired (no task role, wrong pair, expired token) |
+| `timeout` | STS or S3 did not answer within the timeout |
+| `network` | STS or S3 could not be reached (DNS, connection, TLS) |
+| `configuration` | STS rejected the request (region disabled, malformed policy) |
+| `invalid_metadata` | A project's `hub/metadata/project.json` is invalid |
+| `unavailable` | Any other error the provider answered |
+
 ## Project access checks
 
 `POST /v1/project/access/authorize` answers "may this caller do this on this project?" for

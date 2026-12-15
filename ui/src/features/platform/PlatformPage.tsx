@@ -56,6 +56,12 @@ export function PlatformPage() {
                 ) : (
                   t('platform.noRoutes')
                 )}
+                {status.data.storage.status === 'error' && status.data.storage.error && (
+                  <span className="text-danger">
+                    {t(`platform.storageError.${status.data.storage.error}`, { defaultValue: status.data.storage.error })}
+                    {status.data.storage.stage && ` · ${t(`platform.storageStage.${status.data.storage.stage}`, { defaultValue: status.data.storage.stage })}`}
+                  </span>
+                )}
               </HealthCard>
               <HealthCard icon={<Sparkles />} title={t('platform.models')} health={worst(status.data.models.embeddings.status, status.data.models.rerank.status)}>
                 <ModelLine label={t('platform.embeddings')} model={status.data.models.embeddings} />

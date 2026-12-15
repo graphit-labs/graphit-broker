@@ -80,7 +80,7 @@ fn failure(error: HubCatalogError) -> Error {
             "invalid_project_metadata",
             "stored project metadata is invalid",
         ),
-        HubCatalogError::Storage => {
+        HubCatalogError::Storage(_) => {
             Error::unavailable("catalog_unavailable", "the catalog is unavailable")
         }
     }

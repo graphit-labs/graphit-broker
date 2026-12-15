@@ -81,7 +81,9 @@ the real `graphit-broker` binary on loopback with temporary SQLite databases whe
 server.
 
 Tests marked `#[ignore]` need external services: PostgreSQL with TLS in Docker, S3 test tools
-(`GOBIN=DIR sh scripts/prepare-s3-test-tools.sh`, needs Go), Docker for the container test,
+(`minio` and `mc` on `PATH` from `GOBIN=DIR sh scripts/prepare-s3-test-tools.sh`, which needs
+Go, or a local image with both on its `PATH` named by `BROKER_TEST_MINIO_IMAGE`, run on the
+host network as your user), Docker for the container test,
 and GGUF model bundles (`GRAPHIT_TEST_GEMMA_BUNDLE`, `GRAPHIT_TEST_RERANK_BUNDLE`) for the
 local model tests. `make qualify` (`xtask qualify`) runs them through
 [cargo-nextest](https://nexte.st) (`cargo install --locked cargo-nextest`), one at a time,

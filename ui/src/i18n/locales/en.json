@@ -674,6 +674,19 @@
     "default": "default",
     "defaultRoute": "Default route",
     "noRoutes": "No storage routes configured.",
+    "storageError": {
+      "forbidden": "Access denied to the storage role or bucket",
+      "credentials": "The Broker's credentials are missing, invalid or expired",
+      "timeout": "Storage didn't answer in time",
+      "network": "Storage couldn't be reached",
+      "configuration": "The storage route's settings were rejected",
+      "invalid_metadata": "A project's Hub metadata is invalid",
+      "unavailable": "Storage answered with an error"
+    },
+    "storageStage": {
+      "assume_role": "while assuming the role",
+      "read": "while reading the bucket"
+    },
     "embeddings": "Embeddings",
     "rerank": "Rerank",
     "localModel": "on this server",

@@ -674,6 +674,19 @@
     "default": "padrão",
     "defaultRoute": "Rota padrão",
     "noRoutes": "Nenhuma rota de armazenamento configurada.",
+    "storageError": {
+      "forbidden": "Acesso negado à role ou ao bucket de armazenamento",
+      "credentials": "As credenciais do Broker estão ausentes, inválidas ou expiradas",
+      "timeout": "O armazenamento não respondeu a tempo",
+      "network": "Não foi possível alcançar o armazenamento",
+      "configuration": "As configurações da rota de armazenamento foram recusadas",
+      "invalid_metadata": "Os metadados do Hub de um projeto são inválidos",
+      "unavailable": "O armazenamento respondeu com erro"
+    },
+    "storageStage": {
+      "assume_role": "ao assumir a role",
+      "read": "ao ler o bucket"
+    },
     "embeddings": "Embeddings",
     "rerank": "Rerank",
     "localModel": "neste servidor",

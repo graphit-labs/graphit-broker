@@ -1,5 +1,7 @@
 //! Server-owned storage credentials derived from actual SQL storage admission.
 mod aws;
+mod fault;
+pub use fault::{FaultKind, FaultStage, StorageFault};
 mod issued;
 pub use aws::{
     AwsCredentialSource, AwsEndpointTransport, AwsStorageIssuer, AwsStorageRoute,

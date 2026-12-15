@@ -1,22 +1,30 @@
-use crate::issued::{IssuedStorageCredentials, StorageIssueError};
-use aws_config::{retry::RetryConfig, timeout::TimeoutConfig};
+use crate::{
+    fault::{CATALOG_CREDENTIALS, FaultKind, FaultStage, StorageFault},
+    issued::{IssuedStorageCredentials, StorageIssueError},
+};
+use aws_config::{SdkConfig, retry::RetryConfig, timeout::TimeoutConfig};
 use aws_sdk_sts::{
     Client,
-    config::{BehaviorVersion, Credentials, ProvideCredentials, Region},
-    error::ProvideErrorMetadata,
+    config::{BehaviorVersion, Credentials, ProvideCredentials, Region, SharedCredentialsProvider},
+    operation::assume_role::builders::AssumeRoleFluentBuilder,
     primitives::DateTimeFormat,
 };
+use aws_smithy_async::{rt::sleep::default_async_sleep, time::SharedTimeSource};
+use aws_smithy_runtime::expiring_cache::ExpiringCache;
 use broker_control::{StorageGrant, StorageOperation};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::OnceCell;
 use url::{Host, Url};
 use zeroize::Zeroizing;
+/// How long before its session expires the catalog asks STS for the next one.
+const CATALOG_REFRESH: Duration = Duration::from_secs(300);
 const OPERATIONS: [StorageOperation; 4] = [
     StorageOperation::Read,
     StorageOperation::Write,
@@ -168,6 +176,77 @@ impl AwsStorageRoute {
             catalog: OnceCell::new(),
         })
     }
+    /// The route's base identity, which only assumes `role_arn`: the configured pair, or the
+    /// SDK default chain (task role, instance profile, environment), loaded once.
+    async fn base_credentials(&self) -> Result<SharedCredentialsProvider, StorageIssueError> {
+        let cfg = &self.config;
+        match &cfg.credential_source {
+            AwsCredentialSource::StaticPair(pair) => {
+                Ok(SharedCredentialsProvider::new(Credentials::new(
+                    pair.key.as_str(),
+                    pair.secret.as_str(),
+                    None,
+                    None,
+                    "broker-static-pair",
+                )))
+            }
+            AwsCredentialSource::DefaultChain => self
+                .sdk
+                .get_or_init(|| {
+                    aws_config::defaults(BehaviorVersion::v2026_01_12())
+                        .region(Region::new(cfg.region.clone()))
+                        .load()
+                })
+                .await
+                .credentials_provider()
+                .ok_or(StorageIssueError::Provider),
+        }
+    }
+    /// STS settings for assuming `role_arn`, shared by client issuance and the catalog: the
+    /// route's region, endpoint and the given base identity and timeout. Nothing comes from
+    /// the environment or profiles, so neither can redirect the role's endpoint.
+    fn sts_config(&self, credentials: SharedCredentialsProvider, timeout: Duration) -> SdkConfig {
+        let cfg = &self.config;
+        let mut builder = SdkConfig::builder()
+            .behavior_version(BehaviorVersion::v2026_01_12())
+            .region(Region::new(cfg.region.clone()))
+            .credentials_provider(credentials)
+            .retry_config(RetryConfig::standard())
+            .timeout_config(
+                TimeoutConfig::builder()
+                    .operation_timeout(timeout)
+                    .operation_attempt_timeout(timeout)
+                    .connect_timeout(timeout)
+                    .build(),
+            )
+            .time_source(SharedTimeSource::default());
+        builder.set_sleep_impl(default_async_sleep());
+        builder.set_endpoint_url(
+            cfg.sts_endpoint
+                .as_ref()
+                .or(cfg.s3_endpoint.as_ref())
+                .cloned(),
+        );
+        builder.build()
+    }
+    /// The AssumeRole request on `role_arn`, as client issuance and the catalog both send it.
+    fn assume_role(
+        &self,
+        sts: &SdkConfig,
+        session_name: String,
+        policy: String,
+    ) -> Result<AssumeRoleFluentBuilder, StorageIssueError> {
+        let cfg = &self.config;
+        Ok(Client::new(sts)
+            .assume_role()
+            .role_arn(&cfg.role_arn)
+            .role_session_name(session_name)
+            .duration_seconds(
+                i32::try_from(cfg.session_duration.as_secs())
+                    .map_err(|_| StorageIssueError::InvalidConfiguration)?,
+            )
+            .policy(policy))
+    }
 }
 pub struct AwsStorageIssuer {
     routes: BTreeMap<String, AwsStorageRoute>,
@@ -239,80 +318,27 @@ impl AwsStorageIssuer {
             grant.check()?;
             let network = tokio::time::timeout_at(end.into(), async {
                 let cfg = &route.config;
-                let mut builder = match &cfg.credential_source {
-                    AwsCredentialSource::DefaultChain => {
-                        let shared = route
-                            .sdk
-                            .get_or_try_init(|| async {
-                                let value = aws_config::defaults(BehaviorVersion::v2026_01_12())
-                                    .region(Region::new(cfg.region.clone()))
-                                    .load()
-                                    .await;
-                                Ok::<_, StorageIssueError>(value)
-                            })
-                            .await?;
-                        grant.check()?;
-                        let provider = shared
-                            .credentials_provider()
-                            .ok_or(StorageIssueError::Provider)?;
-                        let credentials = provider
-                            .provide_credentials()
-                            .await
-                            .map_err(|_| StorageIssueError::Provider)?;
-                        grant.check()?;
-                        aws_sdk_sts::Config::from(shared)
-                            .to_builder()
-                            .credentials_provider(credentials)
-                    }
-                    AwsCredentialSource::StaticPair(pair) => aws_sdk_sts::Config::builder()
-                        .behavior_version(BehaviorVersion::v2026_01_12())
-                        .region(Region::new(cfg.region.clone()))
-                        .credentials_provider(Credentials::new(
-                            pair.key.as_str(),
-                            pair.secret.as_str(),
-                            None,
-                            None,
-                            "broker-static-pair",
-                        ))
-                        .retry_config(RetryConfig::standard()),
-                };
+                // The base identity is resolved once per issuance, inside its deadline.
+                let base = route
+                    .base_credentials()
+                    .await?
+                    .provide_credentials()
+                    .await
+                    .map_err(|_| StorageIssueError::Provider)?;
+                grant.check()?;
                 let remaining = end
                     .checked_duration_since(Instant::now())
                     .ok_or(StorageIssueError::Deadline)?;
-                builder = builder.timeout_config(
-                    TimeoutConfig::builder()
-                        .operation_timeout(remaining)
-                        .operation_attempt_timeout(remaining)
-                        .connect_timeout(remaining)
-                        .build(),
-                );
-                // Only server route fields select the actual Role STS endpoint.
-                // The SDK credential chain and retry configuration remain separate.
-                apply_route_endpoint(cfg, &mut builder);
+                let sts = route.sts_config(SharedCredentialsProvider::new(base), remaining);
                 grant.check()?;
-                let output = Client::from_conf(builder.build())
-                    .assume_role()
-                    .role_arn(&cfg.role_arn)
-                    .role_session_name(name)
-                    .duration_seconds(
-                        i32::try_from(cfg.session_duration.as_secs())
-                            .map_err(|_| StorageIssueError::InvalidConfiguration)?,
-                    )
-                    .policy(policy)
+                let output = route
+                    .assume_role(&sts, name, policy)?
                     .send()
                     .await
-                    .map_err(|e| {
-                        if matches!(&e, aws_sdk_sts::error::SdkError::TimeoutError(_)) {
-                            return StorageIssueError::Deadline;
-                        }
-                        if e.as_service_error()
-                            .and_then(|s| s.code())
-                            .is_some_and(|s| matches!(s, "AccessDenied" | "AccessDeniedException"))
-                        {
-                            StorageIssueError::Forbidden
-                        } else {
-                            StorageIssueError::Sdk
-                        }
+                    .map_err(|e| match StorageFault::assume_role(&e).kind {
+                        FaultKind::Timeout => StorageIssueError::Deadline,
+                        FaultKind::Forbidden => StorageIssueError::Forbidden,
+                        _ => StorageIssueError::Sdk,
                     })?;
                 grant.check()?;
                 let credentials = output
@@ -330,14 +356,6 @@ impl AwsStorageIssuer {
         }
         result
     }
-}
-fn apply_route_endpoint(cfg: &AwsStorageRouteConfig, builder: &mut aws_sdk_sts::config::Builder) {
-    builder.set_endpoint_url(
-        cfg.sts_endpoint
-            .as_ref()
-            .or(cfg.s3_endpoint.as_ref())
-            .cloned(),
-    );
 }
 fn session_name(base: &str, subject: &str) -> String {
     let hash = Sha256::digest(subject.as_bytes());
@@ -479,7 +497,28 @@ fn validated_credentials_expiry(
         .map_err(|_| StorageIssueError::InvalidResponse)?;
     Ok((expiry, expires_at))
 }
+/// The catalog's session policy: list and read under the route's base prefix, nothing else.
+fn catalog_policy(cfg: &AwsStorageRouteConfig) -> Result<String, StorageIssueError> {
+    let bucket = format!("arn:aws:s3:::{}", cfg.bucket);
+    let objects = format!("{}/*", cfg.base_prefix);
+    let bytes = serde_json::to_vec(&json!({"Version":"2012-10-17","Statement":[
+        {"Effect":"Allow","Action":["s3:ListBucket"],"Resource":[&bucket],"Condition":{"StringLike":{"s3:prefix":[&objects]}}},
+        {"Effect":"Allow","Action":["s3:GetObject"],"Resource":[format!("{bucket}/{objects}")]},
+    ]}))
+    .map_err(|_| StorageIssueError::InvalidConfiguration)?;
+    if bytes.len() > 2048 {
+        return Err(StorageIssueError::PolicyTooLarge);
+    }
+    String::from_utf8(bytes).map_err(|_| StorageIssueError::InvalidConfiguration)
+}
+/// The catalog's role session name: the route's session name with `-catalog`, within 64 bytes.
+fn catalog_session_name(base: &str) -> String {
+    let base = base.trim().trim_matches(['-', '_']);
+    format!("{}-catalog", &base[..base.len().min(56)])
+}
 impl AwsStorageIssuer {
+    /// The route's read-only catalog store. It reads with `role_arn`'s sessions, never with
+    /// the base identity, so that identity needs only `sts:AssumeRole` on the role.
     pub(crate) async fn catalog(
         &self,
         route: &str,
@@ -491,39 +530,26 @@ impl AwsStorageIssuer {
         let store = route
             .catalog
             .get_or_try_init(|| async {
-                use object_store::aws::{AmazonS3Builder, AwsCredential};
+                use object_store::{ClientOptions, RetryConfig, aws::AmazonS3Builder};
                 let cfg = &route.config;
-                let provider: object_store::aws::AwsCredentialProvider =
-                    match &cfg.credential_source {
-                        AwsCredentialSource::StaticPair(pair) => std::sync::Arc::new(
-                            object_store::StaticCredentialProvider::new(AwsCredential {
-                                key_id: pair.key.to_string(),
-                                secret_key: pair.secret.to_string(),
-                                token: None,
-                            }),
-                        ),
-                        AwsCredentialSource::DefaultChain => {
-                            let sdk = route
-                                .sdk
-                                .get_or_try_init(|| async {
-                                    Ok::<_, StorageIssueError>(
-                                        aws_config::defaults(BehaviorVersion::v2026_01_12())
-                                            .region(Region::new(cfg.region.clone()))
-                                            .load()
-                                            .await,
-                                    )
-                                })
-                                .await?;
-                            std::sync::Arc::new(CatalogCredentials(
-                                sdk.credentials_provider()
-                                    .ok_or(StorageIssueError::Provider)?,
-                            ))
-                        }
-                    };
+                let sts = route.sts_config(route.base_credentials().await?, self.timeout);
+                let request = route.assume_role(
+                    &sts,
+                    catalog_session_name(&cfg.session_name),
+                    catalog_policy(cfg)?,
+                )?;
                 let mut builder = AmazonS3Builder::new()
                     .with_bucket_name(&cfg.bucket)
                     .with_region(&cfg.region)
-                    .with_credentials(provider);
+                    .with_credentials(Arc::new(CatalogCredentials {
+                        request,
+                        sessions: ExpiringCache::new(CATALOG_REFRESH),
+                    }))
+                    .with_client_options(ClientOptions::new().with_timeout(self.timeout))
+                    .with_retry(RetryConfig {
+                        retry_timeout: self.timeout,
+                        ..RetryConfig::default()
+                    });
                 if let Some(endpoint) = &cfg.s3_endpoint {
                     builder = builder
                         .with_endpoint(endpoint)
@@ -538,7 +564,14 @@ impl AwsStorageIssuer {
         Ok((store, &route.config.base_prefix))
     }
 }
-struct CatalogCredentials(aws_sdk_sts::config::SharedCredentialsProvider);
+/// The role's sessions for the catalog, from the same AssumeRole request client issuance
+/// sends, kept in the SDK's expiring cache until [`CATALOG_REFRESH`] before they expire.
+/// (The SDK's `AssumeRoleProvider` refuses S3-compatible STS answers such as MinIO's, whose
+/// assumed-role user has no ARN.)
+struct CatalogCredentials {
+    request: AssumeRoleFluentBuilder,
+    sessions: ExpiringCache<Arc<object_store::aws::AwsCredential>, StorageFault>,
+}
 impl fmt::Debug for CatalogCredentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("CatalogCredentials([REDACTED])")
@@ -547,20 +580,37 @@ impl fmt::Debug for CatalogCredentials {
 #[async_trait::async_trait]
 impl object_store::CredentialProvider for CatalogCredentials {
     type Credential = object_store::aws::AwsCredential;
-    async fn get_credential(&self) -> object_store::Result<std::sync::Arc<Self::Credential>> {
-        let credentials =
-            self.0
-                .provide_credentials()
-                .await
-                .map_err(|e| object_store::Error::Generic {
-                    store: "Hub catalog credentials",
-                    source: Box::new(e),
-                })?;
-        Ok(std::sync::Arc::new(object_store::aws::AwsCredential {
-            key_id: credentials.access_key_id().to_owned(),
-            secret_key: credentials.secret_access_key().to_owned(),
-            token: credentials.session_token().map(str::to_owned),
-        }))
+    async fn get_credential(&self) -> object_store::Result<Arc<Self::Credential>> {
+        if let Some(session) = self
+            .sessions
+            .yield_or_clear_if_expired(SystemTime::now())
+            .await
+        {
+            return Ok(session);
+        }
+        self.sessions
+            .get_or_load(|| async {
+                let output = self
+                    .request
+                    .clone()
+                    .send()
+                    .await
+                    .map_err(|e| StorageFault::assume_role(&e))?;
+                let invalid = || StorageFault::new(FaultKind::Unavailable, FaultStage::AssumeRole);
+                let session = output.credentials().ok_or_else(invalid)?;
+                let (expiry, _) = validated_credentials_expiry(session).map_err(|_| invalid())?;
+                let credential = object_store::aws::AwsCredential {
+                    key_id: session.access_key_id().to_owned(),
+                    secret_key: session.secret_access_key().to_owned(),
+                    token: Some(session.session_token().to_owned()),
+                };
+                Ok((Arc::new(credential), expiry))
+            })
+            .await
+            .map_err(|fault| object_store::Error::Generic {
+                store: CATALOG_CREDENTIALS,
+                source: Box::new(fault),
+            })
     }
 }
 
@@ -788,6 +838,25 @@ mod tests {
         );
     }
     #[test]
+    fn catalog_session_reads_only_under_the_base_prefix() {
+        let cfg = config();
+        let value: serde_json::Value =
+            serde_json::from_str(&catalog_policy(&cfg).unwrap()).unwrap();
+        assert_eq!(
+            value["Statement"],
+            json!([
+                {"Effect":"Allow","Action":["s3:ListBucket"],"Resource":["arn:aws:s3:::bucket"],
+                 "Condition":{"StringLike":{"s3:prefix":["tenant/*"]}}},
+                {"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::bucket/tenant/*"]},
+            ])
+        );
+        assert_eq!(
+            catalog_session_name("graphit-broker"),
+            "graphit-broker-catalog"
+        );
+        assert_eq!(catalog_session_name(&"x".repeat(64)).len(), 64);
+    }
+    #[test]
     fn sdk_credential_data_requires_complete_fields_and_future_utc() {
         // SDK DATA validation only; this creates no Broker grant or network proof.
         let future = SystemTime::now() + Duration::from_secs(3600);
@@ -831,22 +900,21 @@ mod tests {
             return;
         }
         // SDK model/transport regression only: no Broker proof or STS response is fabricated.
-        let shared = aws_config::defaults(BehaviorVersion::v2026_01_12())
-            .region(Region::new("us-east-1"))
-            .credentials_provider(Credentials::new(
+        // The settings issuance and the catalog share, under this child's environment or profile.
+        let route = AwsStorageRoute::new(config()).unwrap();
+        let sts = route.sts_config(
+            SharedCredentialsProvider::new(Credentials::new(
                 "synthetic-model-key",
                 "synthetic-model-secret",
                 None,
                 None,
                 "fixture-model",
-            ))
-            .load()
-            .await;
-        let mut builder = aws_sdk_sts::Config::from(&shared).to_builder();
-        apply_route_endpoint(&config(), &mut builder);
+            )),
+            Duration::from_secs(5),
+        );
         let observed = std::sync::Arc::new(std::sync::Mutex::new(None));
         let capture = observed.clone();
-        let result = Client::from_conf(builder.build())
+        let result = Client::new(&sts)
             .assume_role()
             .role_arn("arn:aws:iam::123456789012:role/fixture")
             .role_session_name("fixture-model")
