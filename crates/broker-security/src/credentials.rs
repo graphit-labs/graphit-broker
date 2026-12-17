@@ -311,6 +311,11 @@ impl CredentialDigester {
         )
     }
 
+    /// The cipher of people's AI provider keys, under its own key derived from the pepper.
+    pub fn ai_keys(&self) -> Result<crate::AiKeyProtector, crate::AiKeyError> {
+        crate::AiKeyProtector::new(&self.pepper)
+    }
+
     fn validate_recovery(&self, subject: &[u8], code: &[u8]) -> Result<(), CredentialError> {
         validate(subject, self.limits.subject)?;
         validate(code, self.limits.recovery)

@@ -36,8 +36,9 @@ missing directories with mode `0700` and the database with `0600`, and leaves ex
 permissions alone.
 
 What is never stored: raw passwords, raw tokens or codes (only keyed hashes), the
-configuration file, the pepper, or provider and storage secrets. The embeddings cache stores
-vectors keyed by a SHA-256 of the input, never the input text.
+configuration file, the pepper, or provider and storage secrets. Repository secrets and people's
+AI keys are in it, encrypted under the pepper: keep backups and the pepper apart. The embeddings
+cache stores vectors keyed by a SHA-256 of the input, never the input text.
 
 ## Deployment checklist
 
@@ -122,7 +123,7 @@ and check a storage or AI request before scaling out.
 | Secret | How to rotate | Effect |
 |---|---|---|
 | Signing key (`auth.pkcs8_file`, `kid`) | Replace the file and `kid`, restart | Existing access tokens stop verifying; clients sign in again |
-| Pepper (`auth.pepper`) | Change it, restart | Invalidates every local password, MFA secret, session, token and service credential, and makes repository webhook secrets unreadable (rotate each in **Repositories**). Treat it as a full reset |
+| Pepper (`auth.pepper`) | Change it, restart | Invalidates every local password, MFA secret, session, token and service credential, and makes repository webhook secrets (rotate each in **Repositories**) and people's saved AI keys (each person saves theirs again) unreadable. Treat it as a full reset |
 | A repository's webhook secret | **Repositories**, **Rotate webhook secret**, then update the Git host | Deliveries signed with the old secret are refused at once |
 | An indexing worker's credential | Issue a new token for its service identity, replace the worker's secret file, restart it, revoke the old token | Running jobs finish or are requeued |
 | Database password, provider API keys, IdP client secrets | Change in the secret manager, restart | None for users |

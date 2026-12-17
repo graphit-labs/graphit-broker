@@ -5,7 +5,7 @@ import { hasProblems, MAX_ENTRIES, problems } from '@/features/artifacts/validat
 import { mockScenario, mockUser, setMockUser } from './control'
 import { callerFor, callerOf, evaluate } from './evaluate'
 import * as f from './fixtures'
-import { meshFor, meshSystem } from './mesh'
+import { meshCompareOf, meshFor, meshHistoryOf, meshSearchOf, meshSystem } from './mesh'
 
 /*
  * Mock Broker for development and tests. Paths, bodies, status codes and shapes follow the
@@ -768,10 +768,11 @@ export const handlers = [
   http.get(
     `${API}/mesh`,
     admin('projects.read', (request) => {
-      const version = new URL(request.url).searchParams.get('version') ?? 'default'
+      const params = new URL(request.url).searchParams
+      const version = params.get('version') ?? 'default'
       if (version !== 'default' && version !== 'all') return fail(400, 'invalid_query', 'invalid query')
       if (isEmpty()) return HttpResponse.json({ format: 'graphit.mesh.graph/v2', scope: 'broker', systems: [], edges: [] })
-      return HttpResponse.json(meshFor(meshReadable(), version))
+      return HttpResponse.json(meshFor(meshReadable(), version, params.get('at')))
     }),
   ),
   http.get(
@@ -779,9 +780,32 @@ export const handlers = [
     admin('projects.read', (request, { id }) => {
       const readable = meshReadable()
       if (!readable(id)) return fail(403, 'admin_forbidden', 'Administrative access denied')
-      const detail = meshSystem(id, new URL(request.url).searchParams.get('version'), readable)
+      const params = new URL(request.url).searchParams
+      const detail = meshSystem(id, params.get('version'), readable, params.get('at'))
       return detail ? HttpResponse.json(detail) : fail(404, 'mesh_system_not_found', 'no such system in the mesh')
     }),
+  ),
+  http.get(
+    `${API}/mesh/projects/:id/history`,
+    admin('projects.read', (request, { id }) => {
+      if (!meshReadable()(id)) return fail(403, 'admin_forbidden', 'Administrative access denied')
+      const params = new URL(request.url).searchParams
+      const history = meshHistoryOf(id, params.get('version'), params.has('before') ? Number(params.get('before')) : null)
+      return history ? HttpResponse.json(history) : fail(404, 'mesh_system_not_found', 'no such system in the mesh')
+    }),
+  ),
+  http.get(
+    `${API}/mesh/projects/:id/compare`,
+    admin('projects.read', (request, { id }) => {
+      if (!meshReadable()(id)) return fail(403, 'admin_forbidden', 'Administrative access denied')
+      const params = new URL(request.url).searchParams
+      const comparison = meshCompareOf(id, params.get('version'), params.has('from') ? Number(params.get('from')) : null)
+      return comparison ? HttpResponse.json(comparison) : fail(404, 'mesh_revision_not_found', 'no such revision of this system')
+    }),
+  ),
+  http.get(
+    `${API}/mesh/search`,
+    admin('projects.read', (request) => HttpResponse.json(meshSearchOf(new URL(request.url).searchParams.get('q') ?? '', meshReadable()))),
   ),
   http.get(
     `${API}/indexing/workers`,

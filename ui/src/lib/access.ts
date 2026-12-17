@@ -14,6 +14,8 @@ export type S3Op = (typeof S3_OPS)[number]
 export const MODULE_READ = [...MODULES.map((m) => `${m}:read`), 'mesh:read']
 export const MODULE_WRITE = MODULES.map((m) => `${m}:write`)
 export const AI_CAPS = ['embeddings', 'rerank']
+/** For service identities of Graphit Code servers only: never part of a preset. */
+export const SERVER_CAPS = ['ai_keys']
 
 /** Every capability string the Broker checks, for the Advanced editor. */
 export const CAPABILITY_GROUPS: Array<{ id: string; caps: string[] }> = [
@@ -22,6 +24,7 @@ export const CAPABILITY_GROUPS: Array<{ id: string; caps: string[] }> = [
   { id: 'modules', caps: [...MODULE_READ, ...MODULE_WRITE] },
   { id: 'presence', caps: ['presence:read', 'presence:publish'] },
   { id: 'ai', caps: AI_CAPS },
+  { id: 'server', caps: SERVER_CAPS },
 ]
 
 export const PRESET_IDS = ['read', 'contribute', 'maintain'] as const

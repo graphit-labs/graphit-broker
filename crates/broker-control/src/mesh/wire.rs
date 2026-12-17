@@ -193,6 +193,16 @@ pub struct MeshDocument {
     #[serde(default)]
     pub dependencies: Vec<Item>,
 }
+impl MeshDocument {
+    /// Whether both record the same mesh, whatever commit and time each was read at.
+    pub fn same_mesh(&self, other: &Self) -> bool {
+        self.description == other.description
+            && self.aliases == other.aliases
+            && self.externals == other.externals
+            && self.interfaces == other.interfaces
+            && self.dependencies == other.dependencies
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -309,6 +319,9 @@ pub enum Scope {
 pub struct MeshGraph {
     pub format: String,
     pub scope: Scope,
+    /// The moment in the past this answers for; absent: the latest mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
     pub systems: Vec<SystemNode>,
     pub edges: Vec<Edge>,
 }
@@ -318,7 +331,13 @@ pub struct MeshGraph {
 pub struct SystemDetail {
     pub format: String,
     pub scope: Scope,
+    /// The moment in the past this answers for; absent: the latest mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
     pub system: SystemNode,
+    /// The revision `document` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<super::history::RevisionRef>,
     pub document: MeshDocument,
     pub inbound: Vec<Edge>,
     pub outbound: Vec<Edge>,
@@ -338,6 +357,9 @@ pub struct ImpactEntry {
 pub struct Impact {
     pub format: String,
     pub scope: Scope,
+    /// The moment in the past this answers for; absent: the latest mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
     pub origin: Endpoint,
     pub kind: Kind,
     pub identity: String,

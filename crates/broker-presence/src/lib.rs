@@ -1,5 +1,6 @@
 //! The Broker's HTTP routes over one shared [`broker_control::Control`]. The server mounts
 //! [`app`]; the per-group routers stay public for tests that serve one group.
+mod ai_keys;
 mod app;
 pub use app::{AdminHttp, HttpConfig, OidcHttp, PresenceHttp, StorageHttp, app};
 mod http;
@@ -15,8 +16,8 @@ mod required_artifacts;
 pub use required_artifacts::required_artifacts_router;
 mod admin;
 pub use admin::{
-    AdminCatalog, AdminCookieHttpConfig, AdminHttpConfig, AdminPlatform, admin_cookie_header,
-    admin_router,
+    AdminCatalog, AdminCookieHttpConfig, AdminHttpConfig, AdminMesh, AdminPlatform,
+    admin_cookie_header, admin_router,
 };
 mod admin_upstream_login;
 pub use admin_upstream_login::{
@@ -60,6 +61,7 @@ pub use project_authorization::{
 };
 
 mod identity;
+pub use ai_keys::{AiKeysHttpConfig, USER_TOKEN, ai_keys_router};
 pub use identity::{IdentityHttpConfig, identity_router};
 mod mesh;
 pub use mesh::{HubMeshCatalog, MeshHttp, MeshHttpConfig, mesh_router};

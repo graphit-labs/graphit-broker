@@ -115,10 +115,19 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
         },
     )?
     .reset_fallback();
+    let ai_keys = crate::ai_keys_router(
+        control.clone(),
+        crate::AiKeysHttpConfig {
+            audience: storage.credentials.audience.clone(),
+            request_timeout: storage.credentials.request_timeout,
+        },
+    )?
+    .reset_fallback();
     let mut app =
         crate::storage_credentials_router(control.clone(), storage.service, storage.credentials)?
             .merge(catalog)
             .merge(identity)
+            .merge(ai_keys)
             .merge(crate::upstream_login_router(
                 control.clone(),
                 upstream_login,

@@ -46,6 +46,9 @@ pub mod admin_errors {
     };
 }
 
+mod ai_keys;
+pub use ai_keys::{AI_KEY_MAX_BYTES, AiKeyOwner, AiKeySecret, AiKeyView};
+
 mod model_admission;
 pub use model_admission::{ModelAdmission, ModelKind};
 mod embedding_cache;

@@ -197,8 +197,9 @@ The console uses this API; scripts can call it too. Authenticate with the consol
 | `GET session` | `session.read` | Current identity, roles and CSRF token |
 | `GET login-options` | none | Sign-in methods offered |
 | `GET projects` | `projects.read` | Projects the caller's grants cover, with Hub names |
-| `GET mesh?version=default\|all&kind=K` | `projects.read` | The service mesh graph (`graphit.mesh.graph/v2`); with `grants.read` every system, otherwise systems without the caller's own `mesh:read` are anonymous. `404 capability_disabled` without storage |
-| `GET mesh/projects/{project_id}?version=V` | `projects.read` | One system version (`graphit.mesh.system/v2`) the caller may read |
+| `GET mesh?version=default\|all&kind=K&at=T` | `projects.read` | The service mesh graph (`graphit.mesh.graph/v2`); with `grants.read` every system, otherwise systems without the caller's own `mesh:read` are anonymous. `404 capability_disabled` without storage |
+| `GET mesh/projects/{project_id}?version=V&at=T\|revision=N` | `projects.read` | One system version (`graphit.mesh.system/v2`) the caller may read |
+| `GET mesh/projects/{project_id}/history`, `GET mesh/projects/{project_id}/compare`, `GET mesh/search?q=TEXT` | `projects.read` | The mesh's [history](api.md#service-mesh) of the systems the caller may read |
 | `GET config` | `configuration.read` | Redacted configuration |
 | `GET status` | `configuration.read` | Health, version, uptime, counts and recent changes; a failing `storage` carries `error` and `stage` ([storage permissions](authorization.md#storage-permissions)) |
 | `GET grants` | `grants.read` | All grants, plus `projects`: every Hub project and every project a grant names, with names |

@@ -30,6 +30,7 @@ use zeroize::Zeroizing;
 
 mod indexing;
 mod mesh;
+pub use mesh::AdminMesh;
 mod platform;
 pub use platform::{AdminCatalog, AdminPlatform};
 
@@ -57,7 +58,7 @@ pub struct AdminHttpConfig {
     /// Repository indexing; without it the repository routes are not served.
     pub indexing: Option<Arc<broker_control::Indexing>>,
     /// The service mesh; without it the mesh routes answer `capability_disabled`.
-    pub mesh: Option<Arc<broker_control::Mesh>>,
+    pub mesh: Option<AdminMesh>,
 }
 broker_security::redacted!(AdminHttpConfig);
 impl AdminHttpConfig {

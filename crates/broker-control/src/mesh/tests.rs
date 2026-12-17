@@ -80,6 +80,7 @@ fn snapshot_of(inputs: &[SystemInput]) -> Snapshot {
     Snapshot {
         systems: resolution.systems,
         edges: resolution.edges,
+        as_of: None,
     }
 }
 
@@ -561,7 +562,7 @@ fn details_list_inbound_and_outbound_edges() {
     let all = |_: &str| true;
     let payments = snapshot.system(PAYMENTS).unwrap().clone();
     let main = document(PAYMENTS, "payments", "main", json!({"description": "Pays"}));
-    let detail = snapshot.detail(&all, &payments, main);
+    let detail = snapshot.detail(&all, &payments, main, None);
     assert_eq!(detail.system.description.as_deref(), Some("Pays"));
     assert!(detail.system.mapped);
     assert_eq!(detail.outbound.len(), 3);
@@ -569,7 +570,7 @@ fn details_list_inbound_and_outbound_edges() {
     assert_eq!(detail.inbound.len(), 2);
     assert_eq!(detail.inbound[0].note.as_deref(), Some("checkout"));
     let v2 = stamped(PAYMENTS, "payments", "v2", 2, json!({}));
-    let detail = snapshot.detail(&all, &payments, v2);
+    let detail = snapshot.detail(&all, &payments, v2, None);
     assert_eq!(detail.system.version.as_deref(), Some("v2"));
     assert_eq!(
         detail.system.updated_at.as_deref(),
@@ -728,4 +729,70 @@ fn documents_are_validated() {
     assert_eq!(EdgeStatus::parse("drift"), Some(EdgeStatus::Drift));
     assert_eq!(EdgeStatus::parse("ambiguous"), None);
     let _: MeshDocument = serde_json::from_value(good).unwrap();
+}
+
+#[test]
+fn history_compares_and_searches_like_graphit_code() {
+    use super::history::{ChangeKind, Part, RevisionRef, Timeline, compare, parse_moment, search};
+    use super::wire::Scope;
+    let version = |body: Value| {
+        system(ORDERS, "orders", vec![("main", 1, body)])
+            .versions
+            .remove(0)
+            .document
+    };
+    let first = version(json!({"interfaces": [serves("http", "GET /orders/{}")],
+        "dependencies": [calls("http", "POST /pay", json!({"project": PAYMENTS, "name": "payments"}))]}));
+    let second = version(json!({"description": "Orders API", "interfaces": [
+        {"kind": "http", "identity": "GET /orders/{}", "role": "serves", "note": "cached"}]}));
+    let changes = compare(Some(&first), Some(&second));
+    assert_eq!(
+        changes
+            .iter()
+            .map(|c| (c.change, c.part, c.identity.as_str(), c.fields.join(",")))
+            .collect::<Vec<_>>(),
+        [
+            (ChangeKind::Added, Part::Description, "", String::new()),
+            (
+                ChangeKind::Changed,
+                Part::Interface,
+                "GET /orders/{}",
+                "note".to_owned()
+            ),
+            (
+                ChangeKind::Removed,
+                Part::Dependency,
+                "POST /pay",
+                String::new()
+            ),
+        ]
+    );
+    let at = |revision: u64| RevisionRef {
+        revision,
+        recorded_at: format!("2026-12-0{revision}T00:00:00.000000Z"),
+    };
+    let timeline = [Timeline {
+        system: first.project.clone(),
+        version: "main".into(),
+        revisions: vec![(at(1), compare(None, Some(&first))), (at(2), changes)],
+    }];
+    let found = search(Scope::Broker, &timeline, "payments", None, 10);
+    assert_eq!(found.total, 1);
+    assert_eq!(
+        (found.hits[0].current, &found.hits[0].removed),
+        (false, &Some(at(2)))
+    );
+    assert!(
+        search(
+            Scope::Broker,
+            &timeline,
+            "get /orders/:id",
+            Some(Kind::Http),
+            10
+        )
+        .hits[0]
+            .current
+    );
+    assert_eq!(parse_moment("2026-12-17"), Some(1_797_551_999_999_999));
+    assert_eq!(parse_moment("later"), None);
 }

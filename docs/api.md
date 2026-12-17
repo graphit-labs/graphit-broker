@@ -44,9 +44,13 @@ include tokens, provider responses or secrets.
 | POST | `/v1/s3/credentials` | `storage` | Temporary S3 credentials |
 | GET | `/v1/hub/catalog/projects` | `storage` | Projects visible to the caller |
 | PUT | `/v1/mesh/projects/{project_id}?version=` | `storage` | An indexing worker pushes a project version's mesh document |
-| GET | `/v1/mesh`, `/v1/mesh/projects/{project_id}`, `/v1/mesh/impact` | `storage` | The resolved service mesh, a system, the impact of changing an interface |
+| GET | `/v1/mesh`, `/v1/mesh/projects/{project_id}`, `/v1/mesh/impact` | `storage` | The resolved service mesh, a system, the impact of changing an interface; now or at a past moment |
+| GET | `/v1/mesh/projects/{project_id}/history`, `/v1/mesh/projects/{project_id}/compare`, `/v1/mesh/search` | `storage` | A system's revisions, what changed between two, a search over every revision |
 | GET | `/v1/identity` | always | Who the bearer names: checks a service credential |
 | POST | `/v1/project/access/authorize` | `project_access` | Check one project permission |
+| GET | `/v1/ai-keys` | always | The AI provider keys a person saved, without the keys |
+| PUT, DELETE | `/v1/ai-keys/{provider}` | always | Save or remove one |
+| GET | `/v1/ai-key-secrets` | always | The keys themselves, for one agent run |
 | POST | `/v1/embeddings` | `services.embeddings` | Embeddings |
 | POST | `/v1/rerank` | `services.rerank` | Rerank |
 | PUT | `/v1/instances/{id}/inventory` | `presence` | Register an instance's inventory |
@@ -162,9 +166,12 @@ write the mesh.
 | Method and path | Needs |
 |---|---|
 | `PUT /v1/mesh/projects/{project_id}?version=V` | The indexing worker's credential (`indexing:work`, as for `/v1/indexing/workers/{worker}`) holding the lease of branch `V`'s index job in the repository pinned to the project; the project active in the Hub catalogue |
-| `GET /v1/mesh?version=default\|all&kind=K` | an authenticated caller; systems without `mesh:read` are anonymous |
-| `GET /v1/mesh/projects/{project_id}?version=V` | `mesh:read` on the project |
-| `GET /v1/mesh/impact?project=P&version=V&kind=K&identity=I&depth=D` | `mesh:read` on the project |
+| `GET /v1/mesh?version=default\|all&kind=K&at=T` | an authenticated caller; systems without `mesh:read` are anonymous |
+| `GET /v1/mesh/projects/{project_id}?version=V&at=T\|revision=N` | `mesh:read` on the project |
+| `GET /v1/mesh/impact?project=P&version=V&kind=K&identity=I&depth=D&at=T\|revision=N` | `mesh:read` on the project |
+| `GET /v1/mesh/projects/{project_id}/history?version=V&before=N&limit=L` | `mesh:read` on the project |
+| `GET /v1/mesh/projects/{project_id}/compare?version=V&from=N\|at=T&to=N` | `mesh:read` on the project |
+| `GET /v1/mesh/search?q=TEXT&project=P&version=V&kind=K&limit=L` | an authenticated caller; only projects with `mesh:read` are searched |
 
 **`PUT /v1/mesh/projects/{project_id}?version=main`** stores the mesh document of a branch the
 worker indexed (at most 8 MiB), built by Graphit Code from the branch's committed
@@ -208,8 +215,9 @@ job held by a worker of this credential, in a registered repository pinned to th
 invalid_mesh_document` with `field` and `reason` (a format other than `graphit.mesh/v2`,
 `graphit.mesh/v1` included, is `format`/`unsupported`; another project or version, an
 unknown field, a bad digest, time, description, alias, outside system, role, target or
-evidence path, more than 100 000 items), `413 body_too_large`, `409 project_not_in_catalog`,
-`503 catalog_unavailable`.
+evidence path, more than 100 000 items), `413 body_too_large`,
+`503 catalog_unavailable`. A project the Hub catalogue does not list yet is accepted; it shows up
+once it is listed.
 
 There is no `DELETE`: the Broker drops a document once its branch is no longer indexed (see
 [service mesh](mesh.md#who-feeds-it-and-who-reads-it)).
@@ -308,6 +316,43 @@ consumer's evidence. `project` is an id or a name; `version` defaults to the def
 `path` lists the edge ids from the interface to the system. `400 invalid_identity` (over 4096
 bytes), `400 invalid_depth` (not a number), `403 forbidden` (by id) or `404
 mesh_system_not_found` (an unknown version, or the name of a system the caller cannot read).
+
+**The past.** `at` (an RFC 3339 time, or a date for the end of that day in UTC) and `revision`
+make the graph, a system or an impact answer for a past moment ([history](mesh.md#history)). The
+answer carries `as_of`, and a system also `revision: {"revision", "recorded_at"}` (the latest
+one's without a moment). `revision` in an impact needs the project's id. `400 invalid_query` for
+both at once, `400 invalid_time`, `404 mesh_revision_not_found` for a revision the version does
+not have.
+
+**`GET /v1/mesh/projects/{project_id}/history`** lists the revisions of one version, newest
+first, 20 by default and at most 100 (`limit`); `next` is the `before` of the next page, or null:
+
+```json
+{"format": "graphit.mesh.history/v1", "scope": "broker",
+ "system": {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "name": "orders"},
+ "version": "main", "versions": ["main", "v2"],
+ "revisions": [{"revision": 3, "recorded_at": "2026-12-17T16:20:31.402117Z", "commit": "9f1c2e7",
+   "latest": true, "added": 0, "changed": 0, "removed": 1,
+   "changes": [{"change": "removed", "part": "dependency", "kind": "http",
+     "identity": "DELETE /refunds/{}", "role": "calls",
+     "target": "01BX5ZZKBKACTAV9WEVGEMMVRZ", "name": "payments"}]}],
+ "next": null}
+```
+
+`part` is `description`, `alias`, `external`, `interface` or `dependency`; a `changed` entry
+lists in `fields` what differs. `changes` holds the first 50; the counts cover all. A revision
+with `retired: true` is where the branch left the mesh.
+
+**`GET /v1/mesh/projects/{project_id}/compare`** answers `{"format":"graphit.mesh.compare/v1",
+"scope","system","version","from","to","changes"}` with every change between two revisions: from
+`from`, or the one in force `at` a time, or the one before `to`; to `to`, or the latest.
+
+**`GET /v1/mesh/search`** answers `{"format":"graphit.mesh.search/v1","scope","query","total",
+"hits"}`, 50 hits by default and at most 200. An entry matches when it, with its system's name,
+holds every word of `q`, or is the interface `q` names (`GET /orders/:id`). A hit says whether the
+latest revision still has it (`current`), the `first` and `last` revisions that did and, when it is
+gone, the one that `removed` it.
+
 What an outage takes down (`graphit.mesh.outage/v2`) is computed by Graphit Code from this
 graph; the Broker has no outage route.
 
@@ -338,6 +383,38 @@ bearer gets `401`.
 
 Modules are `task`, `memory`, `knowledge`, `ast`, `answer`, `mesh` and `hub`. 204 with no body means
 allowed; 403 `forbidden` means no grant matches. `hub` and `mesh` accept only `read`.
+
+## People's AI keys
+
+A person who signs in to a shared Graphit Code server can save their own AI provider key
+(Anthropic, OpenAI, …); the server then runs their agents with it instead of its own. The Broker
+keeps it. Every route needs **two credentials together**:
+
+| Header | Who |
+|---|---|
+| `Authorization: Bearer gb_sc_…` | The Graphit Code server: a service identity with a grant that has `ai_keys`. A person's bearer or an indexing job token is refused |
+| `X-Graphit-User-Token: <access token>` | The person: their Broker access token (JWT), without a scheme. Their identity owns the keys |
+
+So a person's token alone, which web MCP clients also hold, cannot read a key, and the server
+alone cannot read anyone's.
+
+| Route | Answer |
+|---|---|
+| `GET /v1/ai-keys` | `{"keys":[{"provider":"anthropic","hint":"wxyz","updated_at":"…"}]}`. `hint` is the key's last 4 characters, empty for a key under 16 |
+| `PUT /v1/ai-keys/{provider}` with `{"key":"…"}` | 204; replaces the key the person had for that provider |
+| `DELETE /v1/ai-keys/{provider}` | 204, also when there was none |
+| `GET /v1/ai-key-secrets` | `{"keys":[{"provider":"anthropic","key":"…"}]}` |
+
+`provider` is a name the client chooses: lower-case letters, digits and `-`, at most 32, starting
+with a letter. A key is 1 to 4096 printable ASCII characters without spaces; a person keeps at
+most 32. Codes: `user_unauthenticated` (401, the person's token), `unauthenticated` (401, the
+server's), `forbidden` (403), `invalid_provider`, `invalid_ai_key`, `too_many_ai_keys` and
+`ai_key_unreadable` (409, the pepper changed since the key was saved: the person saves it again).
+Answers are never cached (`Cache-Control: no-store`).
+
+Keys are stored in `ai_provider_keys`, sealed with AES-256-GCM under a key derived from
+`auth.pepper` and bound to their owner and provider, so a copied row opens for nobody else.
+Deleting a local user deletes their keys.
 
 ## Embeddings
 

@@ -14,6 +14,11 @@
 //! and reconciliation recomputes the whole mesh in one transaction that first locks the
 //! `mesh_state` row, so concurrent writers (on any replica) take turns and the stored
 //! resolution always matches the stored documents.
+//!
+//! Nothing is lost when a mesh changes: every push that changes a version's mesh, and the end of
+//! its branch, adds a row to `mesh_revisions`, which is never updated or deleted. A read of the
+//! past ([`Mesh::past`]) resolves the revisions in force at that moment, on demand.
+pub mod history;
 pub mod identity;
 pub mod resolve;
 pub mod validate;
@@ -27,6 +32,10 @@ use crate::{
     flow::now_micros,
 };
 use futures_util::future::BoxFuture;
+use history::{
+    Change, Comparison, HISTORY_PAGE, History, MAX_HISTORY_PAGE, RevisionRef, RevisionSummary,
+    Timeline, compare, moment_of,
+};
 use resolve::{Hint, SystemInput, SystemSummary, VersionInput};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,7 +44,7 @@ use std::{
     time::{Duration, Instant},
 };
 use view::Snapshot;
-use wire::{Edge, External, MeshDocument};
+use wire::{Edge, External, MeshDocument, ProjectRef, Scope};
 
 /// Which projects are active in the Hub catalogue.
 pub trait MeshCatalog: Send + Sync {
@@ -97,6 +106,53 @@ static UPSERT_DOCUMENT: Sql = Sql::with_mysql(
     "INSERT INTO mesh_documents(project_id,version,commit_sha,digest,document,updated_at) \
      VALUES($1,$2,$3,$4,$5,$6) ON DUPLICATE KEY UPDATE commit_sha=VALUES(commit_sha),\
      digest=VALUES(digest),document=VALUES(document),updated_at=VALUES(updated_at)",
+);
+static INSERT_REVISION: Sql = Sql::new(
+    "INSERT INTO mesh_revisions(project_id,version,revision,recorded_at,retired,commit_sha,\
+     document,changes) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+);
+static LAST_REVISION: Sql = Sql::new(
+    "SELECT revision,recorded_at FROM mesh_revisions WHERE project_id=$1 AND version=$2 \
+     ORDER BY revision DESC LIMIT 1",
+);
+/// The document each version had at a moment: its last revision by then, unless the branch had
+/// left the mesh.
+static DOCUMENTS_AT: Sql = Sql::new(
+    "SELECT r.project_id,r.version,r.document,r.revision,r.recorded_at FROM mesh_revisions r \
+     JOIN (SELECT project_id,version,MAX(revision) AS revision FROM mesh_revisions \
+     WHERE recorded_at<=$1 GROUP BY project_id,version) m ON m.project_id=r.project_id \
+     AND m.version=r.version AND m.revision=r.revision WHERE r.retired=0 \
+     ORDER BY r.project_id,r.version",
+);
+/// A page of one version's revisions, newest first.
+static REVISIONS: Sql = Sql::new(
+    "SELECT revision,recorded_at,retired,commit_sha,document,changes FROM mesh_revisions \
+     WHERE project_id=$1 AND version=$2 AND revision<$3 ORDER BY revision DESC LIMIT $4",
+);
+static REVISION: Sql = Sql::new(
+    "SELECT revision,recorded_at,retired,commit_sha,document,changes FROM mesh_revisions \
+     WHERE project_id=$1 AND version=$2 AND revision=$3",
+);
+static REVISION_AT: Sql = Sql::new(
+    "SELECT revision,recorded_at,retired,commit_sha,document,changes FROM mesh_revisions \
+     WHERE project_id=$1 AND version=$2 AND recorded_at<=$3 ORDER BY revision DESC LIMIT 1",
+);
+static VERSIONS: Sql = Sql::new(
+    "SELECT version,MAX(recorded_at) FROM mesh_revisions WHERE project_id=$1 \
+     GROUP BY version ORDER BY version",
+);
+/// Every project with a history, its name as its last revision with a document wrote it.
+static RECORDED: Sql =
+    Sql::new("SELECT DISTINCT project_id FROM mesh_revisions ORDER BY project_id");
+/// Every change of one project, oldest first; a migrated first revision has no `changes` and is
+/// compared with nothing from its document.
+static TIMELINE: Sql = Sql::new(
+    "SELECT version,revision,recorded_at,changes,CASE WHEN changes IS NULL THEN document END \
+     FROM mesh_revisions WHERE project_id=$1 ORDER BY version,revision",
+);
+static LAST_DOCUMENT: Sql = Sql::new(
+    "SELECT document FROM mesh_revisions WHERE project_id=$1 AND retired=0 \
+     ORDER BY recorded_at DESC LIMIT 1",
 );
 /// A live index job for the branch, leased by a worker the caller owns, in the repository
 /// pinned to the project.
@@ -161,6 +217,66 @@ fn corrupt<E>(_: E) -> Error {
 }
 fn clock() -> Result<i64, Error> {
     now_micros().map_err(|_| Error::clock())
+}
+
+/// One row of `mesh_revisions`.
+struct Revision {
+    at: RevisionRef,
+    commit: Option<String>,
+    /// `None`: the branch left the mesh here.
+    document: Option<MeshDocument>,
+    changes: Vec<Change>,
+}
+impl Revision {
+    fn of(row: &crate::db::Row) -> Result<Self, Error> {
+        let document: Option<MeshDocument> = row
+            .opt_text(4)?
+            .map(|text| serde_json::from_str(text).map_err(corrupt))
+            .transpose()?;
+        Ok(Self {
+            at: revision_ref(row, 0)?,
+            commit: row.opt_text(3)?.map(str::to_owned),
+            changes: changes(row.opt_text(5)?, document.as_ref())?,
+            document,
+        })
+    }
+    fn retired(&self) -> bool {
+        self.document.is_none()
+    }
+}
+/// A revision's number and time, in columns `index` and `index + 1`.
+fn revision_ref(row: &crate::db::Row, index: usize) -> Result<RevisionRef, Error> {
+    Ok(RevisionRef {
+        revision: u64::try_from(row.int(index)?).map_err(corrupt)?,
+        recorded_at: moment_of(row.int(index + 1)?),
+    })
+}
+fn changes(text: Option<&str>, document: Option<&MeshDocument>) -> Result<Vec<Change>, Error> {
+    match text {
+        Some(text) => serde_json::from_str(text).map_err(corrupt),
+        None => Ok(compare(None, document)),
+    }
+}
+/// A revision number as a parameter; one beyond the column's range matches no row.
+fn number(revision: u64) -> i64 {
+    i64::try_from(revision).unwrap_or(i64::MAX)
+}
+
+/// A resolution of the past with the documents it was made from.
+pub struct Past {
+    pub snapshot: Snapshot,
+    /// By project and version, with the revision each document is.
+    pub documents: BTreeMap<(String, String), (RevisionRef, MeshDocument)>,
+}
+
+/// Which side a comparison starts from.
+#[derive(Clone, Copy, Debug)]
+pub enum From {
+    Revision(u64),
+    /// The revision in force at a time (microseconds).
+    At(i64),
+    /// The revision before the newer one.
+    Previous,
 }
 
 /// The mesh store over one [`Control`]'s database. Cheap to share in an `Arc`.
@@ -234,18 +350,26 @@ impl Mesh {
                 ],
             )
             .await?;
-        let same = match previous {
-            Some(row) => {
-                let stored: MeshDocument = serde_json::from_str(row.text(0)?).map_err(corrupt)?;
-                stored == *document
-            }
-            None => false,
-        };
+        let previous: Option<MeshDocument> = previous
+            .map(|row| serde_json::from_str(row.text(0)?).map_err(corrupt))
+            .transpose()?;
+        let same = previous.as_ref() == Some(document);
         if same && !self.listing_changed(&mut tx, listing).await? {
             tx.commit().await?;
             return Ok(false);
         }
         let now = clock()?;
+        if !previous.as_ref().is_some_and(|p| p.same_mesh(document)) {
+            let key = (document.project.id.as_str(), document.version.as_str());
+            record(
+                &mut tx,
+                key,
+                previous.as_ref(),
+                Some((document, &text)),
+                now,
+            )
+            .await?;
+        }
         if !same {
             tx.exec(
                 &UPSERT_DOCUMENT,
@@ -275,7 +399,15 @@ impl Mesh {
             .await?
             .ok_or_else(|| crate::db::corrupt(()))?;
         let orphans = tx.all(&ORPHANS, &[]).await?;
+        let now = clock()?;
         for row in &orphans {
+            let key = (row.text(0)?, row.text(1)?);
+            let last = tx
+                .one(&DOCUMENT, &[key.0.into(), key.1.into()])
+                .await?
+                .ok_or_else(|| corrupt(()))?;
+            let last = serde_json::from_str(last.text(0)?).map_err(corrupt)?;
+            record(&mut tx, key, Some(&last), None, now).await?;
             tx.exec(
                 &DELETE_DOCUMENT,
                 &[row.text(0)?.into(), row.text(1)?.into()],
@@ -286,7 +418,7 @@ impl Mesh {
             tx.commit().await?;
             return Ok(false);
         }
-        recompute(&mut tx, &listing, clock()?).await?;
+        recompute(&mut tx, &listing, now).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -348,7 +480,11 @@ impl Mesh {
             .iter()
             .map(|row| serde_json::from_str::<Edge>(row.text(1)?).map_err(corrupt))
             .collect::<Result<_, _>>()?;
-        Ok(Snapshot { systems, edges })
+        Ok(Snapshot {
+            systems,
+            edges,
+            as_of: None,
+        })
     }
 
     /// One stored document.
@@ -363,6 +499,336 @@ impl Mesh {
         row.map(|row| serde_json::from_str(row.text(0)?).map_err(corrupt))
             .transpose()
     }
+
+    /// The number and time of a version's latest revision.
+    pub async fn latest_revision(
+        &self,
+        project: &str,
+        version: &str,
+    ) -> Result<Option<RevisionRef>, Error> {
+        let mut tx = self.control.db().read(self.deadline()).await?;
+        let row = tx
+            .one(&LAST_REVISION, &[project.into(), version.into()])
+            .await?;
+        tx.commit().await?;
+        row.map(|row| revision_ref(&row, 0)).transpose()
+    }
+
+    /// The mesh as it was at `at` (microseconds): the revisions in force then, resolved
+    /// together. Systems keep the name the Hub catalogue gives them now, or the one they wrote
+    /// when they have left it; `catalog` is asked about the projects only others pointed at
+    /// then, so grants decide who sees them as they do today.
+    pub async fn past(&self, catalog: &dyn MeshCatalog, at: i64) -> Result<Past, Error> {
+        let mut tx = self.control.db().read(self.deadline()).await?;
+        let rows = tx.all(&DOCUMENTS_AT, &[at.into()]).await?;
+        let current = read_systems(&mut tx).await?;
+        let recorded = tx.all(&RECORDED, &[]).await?;
+        tx.commit().await?;
+        let names: HashMap<&str, &str> = current
+            .iter()
+            .map(|s| (s.id.as_str(), s.name.as_str()))
+            .collect();
+        let mut documents = BTreeMap::new();
+        let mut inputs: Vec<SystemInput> = Vec::new();
+        for mut row in rows {
+            let id = row.take_text(0)?;
+            let version = row.take_text(1)?;
+            let document: MeshDocument = serde_json::from_str(row.text(2)?).map_err(corrupt)?;
+            let input = VersionInput {
+                version: version.clone(),
+                document: document.clone(),
+            };
+            match inputs.last_mut() {
+                Some(last) if last.id == id => last.versions.push(input),
+                _ => inputs.push(SystemInput {
+                    name: names
+                        .get(id.as_str())
+                        .map_or_else(|| document.project.name.clone(), |n| (*n).to_owned()),
+                    id: id.clone(),
+                    versions: vec![input],
+                }),
+            }
+            documents.insert((id, version), (revision_ref(&row, 3)?, document));
+        }
+        let mut resolution = resolve::resolve(&inputs);
+        let mapped: BTreeSet<&str> = inputs.iter().map(|i| i.id.as_str()).collect();
+        let targets: BTreeSet<&str> = resolution
+            .edges
+            .iter()
+            .filter_map(|e| Some(e.to.as_ref()?.system.as_str()))
+            .filter(|id| resolve::is_project_node(id) && !mapped.contains(id))
+            .collect();
+        let targets: Vec<String> = targets.into_iter().map(str::to_owned).collect();
+        let listed = match targets.is_empty() {
+            true => BTreeMap::new(),
+            false => catalog.listed(&targets).await?,
+        };
+        // A project with a history counts even when the catalogue does not list it now: its
+        // grants still decide.
+        let recorded: BTreeSet<&str> = recorded
+            .iter()
+            .map(|row| row.text(0))
+            .collect::<Result<_, _>>()?;
+        resolution.mark_unmapped(|id| {
+            listed
+                .get(id)
+                .cloned()
+                .or_else(|| recorded.contains(id).then(|| id.to_owned()))
+        });
+        Ok(Past {
+            snapshot: Snapshot {
+                systems: resolution.systems,
+                edges: resolution.edges,
+                as_of: Some(moment_of(at)),
+            },
+            documents,
+        })
+    }
+
+    /// The version a history read means when none is named: the system's default one, over every
+    /// version with a history. `None`: the project never had a mesh.
+    async fn versions(
+        tx: &mut Tx,
+        project: &str,
+        version: Option<&str>,
+    ) -> Result<Option<(String, Vec<String>)>, Error> {
+        let versions = tx
+            .all(&VERSIONS, &[project.into()])
+            .await?
+            .into_iter()
+            .map(|mut row| Ok((row.take_text(0)?, moment_of(row.int(1)?))))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let names: Vec<(&str, &str)> = versions
+            .iter()
+            .map(|(name, at)| (name.as_str(), at.as_str()))
+            .collect();
+        let chosen = match version {
+            Some(version) => names.iter().map(|(n, _)| *n).find(|n| *n == version),
+            None => resolve::default_version(&names),
+        };
+        Ok(chosen.map(|chosen| {
+            (
+                chosen.to_owned(),
+                names.iter().map(|(n, _)| (*n).to_owned()).collect(),
+            )
+        }))
+    }
+
+    /// The project as its last mesh named it.
+    async fn project(tx: &mut Tx, project: &str) -> Result<ProjectRef, Error> {
+        let row = tx.one(&LAST_DOCUMENT, &[project.into()]).await?;
+        let document: MeshDocument =
+            serde_json::from_str(row.ok_or_else(|| corrupt(()))?.text(0)?).map_err(corrupt)?;
+        Ok(document.project)
+    }
+
+    /// When a revision was recorded (microseconds), with its version; `None` when there is no
+    /// such revision.
+    pub async fn revision_time(
+        &self,
+        project: &str,
+        version: Option<&str>,
+        revision: u64,
+    ) -> Result<Option<(String, i64)>, Error> {
+        let mut tx = self.control.db().read(self.deadline()).await?;
+        let mut found = None;
+        if let Some((version, _)) = Self::versions(&mut tx, project, version).await? {
+            let row = tx
+                .one(
+                    &REVISION,
+                    &[
+                        project.into(),
+                        version.as_str().into(),
+                        number(revision).into(),
+                    ],
+                )
+                .await?;
+            found = row
+                .map(|row| Ok::<_, Error>((version, row.int(1)?)))
+                .transpose()?;
+        }
+        tx.commit().await?;
+        Ok(found)
+    }
+
+    /// A page of a system version's revisions, newest first, each with what it changed.
+    pub async fn history(
+        &self,
+        project: &str,
+        version: Option<&str>,
+        before: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<Option<History>, Error> {
+        let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, MAX_HISTORY_PAGE);
+        let mut tx = self.control.db().read(self.deadline()).await?;
+        let Some((version, versions)) = Self::versions(&mut tx, project, version).await? else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let system = Self::project(&mut tx, project).await?;
+        let latest = tx
+            .one(&LAST_REVISION, &[project.into(), version.as_str().into()])
+            .await?
+            .ok_or_else(|| corrupt(()))?;
+        let latest = revision_ref(&latest, 0)?.revision;
+        let rows = tx
+            .all(
+                &REVISIONS,
+                &[
+                    project.into(),
+                    version.as_str().into(),
+                    before.map_or(i64::MAX, number).into(),
+                    i64::try_from(limit + 1).map_err(corrupt)?.into(),
+                ],
+            )
+            .await?;
+        tx.commit().await?;
+        let more = rows.len() > limit;
+        let revisions = rows
+            .iter()
+            .take(limit)
+            .map(|row| {
+                let revision = Revision::of(row)?;
+                Ok(RevisionSummary {
+                    latest: revision.at.revision == latest,
+                    retired: revision.retired(),
+                    ..RevisionSummary::new(revision.at, revision.commit, &revision.changes)
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(Some(History {
+            format: history::HISTORY_FORMAT.to_owned(),
+            scope: Scope::Broker,
+            system,
+            version,
+            versions,
+            next: revisions.last().filter(|_| more).map(|r| r.revision),
+            revisions,
+        }))
+    }
+
+    /// What changed in a system version between two revisions; `to` defaults to the latest.
+    /// `Ok(None)`: no such system; a revision it does not have is its own error.
+    pub async fn compare(
+        &self,
+        project: &str,
+        version: Option<&str>,
+        from: From,
+        to: Option<u64>,
+    ) -> Result<Option<Comparison>, Error> {
+        let mut tx = self.control.db().read(self.deadline()).await?;
+        let Some((version, _)) = Self::versions(&mut tx, project, version).await? else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let system = Self::project(&mut tx, project).await?;
+        let key = [project.into(), version.as_str().into()];
+        let with = |last: i64| [&key[..], &[last.into()]].concat();
+        let to = match to {
+            Some(revision) => tx.one(&REVISION, &with(number(revision))).await?,
+            None => tx.one(&REVISION_AT, &with(i64::MAX)).await?,
+        };
+        let to = Revision::of(&to.ok_or_else(revision_not_found)?)?;
+        let from = match from {
+            From::Revision(revision) => tx.one(&REVISION, &with(number(revision))).await?,
+            From::At(at) => tx.one(&REVISION_AT, &with(at)).await?,
+            From::Previous => tx.one(&REVISION, &with(number(to.at.revision) - 1)).await?,
+        };
+        let from = Revision::of(&from.ok_or_else(revision_not_found)?)?;
+        tx.commit().await?;
+        Ok(Some(Comparison {
+            format: history::COMPARE_FORMAT.to_owned(),
+            scope: Scope::Broker,
+            system,
+            version,
+            changes: compare(from.document.as_ref(), to.document.as_ref()),
+            from: from.at,
+            to: to.at,
+        }))
+    }
+
+    /// Every project with a history.
+    pub async fn recorded(&self) -> Result<Vec<String>, Error> {
+        let mut tx = self.control.db().read(self.deadline()).await?;
+        let rows = tx.all(&RECORDED, &[]).await?;
+        tx.commit().await?;
+        rows.into_iter().map(|mut row| row.take_text(0)).collect()
+    }
+
+    /// The changes of each of `projects`, by version, for [`history::search`].
+    pub async fn timelines(&self, projects: &BTreeSet<String>) -> Result<Vec<Timeline>, Error> {
+        let mut tx = self.control.db().read(self.deadline()).await?;
+        let mut timelines: Vec<Timeline> = Vec::new();
+        for project in projects {
+            let rows = tx.all(&TIMELINE, &[project.into()]).await?;
+            if rows.is_empty() {
+                continue;
+            }
+            let system = Self::project(&mut tx, project).await?;
+            for mut row in rows {
+                let version = row.take_text(0)?;
+                let document = row
+                    .opt_text(4)?
+                    .map(|text| serde_json::from_str(text).map_err(corrupt))
+                    .transpose()?;
+                let revision = (
+                    revision_ref(&row, 1)?,
+                    changes(row.opt_text(3)?, document.as_ref())?,
+                );
+                match timelines.last_mut() {
+                    Some(last) if last.system.id == system.id && last.version == version => {
+                        last.revisions.push(revision);
+                    }
+                    _ => timelines.push(Timeline {
+                        system: system.clone(),
+                        version,
+                        revisions: vec![revision],
+                    }),
+                }
+            }
+        }
+        tx.commit().await?;
+        Ok(timelines)
+    }
+}
+
+fn revision_not_found() -> Error {
+    Error::not_found("mesh_revision_not_found", "no such revision of this system")
+}
+
+/// Adds the revision after `previous` (the version's current document) to its history: the
+/// pushed document and its text, or the end of the branch.
+async fn record(
+    tx: &mut Tx,
+    (project, version): (&str, &str),
+    previous: Option<&MeshDocument>,
+    document: Option<(&MeshDocument, &str)>,
+    now: i64,
+) -> Result<(), Error> {
+    let last = tx
+        .one(&LAST_REVISION, &[project.into(), version.into()])
+        .await?;
+    let (revision, recorded_at) = match last {
+        // Later than the one before even when a replica's clock is behind.
+        Some(row) => (row.int(0)? + 1, now.max(row.int(1)? + 1)),
+        None => (1, now),
+    };
+    let changes = compare(previous, document.map(|(document, _)| document));
+    tx.exec(
+        &INSERT_REVISION,
+        &[
+            project.into(),
+            version.into(),
+            revision.into(),
+            recorded_at.into(),
+            document.is_none().into(),
+            document.and_then(|(d, _)| d.commit.as_deref()).into(),
+            document.map(|(_, text)| text).into(),
+            serde_json::to_string(&changes).map_err(corrupt)?.into(),
+        ],
+    )
+    .await
+    .map(drop)
 }
 
 async fn read_systems(tx: &mut Tx) -> Result<Vec<SystemSummary>, Error> {

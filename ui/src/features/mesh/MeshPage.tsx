@@ -14,6 +14,7 @@ import { EmptyState, ErrorState } from '@/components/ui/states'
 import { errorMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import { engineOf, filterMesh, issues, KIND_TOKEN, statusCounts, systemLabel, toElements } from './elements'
+import { HistoryButton, PastBanner } from './History'
 import { MeshGraph } from './MeshGraph'
 import { KindBadge, StatusBadge } from './parts'
 import { SystemPanel } from './SystemPanel'
@@ -29,22 +30,28 @@ export function MeshPage() {
   const [kinds, setKinds] = useState<ReadonlySet<MeshKind>>(() => new Set(MESH_KINDS))
   const [statuses, setStatuses] = useState<ReadonlySet<EdgeStatus>>(() => new Set(EDGE_STATUSES))
   const [query, setQuery] = useState('')
-  const mesh = useMesh(mode)
+  // A past moment shows the whole mesh as it was then; without one, the latest.
+  const moment = params.get('at')
+  const at = moment && !Number.isNaN(Date.parse(moment)) ? moment : undefined
+  const mesh = useMesh(mode, at)
 
-  const setParam = useCallback(
-    (key: string, value: string | null) =>
+  const set = useCallback(
+    (values: Record<string, string | null>) =>
       setParams(
         (current) => {
           const next = new URLSearchParams(current)
-          if (value) next.set(key, value)
-          else next.delete(key)
+          for (const [key, value] of Object.entries(values)) {
+            if (value) next.set(key, value)
+            else next.delete(key)
+          }
           return next
         },
         { replace: true },
       ),
     [setParams],
   )
-  const select = useCallback((id: string | null) => setParam('system', id), [setParam])
+  const select = useCallback((id: string | null) => set({ system: id, branch: null }), [set])
+  const setAt = useCallback((next: string | null) => set({ at: next }), [set])
 
   const names = useMemo(() => new Map((mesh.data?.systems ?? []).map((s) => [s.id, s])), [mesh.data])
   const shown = useMemo(() => (mesh.data ? filterMesh(mesh.data, { kinds, statuses, query }) : { systems: [], edges: [] }), [mesh.data, kinds, statuses, query])
@@ -68,15 +75,22 @@ export function MeshPage() {
         </Card>
       ) : (
         <div className="grid gap-4">
+          {at && <PastBanner at={at} onLatest={() => setAt(null)} />}
           <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label={t('mesh.filters')}>
             <div className="relative min-w-48 flex-1 basis-64">
               <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-fg-subtle" />
               <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('mesh.search')} aria-label={t('mesh.search')} className="pl-8" />
             </div>
-            <Segmented value={mode} onValueChange={(v) => setParam('version', v === 'all' ? 'all' : null)} aria-label={t('mesh.version.label')}>
+            <Segmented value={mode} onValueChange={(v) => set({ version: v === 'all' ? 'all' : null })} aria-label={t('mesh.version.label')}>
               <SegmentedItem value="default">{t('mesh.version.default')}</SegmentedItem>
               <SegmentedItem value="all">{t('mesh.version.all')}</SegmentedItem>
             </Segmented>
+            <HistoryButton
+              at={at}
+              onAt={setAt}
+              // A removed entry opens its system as it was when it last had it.
+              onOpenHit={(hit) => set({ at: hit.current ? null : hit.last.recorded_at, system: hit.system.id, branch: hit.version })}
+            />
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <Chips label={t('mesh.kinds')} values={MESH_KINDS} active={kinds} onChange={setKinds} render={(k) => (
@@ -97,8 +111,8 @@ export function MeshPage() {
             <Skeleton className="h-[28rem]" />
           ) : mesh.data.systems.length === 0 ? (
             <Card>
-              <EmptyState icon={<Network />} title={t('mesh.empty.title')}>
-                {t('mesh.empty.body')}
+              <EmptyState icon={<Network />} title={t(at ? 'mesh.history.emptyTitle' : 'mesh.empty.title')}>
+                {t(at ? 'mesh.history.emptyBody' : 'mesh.empty.body')}
               </EmptyState>
             </Card>
           ) : (
@@ -119,7 +133,7 @@ export function MeshPage() {
               </div>
               <div className="xl:sticky xl:top-4">
                 {current ? (
-                  <SystemPanel key={`${current.id}|${mode}`} system={current} names={names} edges={mesh.data.edges} onClose={() => select(null)} onSelect={select} />
+                  <SystemPanel key={`${current.id}|${mode}`} system={current} version={params.get('branch')} onVersion={(branch) => set({ branch })} at={at} onAt={setAt} names={names} edges={mesh.data.edges} onClose={() => select(null)} onSelect={select} />
                 ) : (
                   <Card className="p-4 text-sm text-fg-muted">{t('mesh.select')}</Card>
                 )}

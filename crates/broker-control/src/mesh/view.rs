@@ -14,6 +14,7 @@
 //! a visible system points at it. Graphit Code anonymises the same way, except that it keeps
 //! hidden owners and reads names and registrations from every system.
 use super::{
+    history::RevisionRef,
     identity::{matches, normalise, resource_parts},
     resolve::{EXTERNAL_PREFIX, RESOURCE_PREFIX, SystemSummary, is_project_node},
     wire::{
@@ -36,11 +37,13 @@ pub enum VersionMode {
     All,
 }
 
-/// The stored resolution: the systems and their edges, both by id.
+/// A resolution, the stored one or one of the past: the systems and their edges, both by id.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub systems: Vec<SystemSummary>,
     pub edges: Vec<Edge>,
+    /// The moment a past resolution is of.
+    pub as_of: Option<String>,
 }
 
 fn blank(id: String, node: NodeType) -> SystemNode {
@@ -411,6 +414,7 @@ impl Snapshot {
         MeshGraph {
             format: GRAPH_FORMAT.into(),
             scope: Scope::Broker,
+            as_of: self.as_of.clone(),
             systems,
             edges,
         }
@@ -424,6 +428,7 @@ impl Snapshot {
         visible: &dyn Fn(&str) -> bool,
         system: &SystemSummary,
         document: MeshDocument,
+        revision: Option<RevisionRef>,
     ) -> SystemDetail {
         let lens = Lens::new(self, visible, &self.edges);
         let here = Endpoint {
@@ -438,6 +443,7 @@ impl Snapshot {
         SystemDetail {
             format: SYSTEM_FORMAT.into(),
             scope: Scope::Broker,
+            as_of: self.as_of.clone(),
             system: SystemNode {
                 id: system.id.clone(),
                 node: NodeType::Project,
@@ -453,6 +459,7 @@ impl Snapshot {
                 updated_at: Some(document.generated_at.clone()),
                 mapped: true,
             },
+            revision,
             inbound: inbound.into_iter().filter_map(|e| lens.edge(e)).collect(),
             outbound: outbound.into_iter().filter_map(|e| lens.edge(e)).collect(),
             document,
@@ -496,6 +503,7 @@ impl Snapshot {
         Impact {
             format: IMPACT_FORMAT.into(),
             scope: Scope::Broker,
+            as_of: self.as_of.clone(),
             origin: lens.endpoint(&origin),
             kind,
             identity: identity.to_owned(),

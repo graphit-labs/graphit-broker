@@ -187,6 +187,17 @@ tables! {
     MeshSystemDetails => ("mesh_system_details", [
         column("project_id", Varchar(26), false), column("details_json", LargeText, true)
     ], primary(&["project_id"], true), []),
+    // People's own AI provider keys (migration 7). `owner` is the person's OIDC subject;
+    // `hint` is the key's ending, the only part ever shown.
+    AiProviderKeys => ("ai_provider_keys", [
+        column("owner", Varchar(128), true), column("provider", Varchar(32), true), column("key_ciphertext", Text, true), column("hint", Varchar(8), true), column("created_at", BigInt, true), column("updated_at", BigInt, true)
+    ], primary(&["owner", "provider"], false), []),
+    // Every state a project version's mesh has been in (migration 8): never updated or deleted.
+    // A `retired` row, without a document, is where its branch left the mesh. `changes` is what
+    // changed from the revision before, as JSON; NULL on the first ones migration 8 copied.
+    MeshRevisions => ("mesh_revisions", [
+        column("project_id", Varchar(26), true), column("version", Varchar(255), true), column("revision", BigInt, true), column("recorded_at", BigInt, true), column("retired", SmallInt, true), column("commit_sha", Varchar(128), false), column("document", LargeText, false), column("changes", LargeText, false)
+    ], primary(&["project_id", "version", "revision"], false), [], [index("mesh_revisions_recorded", &["recorded_at"])]),
 }
 
 /// The tables migration 1 creates. Later tables belong to later migrations.
@@ -245,6 +256,12 @@ pub const MIGRATION_5_TABLES: &[Table] = &[Table::MeshSystemResources];
 
 /// The tables migration 6 adds: what the mesh graph reads of each system besides its counts.
 pub const MIGRATION_6_TABLES: &[Table] = &[Table::MeshSystemDetails];
+
+/// The tables migration 7 adds: people's AI provider keys.
+pub const MIGRATION_7_TABLES: &[Table] = &[Table::AiProviderKeys];
+
+/// The tables migration 8 adds: the service mesh's history.
+pub const MIGRATION_8_TABLES: &[Table] = &[Table::MeshRevisions];
 
 /// Generate the fixed schema in foreign-key creation order from its single declaration:
 /// every table, each followed by its separately created indexes.

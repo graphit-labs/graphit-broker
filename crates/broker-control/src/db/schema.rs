@@ -13,7 +13,8 @@ use crate::{error::Error, flow::now_micros};
 use broker_store::{
     schema::{
         MIGRATION_1_TABLES, MIGRATION_2_TABLES, MIGRATION_3_TABLES, MIGRATION_4_TABLES,
-        MIGRATION_5_TABLES, MIGRATION_6_TABLES, SchemaVersion, TABLES, Table,
+        MIGRATION_5_TABLES, MIGRATION_6_TABLES, MIGRATION_7_TABLES, MIGRATION_8_TABLES,
+        SchemaVersion, TABLES, Table,
     },
     seeds::InitialSeeds,
     time::TimestampMicros,
@@ -52,6 +53,14 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 6,
         statements: mesh_v2,
+    },
+    Migration {
+        version: 7,
+        statements: ai_keys,
+    },
+    Migration {
+        version: 8,
+        statements: mesh_history,
     },
 ];
 pub const LATEST: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -116,6 +125,23 @@ fn mesh_v2(dialect: Dialect) -> Vec<String> {
             "mesh_documents",
         ]
         .map(|table| format!("DELETE FROM {table}")),
+    );
+    statements
+}
+/// Migration 7: people's own AI provider keys, encrypted.
+fn ai_keys(dialect: Dialect) -> Vec<String> {
+    create(dialect, MIGRATION_7_TABLES)
+}
+/// Migration 8: the mesh keeps its history. Each stored document becomes its version's first
+/// revision; copying is idempotent, as MySQL needs.
+fn mesh_history(dialect: Dialect) -> Vec<String> {
+    let mut statements = create(dialect, MIGRATION_8_TABLES);
+    statements.push(
+        "INSERT INTO mesh_revisions(project_id,version,revision,recorded_at,retired,commit_sha,\
+         document) SELECT d.project_id,d.version,1,d.updated_at,0,d.commit_sha,d.document \
+         FROM mesh_documents d WHERE NOT EXISTS (SELECT 1 FROM mesh_revisions r \
+         WHERE r.project_id=d.project_id AND r.version=d.version)"
+            .to_owned(),
     );
     statements
 }
@@ -306,6 +332,8 @@ mod tests {
             .chain(MIGRATION_4_TABLES)
             .chain(MIGRATION_5_TABLES)
             .chain(MIGRATION_6_TABLES)
+            .chain(MIGRATION_7_TABLES)
+            .chain(MIGRATION_8_TABLES)
             .collect();
         all.sort_by_key(|table| table.name());
         let mut declared: Vec<_> = TABLES.iter().collect();
@@ -339,6 +367,15 @@ mod tests {
         assert!(v2[0].starts_with("CREATE TABLE IF NOT EXISTS public.mesh_system_details"));
         assert_eq!(v2.last().unwrap(), "DELETE FROM mesh_documents");
         assert!(mesh_v2(Dialect::Mysql)[0].contains("details_json LONGTEXT NOT NULL"));
-        assert_eq!(LATEST, 6);
+        assert!(
+            ai_keys(Dialect::Postgres)[0]
+                .starts_with("CREATE TABLE IF NOT EXISTS public.ai_provider_keys")
+        );
+        let history = mesh_history(Dialect::Mysql);
+        assert!(
+            history[0].contains("document LONGTEXT,") || history[0].contains("document LONGTEXT")
+        );
+        assert!(history.last().unwrap().contains("WHERE NOT EXISTS"));
+        assert_eq!(LATEST, 8);
     }
 }

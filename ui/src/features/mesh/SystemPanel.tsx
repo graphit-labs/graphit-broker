@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CircleDashed, Database, EyeOff, Globe, X } from 'lucide-react'
 import { useMeshSystem } from '@/api/queries'
@@ -11,7 +10,9 @@ import { RelativeTime } from '@/components/ui/relative-time'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { SkeletonList } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { errorMessage } from '@/lib/errors'
+import { SystemHistory } from './History'
 import { EvidenceList, KindBadge, StatusBadge } from './parts'
 import { engineOf, systemLabel } from './elements'
 
@@ -20,13 +21,34 @@ import { engineOf, systemLabel } from './elements'
  * outside system or an unmapped project (no mesh file on the Broker) has no document: it shows
  * what the graph says of it and the edges into it.
  */
-export function SystemPanel({ system, names, edges, onClose, onSelect }: { system: SystemNode; names: Map<string, SystemNode>; edges: MeshEdge[]; onClose: () => void; onSelect: (id: string) => void }) {
+export function SystemPanel({
+  system,
+  version,
+  onVersion,
+  at,
+  onAt,
+  names,
+  edges,
+  onClose,
+  onSelect,
+}: {
+  system: SystemNode
+  /** The version shown, or null for the system's default one. */
+  version: string | null
+  onVersion: (version: string) => void
+  /** The past moment the page shows. */
+  at: string | undefined
+  onAt: (at: string | null) => void
+  names: Map<string, SystemNode>
+  edges: MeshEdge[]
+  onClose: () => void
+  onSelect: (id: string) => void
+}) {
   const { t } = useTranslation()
-  const [version, setVersion] = useState<string | null>(null)
   const chosen = version ?? system.version
   const project = system.node === 'project'
   const documented = project && system.mapped && !system.anonymous
-  const detail = useMeshSystem(documented ? system.id : null, chosen)
+  const detail = useMeshSystem(documented ? system.id : null, chosen, at)
   const name = systemLabel(system, t)
   const description = detail.data?.document.description ?? system.description
 
@@ -68,7 +90,7 @@ export function SystemPanel({ system, names, edges, onClose, onSelect }: { syste
             <dt className="text-fg-muted">{t('mesh.panel.version')}</dt>
             <dd>
               {system.versions.length > 1 ? (
-                <Select value={chosen ?? undefined} onValueChange={setVersion}>
+                <Select value={chosen ?? undefined} onValueChange={onVersion}>
                   <SelectTrigger aria-label={t('mesh.panel.version')} className="h-8 w-full max-w-56">
                     <SelectValue />
                   </SelectTrigger>
@@ -117,12 +139,21 @@ export function SystemPanel({ system, names, edges, onClose, onSelect }: { syste
           ) : detail.isError ? (
             <ErrorState compact title={t('mesh.panel.error')} message={errorMessage(detail.error, t)} onRetry={() => void detail.refetch()} retrying={detail.isFetching} />
           ) : (
-            <>
-              <Items title={t('mesh.panel.interfaces')} items={detail.data.document.interfaces} />
-              <Items title={t('mesh.panel.dependencies')} items={detail.data.document.dependencies} edges={detail.data.outbound} names={names} onSelect={onSelect} />
-              <Edges title={t('mesh.panel.inbound')} edges={detail.data.inbound} side="from" names={names} onSelect={onSelect} />
-              <Edges title={t('mesh.panel.outbound')} edges={detail.data.outbound} side="to" names={names} onSelect={onSelect} />
-            </>
+            <Tabs defaultValue="relations">
+              <TabsList aria-label={t('mesh.panel.sections')} className="mb-4">
+                <TabsTrigger value="relations">{t('mesh.panel.relations')}</TabsTrigger>
+                <TabsTrigger value="history">{t('mesh.history.tab')}</TabsTrigger>
+              </TabsList>
+              <TabsContent value="relations" className="grid gap-5">
+                <Items title={t('mesh.panel.interfaces')} items={detail.data.document.interfaces} />
+                <Items title={t('mesh.panel.dependencies')} items={detail.data.document.dependencies} edges={detail.data.outbound} names={names} onSelect={onSelect} />
+                <Edges title={t('mesh.panel.inbound')} edges={detail.data.inbound} side="from" names={names} onSelect={onSelect} />
+                <Edges title={t('mesh.panel.outbound')} edges={detail.data.outbound} side="to" names={names} onSelect={onSelect} />
+              </TabsContent>
+              <TabsContent value="history">
+                <SystemHistory project={system.id} version={detail.data.document.version} shown={detail.data.revision?.revision} onAt={onAt} />
+              </TabsContent>
+            </Tabs>
           )}
         </div>
       )}

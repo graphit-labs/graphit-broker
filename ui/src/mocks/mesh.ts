@@ -1,4 +1,4 @@
-import type { MeshEdge, MeshExternal, MeshGraph, MeshItem, MeshSystem, SystemNode } from '@/api/schemas'
+import type { MeshChange, MeshComparison, MeshEdge, MeshExternal, MeshGraph, MeshHistory, MeshItem, MeshSearch, MeshSystem, SystemNode } from '@/api/schemas'
 import { PROJECT } from './fixtures'
 
 /*
@@ -131,6 +131,79 @@ const EDGES: MeshEdge[] = [
   edge('e13', { kind: 'http', identity: 'GET /search', from: end(MESH.field), to: null, status: 'unresolved', note: 'The search service is not registered yet', evidence: [at('src/api/search.ts', 5)] }),
 ]
 
+/* The history: orders dropped its call to the legacy system in revision 2; the others have one revision. */
+const STARTED = '2026-10-01T09:00:00Z'
+const REWRITTEN = '2026-11-15T16:30:00Z'
+const LEGACY_CALL = item('http', 'GET /legacy/orders', 'calls', { target: { project: MESH.legacy, name: 'legacy-orders' }, evidence: [at('src/legacy.rs', 7)] })
+const LEGACY_EDGE = edge('e0', { kind: 'http', identity: 'GET /legacy/orders', from: end(MESH.orders), to: end(MESH.legacy), status: 'drift', evidence: [at('src/legacy.rs', 7)] })
+
+type Revision = { revision: number; recorded_at: string; interfaces: MeshItem[]; dependencies: MeshItem[] }
+const revisionsOf = (s: Source): Revision[] => {
+  const first = { revision: 1, recorded_at: STARTED, interfaces: s.interfaces, dependencies: s.dependencies }
+  if (s.id !== MESH.orders) return [first]
+  return [{ ...first, dependencies: [...s.dependencies, LEGACY_CALL] }, { ...first, revision: 2, recorded_at: REWRITTEN }]
+}
+
+const refOf = ({ revision, recorded_at }: Revision) => ({ revision, recorded_at })
+const factsOf = (r: Revision | undefined) =>
+  new Map(
+    (r ? ([['interface', r.interfaces], ['dependency', r.dependencies]] as const) : []).flatMap(([part, items]) =>
+      items.map((i): [string, MeshChange] => {
+        const target = i.target?.project ?? (i.target?.external && `external:${i.target.external}`)
+        return [`${part}|${i.kind}|${i.identity}|${target}`, { change: 'added', part, kind: i.kind, identity: i.identity, role: i.role, target, name: i.target?.name, text: i.note, fields: [] }]
+      }),
+    ),
+  )
+function changes(from: Revision | undefined, to: Revision | undefined): MeshChange[] {
+  const [before, after] = [factsOf(from), factsOf(to)]
+  return [...[...after].filter(([k]) => !before.has(k)).map(([, c]) => c), ...[...before].filter(([k]) => !after.has(k)).map(([, c]) => ({ ...c, change: 'removed' as const }))]
+}
+
+/** A page of a system's revisions, newest first. */
+export function meshHistoryOf(id: string, version: string | null, before: number | null): MeshHistory | null {
+  const source = SOURCES.find((s) => s.id === id)
+  if (!source || (version && !source.versions.includes(version))) return null
+  const all = revisionsOf(source)
+  return {
+    format: 'graphit.mesh.history/v1', system: { id, name: source.name }, version: version ?? source.versions[0]!, versions: source.versions, next: null,
+    revisions: all.filter((r) => before === null || r.revision < before).reverse().map((r) => {
+      const changed = changes(all.find((p) => p.revision === r.revision - 1), r)
+      const removed = changed.filter((c) => c.change === 'removed').length
+      return { ...refOf(r), commit: '9f1c2e7a4b5d', latest: r.revision === all.length, retired: false, added: changed.length - removed, changed: 0, removed, changes: changed }
+    }),
+  }
+}
+
+/** What changed from a revision (the one before the last by default) to the latest. */
+export function meshCompareOf(id: string, version: string | null, from: number | null): MeshComparison | null {
+  const source = SOURCES.find((s) => s.id === id)
+  const all = source ? revisionsOf(source) : []
+  const old = all.find((r) => r.revision === (from ?? all.length - 1))
+  if (!source || !old) return null
+  const last = all.at(-1)!
+  return { format: 'graphit.mesh.compare/v1', system: { id, name: source.name }, version: version ?? source.versions[0]!, from: refOf(old), to: refOf(last), changes: changes(old, last) }
+}
+
+/** Entries of every revision that hold every word of the text, in the systems the caller reads. */
+export function meshSearchOf(text: string, visible: (id: string) => boolean): MeshSearch {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean)
+  const hits = SOURCES.filter((s) => visible(s.id)).flatMap((s) => {
+    const all = revisionsOf(s)
+    const last = factsOf(all.at(-1))
+    return [...new Map(all.flatMap((r) => [...factsOf(r)]))]
+      .filter(([, c]) => words.every((w) => [s.name, c.kind, c.identity, c.target, c.name, c.text].join(' ').toLowerCase().includes(w)))
+      .map(([key, { part, kind, identity, target, name, text: note }]) => {
+        const seen = all.filter((r) => factsOf(r).has(key))
+        const gone = last.has(key) ? undefined : all.find((r) => r.revision > seen.at(-1)!.revision)
+        return {
+          system: { id: s.id, name: s.name }, version: s.versions[0]!, part, kind, identity, target, name, text: note, current: !gone,
+          first: refOf(seen[0]!), last: refOf(seen.at(-1)!), ...(gone ? { removed: refOf(gone) } : {}),
+        }
+      })
+  })
+  return { format: 'graphit.mesh.search/v1', query: text, total: hits.length, hits: hits.slice(0, 50) }
+}
+
 const isProject = (id: string) => !id.startsWith('resource:') && !id.startsWith('external:')
 
 /** `engine://host[/name]`: equal, or `owned` names the server of `identity`. */
@@ -179,13 +252,15 @@ const unmapped = (id: string, name: string | null, anonymous: boolean): SystemNo
  * system reaches, edges touching one lose evidence and note, and unnamed hidden or unmapped
  * projects go.
  */
-export function meshFor(visible: (id: string) => boolean, version: 'default' | 'all' = 'default'): MeshGraph {
+export function meshFor(visible: (id: string) => boolean, version: 'default' | 'all' = 'default', at: string | null = null): MeshGraph {
   const projects = [...SOURCES.map((s) => s.id), ...UNMAPPED.map((u) => u.id)].sort()
   const hidden = projects.filter((id) => !visible(id))
   const hides = (id: string) => hidden.includes(id)
   const alias = (id: string) => (hides(id) ? `anon:${hidden.indexOf(id) + 1}` : id)
   const point = (p: { system: string; version: string }) => ({ system: alias(p.system), version: hides(p.system) ? '' : p.version })
-  const chosen = EDGES.filter((e) => version === 'all' || e.from.version === 'main')
+  if (at && Date.parse(at) < Date.parse(STARTED)) return { format: 'graphit.mesh.graph/v2', scope: 'broker', as_of: at, systems: [], edges: [] }
+  const past = at !== null && Date.parse(at) < Date.parse(REWRITTEN)
+  const chosen = (past ? [...EDGES, LEGACY_EDGE] : EDGES).filter((e) => version === 'all' || e.from.version === 'main')
   const shown = new Set(chosen.filter((e) => !hides(e.from.system) && e.to && !isProject(e.to.system)).map((e) => e.to!.system))
   const edges = chosen
     .filter((e) => !(hides(e.from.system) && (!e.to || hides(e.to.system) || (!isProject(e.to.system) && !shown.has(e.to.system)))))
@@ -201,20 +276,24 @@ export function meshFor(visible: (id: string) => boolean, version: 'default' | '
       return source ? { ...unmapped(alias(id), null, true), mapped: true } : unmapped(alias(id), null, true)
     })
     .filter((s) => (!s.anonymous && s.mapped) || named.has(s.id))
-  return { format: 'graphit.mesh.graph/v2', scope: 'broker', systems: [...systems, ...synthetic(edges, visible)], edges }
+  return { format: 'graphit.mesh.graph/v2', scope: 'broker', ...(at ? { as_of: at } : {}), systems: [...systems, ...synthetic(edges, visible)], edges }
 }
 
 export const meshGraph = meshFor(() => true)
 
 /** One system version's detail, or null when the mesh has no document for such a system or version. */
-export function meshSystem(id: string, version: string | null, visible: (id: string) => boolean): MeshSystem | null {
+export function meshSystem(id: string, version: string | null, visible: (id: string) => boolean, at: string | null = null): MeshSystem | null {
   const source = SOURCES.find((s) => s.id === id)
   const v = version ?? source?.versions[0]
   if (!source || !v || !source.versions.includes(v)) return null
-  const graph = meshFor(visible, 'all')
-  const dependencies = v === 'main' ? source.dependencies : source.dependencies.slice(0, 1)
+  const revision = revisionsOf(source).filter((r) => !at || Date.parse(r.recorded_at) <= Date.parse(at)).at(-1)
+  if (!revision) return null
+  const graph = meshFor(visible, 'all', at)
+  const dependencies = v === 'main' ? revision.dependencies : source.dependencies.slice(0, 1)
   return {
     format: 'graphit.mesh.system/v2',
+    ...(at ? { as_of: at } : {}),
+    revision: { revision: revision.revision, recorded_at: revision.recorded_at },
     // The system at the version asked for.
     system: { ...node(source), version: v, dependencies: dependencies.length },
     document: {

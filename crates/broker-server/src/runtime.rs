@@ -500,7 +500,12 @@ async fn serve_inner(
                         ..Default::default()
                     },
                     indexing: indexing.as_ref().map(|(indexing, _)| indexing.clone()),
-                    mesh: mesh.as_ref().map(|(store, _)| store.clone()),
+                    mesh: mesh
+                        .as_ref()
+                        .map(|(store, catalog)| broker_presence::AdminMesh {
+                            mesh: store.clone(),
+                            catalog: catalog.clone(),
+                        }),
                 },
             }),
             None => None,

@@ -2,7 +2,9 @@
 //! the repository pinned to the project, the Hub catalogue), document validation, `mesh:read` and the graph
 //! with anonymous systems, system details, impact and the console's routes.
 use broker_control::{AdminGrantRoutes, Error, Mesh, MeshCatalog};
-use broker_presence::{AdminHttpConfig, MeshHttp, MeshHttpConfig, admin_router, mesh_router};
+use broker_presence::{
+    AdminHttpConfig, AdminMesh, MeshHttp, MeshHttpConfig, admin_router, mesh_router,
+};
 use broker_test_support::{
     backend::Backend,
     control::{Fixture, LOCAL_AUDIENCE, password_engine, rule, subject},
@@ -75,7 +77,10 @@ async fn serve(f: &Fixture) -> (Server, String) {
             service_credential_max_ttl: Duration::from_secs(86400),
             platform: Default::default(),
             indexing: None,
-            mesh: Some(mesh),
+            mesh: Some(AdminMesh {
+                mesh,
+                catalog: Arc::new(Catalog),
+            }),
         },
     )
     .unwrap();
@@ -292,11 +297,12 @@ async fn mesh_http_contract() {
     put(base, worker, UNINDEXED, "main", &loose)
         .await
         .error(403, "forbidden");
-    // Only projects active in the Hub catalogue are admitted.
+    // A project the Hub catalogue does not list yet is kept, and stays out of the mesh.
     let unlisted = document(UNLISTED, "ghost", "main", json!({}));
-    put(base, worker, UNLISTED, "main", &unlisted)
-        .await
-        .error(409, "project_not_in_catalog");
+    assert_eq!(
+        put(base, worker, UNLISTED, "main", &unlisted).await.status,
+        StatusCode::NO_CONTENT
+    );
 
     // Validation: the version, the path's project, the format, evidence, size and the query.
     call(
@@ -580,6 +586,127 @@ async fn mesh_http_contract() {
     .await;
     assert_eq!(any.ok()["identity"], "");
     assert_eq!(any.body["systems"][0]["path"].as_array().unwrap().len(), 1);
+
+    // orders adds a route and renames another: the latest answers, and so does the past.
+    let mut changed = orders();
+    changed["interfaces"] = json!([{"kind":"http","identity":"GET /v2/orders/{}","role":"serves"}]);
+    put(base, worker, ORDERS, "main", &changed).await;
+    let get =
+        async |path: &str, token: &str| call(base, Method::GET, path, Some(token), None).await;
+    let alice = "gb_at_alice";
+    let history = get(&format!("/v1/mesh/projects/{ORDERS}/history"), alice).await;
+    let history = history.ok().clone();
+    assert_eq!(history["format"], "graphit.mesh.history/v1");
+    assert_eq!(history["revisions"][0]["revision"], 2);
+    assert_eq!(history["revisions"][0]["latest"], true);
+    assert_eq!(history["next"], Value::Null);
+    let first = history["revisions"][1]["recorded_at"].as_str().unwrap();
+    let statuses = |graph: &Value| -> Vec<String> {
+        graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["to"]["system"] == ORDERS)
+            .map(|e| e["status"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(statuses(get("/v1/mesh", alice).await.ok()), ["drift"]);
+    let past = get(&format!("/v1/mesh?at={first}"), alice).await;
+    assert_eq!(past.ok()["as_of"], first);
+    assert_eq!(statuses(&past.body), ["resolved"]);
+    let detail = get(&format!("/v1/mesh/projects/{ORDERS}?revision=1"), alice).await;
+    assert_eq!(detail.ok()["revision"]["revision"], 1);
+    assert_eq!(detail.body["inbound"].as_array().unwrap().len(), 1);
+    let detail = get(&format!("/v1/mesh/projects/{ORDERS}"), alice).await;
+    assert_eq!(detail.ok()["revision"]["revision"], 2);
+    assert_eq!(detail.body.get("as_of"), None);
+    let impact = get(
+        &format!("/v1/mesh/impact?project={ORDERS}&kind=http&identity=GET%20%2Forders%2F%7B%7D&revision=1"),
+        alice,
+    )
+    .await;
+    assert_eq!(impact.ok()["systems"][0]["system"]["id"], SHOP);
+    assert_eq!(impact.body["as_of"], first);
+    let compared = get(
+        &format!("/v1/mesh/projects/{ORDERS}/compare?from=1&to=2"),
+        alice,
+    )
+    .await;
+    assert_eq!(compared.ok()["changes"].as_array().unwrap().len(), 2);
+    let found = get("/v1/mesh/search?q=%2Forders%2F%7B%7D&kind=http", alice).await;
+    assert_eq!(found.ok()["format"], "graphit.mesh.search/v1");
+    assert!(
+        found.body["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["system"]["id"] == ORDERS && h["current"] == false)
+    );
+    // Grants decide over the past as over the present.
+    let bob = "gb_at_bob";
+    let past = get(&format!("/v1/mesh?at={first}"), bob).await;
+    assert!(!past.ok().to_string().contains(ORDERS));
+    let found = get("/v1/mesh/search", bob).await;
+    assert!(!found.ok()["hits"].as_array().unwrap().is_empty());
+    assert!(
+        found.body["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["system"]["id"] == SHOP)
+    );
+    for path in ["history", "compare?from=1"] {
+        get(&format!("/v1/mesh/projects/{ORDERS}/{path}"), bob)
+            .await
+            .error(403, "forbidden");
+        get(&format!("/admin/api/v1/mesh/projects/{ORDERS}/{path}"), bob)
+            .await
+            .error(403, "admin_forbidden");
+        get(
+            &format!("/admin/api/v1/mesh/projects/{ORDERS}/{path}"),
+            alice,
+        )
+        .await
+        .ok();
+    }
+    get(
+        &format!("/admin/api/v1/mesh/projects/{ORDERS}?revision=1"),
+        bob,
+    )
+    .await
+    .error(403, "admin_forbidden");
+    let found = get("/admin/api/v1/mesh/search?q=v2", bob).await;
+    assert_eq!(found.ok()["total"], 0);
+    let found = get("/admin/api/v1/mesh/search?q=v2", alice).await;
+    assert_eq!(found.ok()["total"], 1);
+    let past = get(&format!("/admin/api/v1/mesh?at={first}"), alice).await;
+    assert_eq!(statuses(past.ok()), ["resolved"]);
+    // Refusals.
+    get("/v1/mesh?at=yesterday", alice)
+        .await
+        .error(400, "invalid_time");
+    get("/v1/mesh?revision=1", alice)
+        .await
+        .error(400, "invalid_query");
+    get(
+        &format!("/v1/mesh/projects/{ORDERS}?revision=1&at=2026-12-17"),
+        alice,
+    )
+    .await
+    .error(400, "invalid_query");
+    get(&format!("/v1/mesh/projects/{ORDERS}?revision=9"), alice)
+        .await
+        .error(404, "mesh_revision_not_found");
+    get(&format!("/v1/mesh/projects/{ORDERS}/compare?from=9"), alice)
+        .await
+        .error(404, "mesh_revision_not_found");
+    // The history of a project the catalogue does not list yet is kept for those granted it.
+    let kept = get(&format!("/v1/mesh/projects/{UNLISTED}/history"), alice).await;
+    assert_eq!(kept.status, StatusCode::OK);
+    assert_eq!(kept.body["revisions"][0]["revision"], json!(1));
+    get(&format!("/v1/mesh/projects/{UNINDEXED}/history"), alice)
+        .await
+        .error(403, "forbidden");
 
     // The console: an administrator sees everything, a user through their own grants.
     let admin = call(

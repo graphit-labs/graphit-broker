@@ -36,7 +36,7 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
-    assert_eq!(actual.len(), 41);
+    assert_eq!(actual.len(), 43);
     // Independent physical inventory for the current Rust schema.
     let fields: &[(&str, &[&str])] = &[
         ("schema_meta", &["id", "format", "epoch"]),
@@ -431,6 +431,30 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
         ),
         ("mesh_system_resources", &["project_id", "resources_json"]),
         ("mesh_system_details", &["project_id", "details_json"]),
+        (
+            "ai_provider_keys",
+            &[
+                "owner",
+                "provider",
+                "key_ciphertext",
+                "hint",
+                "created_at",
+                "updated_at",
+            ],
+        ),
+        (
+            "mesh_revisions",
+            &[
+                "project_id",
+                "version",
+                "revision",
+                "recorded_at",
+                "retired",
+                "commit_sha",
+                "document",
+                "changes",
+            ],
+        ),
     ];
     for (table, wanted) in fields {
         let found = db
@@ -723,6 +747,7 @@ fn dialects_select_static_sql_without_placeholder_or_identifier_rewriting() {
                 | Table::MeshEdges
                 | Table::MeshSystemResources
                 | Table::MeshSystemDetails
+                | Table::MeshRevisions
         ) {
             assert_eq!(body.replace("LONGTEXT", "TEXT"), sqlite);
         } else {
@@ -856,7 +881,7 @@ fn timestamp_conversion_rejects_invalid_range_and_orders_numerically() {
     assert!(TimestampMicros::new(2).unwrap() > TimestampMicros::new(1).unwrap());
 }
 
-const TYPED_SCHEMA_ORACLE: usize = 288;
+const TYPED_SCHEMA_ORACLE: usize = 302;
 
 #[test]
 fn typed_schema_projects_every_declared_column_and_constraint() {
@@ -884,7 +909,7 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .filter(|table| !table.primary_key().inline())
             .count(),
-        14
+        16
     );
     assert_eq!(
         definitions
@@ -906,7 +931,7 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .map(|table| table.indexes().len())
             .sum::<usize>(),
-        7
+        8
     );
     assert_eq!(
         definitions

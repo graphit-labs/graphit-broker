@@ -490,6 +490,8 @@ export type SystemNode = z.infer<typeof systemNode>
 
 export const meshGraph = z.object({
   format: z.literal('graphit.mesh.graph/v2'),
+  /** The moment in the past this answers for; absent for the latest mesh. */
+  as_of: z.string().nullish(),
   scope: z.enum(['local', 'broker']),
   systems: z.array(systemNode),
   edges: z.array(meshEdge),
@@ -520,9 +522,15 @@ export type MeshItem = z.infer<typeof meshItem>
 const meshExternal = z.object({ id: z.string(), name: z.string(), aliases: z.array(z.string()).default([]), note: z.string().optional() })
 export type MeshExternal = z.infer<typeof meshExternal>
 
+/** A revision's number in its system version, and when it was recorded. */
+const meshRevisionRef = z.object({ revision: z.number(), recorded_at: z.string() })
+
 export const meshSystem = z.object({
   format: z.literal('graphit.mesh.system/v2'),
+  /** The moment in the past this answers for; absent for the latest mesh. */
+  as_of: z.string().nullish(),
   system: systemNode,
+  revision: meshRevisionRef.nullish(),
   document: z.object({
     format: z.literal('graphit.mesh/v2'),
     project: z.object({ id: z.string(), name: z.string() }),
@@ -539,3 +547,75 @@ export const meshSystem = z.object({
   outbound: z.array(meshEdge),
 })
 export type MeshSystem = z.infer<typeof meshSystem>
+
+/* The mesh's history (crates/broker-control/src/mesh/history.rs): every change is a revision that is kept. */
+
+/** One difference between two revisions; `fields` names what differs in a changed entry. */
+const meshChange = z.object({
+  change: z.enum(['added', 'changed', 'removed']),
+  part: z.enum(['description', 'alias', 'external', 'interface', 'dependency']),
+  kind: z.enum(MESH_KINDS).optional(),
+  identity: z.string().default(''),
+  role: z.string().optional(),
+  target: z.string().optional(),
+  name: z.string().optional(),
+  text: z.string().optional(),
+  fields: z.array(z.string()).default([]),
+})
+export type MeshChange = z.infer<typeof meshChange>
+
+const meshRevision = meshRevisionRef.extend({
+  commit: z.string().optional(),
+  latest: z.boolean(),
+  /** The version left the mesh here: its branch is no longer indexed. */
+  retired: z.boolean().default(false),
+  added: z.number(),
+  changed: z.number(),
+  removed: z.number(),
+  /** The first changes from the revision before; the counts cover all of them. */
+  changes: z.array(meshChange),
+})
+export type MeshRevision = z.infer<typeof meshRevision>
+
+const meshProject = z.object({ id: z.string(), name: z.string() })
+
+/** A page of one system version's revisions, newest first. */
+export const meshHistory = z.object({
+  format: z.literal('graphit.mesh.history/v1'),
+  system: meshProject,
+  version: z.string(),
+  versions: z.array(z.string()),
+  revisions: z.array(meshRevision),
+  next: z.number().nullable(),
+})
+export type MeshHistory = z.infer<typeof meshHistory>
+
+export const meshComparison = z.object({
+  format: z.literal('graphit.mesh.compare/v1'),
+  system: meshProject,
+  version: z.string(),
+  from: meshRevisionRef,
+  to: meshRevisionRef,
+  changes: z.array(meshChange),
+})
+export type MeshComparison = z.infer<typeof meshComparison>
+
+/** An entry of any revision a search found: `current` when the latest one still has it. */
+const meshHit = z.object({
+  system: meshProject,
+  version: z.string(),
+  part: meshChange.shape.part,
+  kind: z.enum(MESH_KINDS).optional(),
+  identity: z.string().default(''),
+  target: z.string().optional(),
+  name: z.string().optional(),
+  text: z.string().optional(),
+  current: z.boolean(),
+  first: meshRevisionRef,
+  last: meshRevisionRef,
+  removed: meshRevisionRef.optional(),
+})
+export type MeshHit = z.infer<typeof meshHit>
+
+export const meshSearch = z.object({ format: z.literal('graphit.mesh.search/v1'), query: z.string(), total: z.number(), hits: z.array(meshHit) })
+export type MeshSearch = z.infer<typeof meshSearch>

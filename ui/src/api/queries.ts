@@ -1,4 +1,4 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { get, send } from './client'
 import * as s from './schemas'
 
@@ -295,17 +295,53 @@ export const useDeleteApiToken = () => useApiTokenWrite((host: string) => send('
 
 /* Service mesh: the graph is read whole; a system's detail on selection. */
 
-export function useMesh(version: 'default' | 'all') {
+/** A query string without the parameters that are not set. */
+const query = (values: Record<string, string | number | null | undefined>) => {
+  const set = Object.entries(values).flatMap(([key, value]) => (value === null || value === undefined ? [] : [[key, String(value)]]))
+  return set.length > 0 ? `?${new URLSearchParams(set)}` : ''
+}
+
+/** The mesh now, or as it was `at` a past moment. */
+export function useMesh(version: 'default' | 'all', at?: string) {
   return useQuery({
-    queryKey: ['mesh', version],
-    queryFn: ({ signal }) => get(`${s.API}/mesh?version=${version}`, s.meshGraph, signal),
+    queryKey: ['mesh', version, at ?? null],
+    queryFn: ({ signal }) => get(`${s.API}/mesh${query({ version, at })}`, s.meshGraph, signal),
   })
 }
 
-export function useMeshSystem(id: string | null, version: string | null) {
+export function useMeshSystem(id: string | null, version: string | null, at?: string) {
   return useQuery({
-    queryKey: ['mesh-system', id, version],
-    queryFn: ({ signal }) => get(`${s.API}/mesh/projects/${enc(id!)}${version ? `?version=${enc(version)}` : ''}`, s.meshSystem, signal),
+    queryKey: ['mesh-system', id, version, at ?? null],
+    queryFn: ({ signal }) => get(`${s.API}/mesh/projects/${enc(id!)}${query({ version, at })}`, s.meshSystem, signal),
     enabled: !!id && !id.startsWith('anon:'),
+  })
+}
+
+/** A system version's revisions, newest first, a page at a time. */
+export function useMeshHistory(id: string, version: string) {
+  return useInfiniteQuery({
+    queryKey: ['mesh-history', id, version],
+    queryFn: ({ signal, pageParam }) => get(`${s.API}/mesh/projects/${enc(id)}/history${query({ version, before: pageParam })}`, s.meshHistory, signal),
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (page) => page.next ?? undefined,
+  })
+}
+
+/** What changed in a system version from a revision to its latest one. */
+export function useMeshCompare(id: string, version: string, from: number | null) {
+  return useQuery({
+    queryKey: ['mesh-compare', id, version, from],
+    queryFn: ({ signal }) => get(`${s.API}/mesh/projects/${enc(id)}/compare${query({ version, from })}`, s.meshComparison, signal),
+    enabled: from !== null,
+  })
+}
+
+/** Entries of every revision, current or removed, that match a text. */
+export function useMeshSearch(text: string) {
+  return useQuery({
+    queryKey: ['mesh-search', text],
+    queryFn: ({ signal }) => get(`${s.API}/mesh/search${query({ q: text })}`, s.meshSearch, signal),
+    enabled: text.length > 0,
+    placeholderData: keepPreviousData,
   })
 }

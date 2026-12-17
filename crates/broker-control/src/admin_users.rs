@@ -389,7 +389,8 @@ impl Control {
         tx.commit().await
     }
 
-    /// Deletes a local user with their sessions, tokens, factors and assignments.
+    /// Deletes a local user with their sessions, tokens, factors, assignments and AI provider
+    /// keys.
     pub async fn delete_local_user(&self, username: &str) -> Result<(), Error> {
         let error = user_delete_failed;
         self.refuse_protected(username, error)?;
@@ -407,6 +408,15 @@ impl Control {
             .await?;
         tx.exec(&DELETE_MFA, std::slice::from_ref(&subject)).await?;
         tx.exec(&DELETE_RECOVERY, std::slice::from_ref(&subject))
+            .await?;
+        let owner = self
+            .digester()
+            .oidc_subject(
+                crate::local_bearer::LOCAL_ISSUER.as_bytes(),
+                current.subject.as_bytes(),
+            )
+            .map_err(|_| error())?;
+        tx.exec(&crate::ai_keys::DELETE_OWNED, &[owner.as_str().into()])
             .await?;
         let deleted = tx
             .exec(

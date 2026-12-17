@@ -2,13 +2,15 @@
 //! writes what changed, a document lives as long as its branch is indexed, the catalogue
 //! decides which projects take part, concurrent pushes serialise, only the worker indexing a
 //! branch pushes it, grants decide which systems a caller reads, resources keep their owners,
-//! and projects only others point at follow the catalogue.
+//! projects only others point at follow the catalogue, and every change stays readable.
 use broker_control::{
     Action, Listing, Mesh, MeshCatalog, Module,
     db::Value,
     mesh::{
+        From,
+        history::{ChangeKind, SearchResult, parse_moment, search},
         view::VersionMode,
-        wire::{EdgeStatus, MeshDocument, NodeType},
+        wire::{EdgeStatus, MeshDocument, NodeType, Scope},
     },
 };
 use broker_test_support::{
@@ -35,6 +37,8 @@ backend_test!(
     resources_keep_their_owners,
     unmapped_projects_follow_the_catalogue,
     migration_6_drops_v1_documents,
+    every_change_is_a_revision_and_the_past_stays_readable,
+    migration_8_starts_the_history_from_the_stored_documents,
 );
 
 const ORDERS: &str = "01D39ZY06FGSCTVN4T2V9PKHFZ";
@@ -354,8 +358,15 @@ async fn the_catalogue_decides_which_projects_take_part(backend: Backend) {
     let catalog = Catalog::with(&[(ORDERS, "orders"), (SHOP, "shop")]);
     pin(&f, 1, ORDERS, &["main"]).await;
     pin(&f, 2, SHOP, &["main"]).await;
+    // orders is pushed before the catalogue lists it: kept, and in the mesh once listed.
+    catalog.set(&[(SHOP, "shop")]);
     push(&mesh, &catalog, &orders("main")).await;
     push(&mesh, &catalog, &shop()).await;
+    assert!(!mesh.reconcile(&*catalog).await.unwrap());
+    assert!(mesh.snapshot().await.unwrap().system(ORDERS).is_none());
+    catalog.set(&[(ORDERS, "orders"), (SHOP, "shop")]);
+    assert!(mesh.reconcile(&*catalog).await.unwrap());
+    assert!(mesh.snapshot().await.unwrap().system(ORDERS).is_some());
     assert!(!mesh.reconcile(&*catalog).await.unwrap());
     // orders leaves the catalogue: it drops out and shop's call is unresolved again.
     catalog.set(&[(SHOP, "shop")]);
@@ -456,7 +467,7 @@ async fn migration_6_drops_v1_documents(backend: Backend) {
         &[SHOP.into()],
     )
     .await;
-    f.exec("DELETE FROM schema_migrations WHERE version=6", &[])
+    f.exec("DELETE FROM schema_migrations WHERE version>=6", &[])
         .await;
     let reopened = f.harness.open().await.unwrap();
     drop(reopened);
@@ -472,13 +483,180 @@ async fn migration_6_drops_v1_documents(backend: Backend) {
     assert_eq!(
         f.scalar("SELECT MAX(version) FROM schema_migrations", &[])
             .await,
-        Value::Int(6)
+        Value::Int(8)
     );
     // The mesh starts over from the next v2 push.
     let mesh = mesh(&f);
     let catalog = Catalog::with(&[(ORDERS, "orders"), (SHOP, "shop")]);
     assert!(push(&mesh, &catalog, &shop()).await);
     assert_eq!(mesh.snapshot().await.unwrap().systems.len(), 1);
+}
+
+async fn every_change_is_a_revision_and_the_past_stays_readable(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let mesh = mesh(&f);
+    let catalog = Catalog::with(&[(ORDERS, "orders"), (SHOP, "shop")]);
+    pin(&f, 1, ORDERS, &["main"]).await;
+    pin(&f, 2, SHOP, &["main"]).await;
+    push(&mesh, &catalog, &shop()).await;
+    push(&mesh, &catalog, &orders("main")).await;
+    // The same mesh at another commit and time updates the document, not the history.
+    let mut again = orders("main");
+    again.generated_at = "2026-12-11T00:00:00Z".into();
+    again.commit = Some("b".repeat(40));
+    assert!(push(&mesh, &catalog, &again).await);
+    assert_eq!(count(&f, "mesh_revisions").await, 2);
+    // orders renames its route, which shop still calls; then orders' branch goes.
+    let mut renamed = document(
+        ORDERS,
+        "orders",
+        "main",
+        json!({"interfaces": [{"kind":"http","identity":"GET /v2/orders/{}","role":"serves"}]}),
+    );
+    renamed.commit = Some("c".repeat(40));
+    push(&mesh, &catalog, &renamed).await;
+    f.exec(
+        "UPDATE indexing_branches SET status='deleted' WHERE repository_id=$1",
+        &[repository(1).into()],
+    )
+    .await;
+    assert!(mesh.reconcile(&*catalog).await.unwrap());
+    assert!(mesh.snapshot().await.unwrap().system(ORDERS).is_none());
+
+    let history = mesh
+        .history(ORDERS, None, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (history.version.as_str(), &history.versions[..]),
+        ("main", &["main".to_owned()][..])
+    );
+    assert_eq!(history.system.name, "orders");
+    assert_eq!(history.next, None);
+    let shown: Vec<_> = history
+        .revisions
+        .iter()
+        .map(|r| (r.revision, r.latest, r.retired, r.added, r.removed))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (3, true, true, 0, 1),
+            (2, false, false, 1, 1),
+            (1, false, false, 1, 0)
+        ]
+    );
+    assert_eq!(history.revisions[1].commit, renamed.commit);
+    let page = mesh.history(ORDERS, Some("main"), Some(3), Some(1)).await;
+    let page = page.unwrap().unwrap();
+    assert_eq!((page.revisions[0].revision, page.next), (2, Some(2)));
+    assert!(
+        mesh.history(ORDERS, Some("dev"), None, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Each moment answers with the mesh of then, edges resolved as they were.
+    let time =
+        |revision: usize| parse_moment(&history.revisions[3 - revision].recorded_at).unwrap();
+    let status = async |at: i64| {
+        let past = mesh.past(&*catalog, at).await.unwrap();
+        assert!(past.snapshot.as_of.is_some());
+        (
+            past.snapshot.systems.len(),
+            past.snapshot.edges[0].status,
+            past.documents
+                .get(&(ORDERS.to_owned(), "main".to_owned()))
+                .map(|(at, _)| at.revision),
+        )
+    };
+    assert_eq!(status(time(1) - 1).await, (1, EdgeStatus::Unresolved, None));
+    assert_eq!(status(time(1)).await, (2, EdgeStatus::Resolved, Some(1)));
+    assert_eq!(status(time(2)).await, (2, EdgeStatus::Drift, Some(2)));
+    assert_eq!(status(time(3)).await, (1, EdgeStatus::Unresolved, None));
+    assert!(
+        mesh.past(&*catalog, 1)
+            .await
+            .unwrap()
+            .snapshot
+            .systems
+            .is_empty()
+    );
+    // A project out of the catalogue that had a mesh is still one grants decide about.
+    catalog.set(&[(SHOP, "shop")]);
+    let past = mesh.past(&*catalog, time(3)).await.unwrap().snapshot;
+    assert_eq!(past.projects(), [SHOP, ORDERS]);
+    let graph = past.graph(&|id: &str| id == SHOP, VersionMode::Default, None);
+    assert!(!serde_json::to_string(&graph).unwrap().contains(ORDERS));
+    let past = mesh.past(&*catalog, time(1)).await.unwrap().snapshot;
+    assert_eq!(past.system(ORDERS).unwrap().name, "orders");
+    assert_eq!(
+        mesh.revision_time(ORDERS, None, 2).await.unwrap(),
+        Some(("main".to_owned(), time(2)))
+    );
+    assert_eq!(mesh.revision_time(ORDERS, None, 9).await.unwrap(), None);
+
+    let compare = async |from: From, to: Option<u64>| mesh.compare(ORDERS, None, from, to).await;
+    let changed = compare(From::Revision(1), Some(2)).await.unwrap().unwrap();
+    assert_eq!(
+        changed.changes.iter().map(|c| c.change).collect::<Vec<_>>(),
+        [ChangeKind::Removed, ChangeKind::Added]
+    );
+    let last = compare(From::Previous, None).await.unwrap().unwrap();
+    assert_eq!((last.from.revision, last.to.revision), (2, 3));
+    let since = compare(From::At(time(1)), None).await.unwrap().unwrap();
+    assert_eq!((since.from.revision, since.changes.len()), (1, 1));
+    assert_eq!(
+        compare(From::Revision(7), None).await.unwrap_err().code,
+        "mesh_revision_not_found"
+    );
+
+    let find = async |query: &str| -> SearchResult {
+        let timelines = mesh
+            .timelines(&[ORDERS.to_owned(), SHOP.to_owned()].into())
+            .await
+            .unwrap();
+        search(Scope::Broker, &timelines, query, None, 10)
+    };
+    let found = find("get /orders/:id").await;
+    let of = |project: &str| found.hits.iter().find(|h| h.system.id == project).unwrap();
+    assert!(of(SHOP).current);
+    assert_eq!(of(ORDERS).removed.as_ref().unwrap().revision, 2);
+    assert_eq!(mesh.recorded().await.unwrap(), [ORDERS, SHOP]);
+
+    // The branch comes back: its numbers go on.
+    catalog.set(&[(ORDERS, "orders"), (SHOP, "shop")]);
+    push(&mesh, &catalog, &renamed).await;
+    let at = mesh.latest_revision(ORDERS, "main").await.unwrap().unwrap();
+    assert_eq!(at.revision, 4);
+}
+
+async fn migration_8_starts_the_history_from_the_stored_documents(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let catalog = Catalog::with(&[(ORDERS, "orders")]);
+    push(&mesh(&f), &catalog, &orders("main")).await;
+    // A Broker before 0.8.0 kept the documents alone.
+    f.exec("DELETE FROM mesh_revisions", &[]).await;
+    f.exec("UPDATE mesh_documents SET updated_at=5", &[]).await;
+    for _ in 0..2 {
+        f.exec("DELETE FROM schema_migrations WHERE version=8", &[])
+            .await;
+        drop(f.harness.open().await.unwrap());
+        assert_eq!(count(&f, "mesh_revisions").await, 1);
+    }
+    let mesh = mesh(&f);
+    let history = mesh
+        .history(ORDERS, None, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let first = &history.revisions[0];
+    assert_eq!((first.revision, first.added, first.latest), (1, 1, true));
+    assert_eq!(first.recorded_at, "1970-01-01T00:00:00.000005Z");
+    let timelines = mesh.timelines(&[ORDERS.to_owned()].into()).await.unwrap();
+    assert_eq!(timelines[0].revisions[0].1.len(), 1);
 }
 
 async fn concurrent_pushes_take_turns(backend: Backend) {

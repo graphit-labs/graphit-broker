@@ -24,7 +24,7 @@ never leave the Broker.
 |---|---|---|
 | Broker access token (EdDSA JWT) | `/oauth/token` | Every API |
 | Upstream access token | Your IdP, trusted in `auth.oidc[]` | Embeddings, rerank and the admin API |
-| Local access token or service credential (`gb_sc_...`) | Broker, opaque | Storage credentials, Hub catalog, embeddings, rerank, identity, presence and inventory, the admin API (with `administration.local_bearer`) |
+| Local access token or service credential (`gb_sc_...`) | Broker, opaque | Storage credentials, Hub catalog, embeddings, rerank, identity, presence and inventory, the admin API (with `administration.local_bearer`); service credentials also [people's AI keys](api.md#peoples-ai-keys), next to the person's token |
 | Console cookie | `/admin/` sign-in | The admin console and admin API |
 
 Requests without an `Authorization` header are anonymous. An invalid bearer token is always

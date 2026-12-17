@@ -1,13 +1,9 @@
 //! Repository webhook secrets and Git provider API tokens: generated or entered, encrypted at
 //! rest, and checked the ways Git hosts sign their deliveries.
 //!
-//! The key is HMAC-SHA256(pepper, domain); the AAD binds each ciphertext to the domain and
-//! its subject (a repository ID for a webhook secret, `api-token:…` for a provider token), so a
-//! ciphertext copied to another row does not decrypt.
-use aes_gcm::{
-    Aes256Gcm,
-    aead::{Aead, KeyInit as AeadKeyInit, Payload},
-};
+//! Each ciphertext is bound to its subject (a repository ID for a webhook secret, `api-token:…`
+//! for a provider token) by [`crate::sealed`].
+use crate::sealed::{SealError, Sealer};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -39,6 +35,16 @@ impl fmt::Display for WebhookSecretError {
     }
 }
 impl std::error::Error for WebhookSecretError {}
+impl From<SealError> for WebhookSecretError {
+    fn from(error: SealError) -> Self {
+        match error {
+            SealError::InvalidPepper => Self::InvalidPepper,
+            SealError::InvalidCiphertext => Self::InvalidCiphertext,
+            SealError::Random => Self::Random,
+            SealError::Crypto => Self::Crypto,
+        }
+    }
+}
 
 /// A plaintext webhook secret: the text the Git host signs with.
 pub struct WebhookSecret(Zeroizing<String>);
@@ -117,10 +123,7 @@ impl WebhookSecret {
     }
 }
 
-/// Owns the cipher; no key export or Clone.
-pub struct WebhookSecretProtector {
-    cipher: Aes256Gcm,
-}
+pub struct WebhookSecretProtector(Sealer);
 impl fmt::Debug for WebhookSecretProtector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("WebhookSecretProtector([REDACTED])")
@@ -128,16 +131,7 @@ impl fmt::Debug for WebhookSecretProtector {
 }
 impl WebhookSecretProtector {
     pub fn new(pepper: Zeroizing<Box<[u8]>>) -> Result<Self, WebhookSecretError> {
-        if pepper.len() < 32 {
-            return Err(WebhookSecretError::InvalidPepper);
-        }
-        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&pepper)
-            .map_err(|_| WebhookSecretError::InvalidPepper)?;
-        mac.update(DOMAIN);
-        let key = Zeroizing::new(<[u8; 32]>::from(mac.finalize().into_bytes()));
-        let cipher =
-            Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| WebhookSecretError::Crypto)?;
-        Ok(Self { cipher })
+        Ok(Self(Sealer::new(&pepper, DOMAIN, PREFIX)?))
     }
     /// A new random secret for `repository` and its ciphertext.
     pub fn generate(
@@ -147,7 +141,7 @@ impl WebhookSecretProtector {
         let mut bytes = Zeroizing::new([0u8; SECRET_BYTES]);
         getrandom::fill(bytes.as_mut()).map_err(|_| WebhookSecretError::Random)?;
         let secret = WebhookSecret(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_ref())));
-        let ciphertext = self.encrypt(repository, secret.0.as_bytes())?;
+        let ciphertext = self.0.seal(repository, secret.0.as_bytes())?;
         Ok((secret, ciphertext))
     }
     /// Encrypts a provider API token for `subject` (`api-token:repository:<id>` or
@@ -157,7 +151,7 @@ impl WebhookSecretProtector {
         subject: &str,
         token: &str,
     ) -> Result<Zeroizing<String>, WebhookSecretError> {
-        self.encrypt(subject, token.as_bytes())
+        Ok(self.0.seal(subject, token.as_bytes())?)
     }
     /// The plaintext of a token sealed for `subject`.
     pub fn open_token(
@@ -165,72 +159,15 @@ impl WebhookSecretProtector {
         subject: &str,
         ciphertext: &str,
     ) -> Result<Zeroizing<String>, WebhookSecretError> {
-        Ok(self.decrypt(subject, ciphertext)?.0)
-    }
-    fn encrypt(
-        &self,
-        subject: &str,
-        plain: &[u8],
-    ) -> Result<Zeroizing<String>, WebhookSecretError> {
-        let mut nonce = [0u8; 12];
-        getrandom::fill(&mut nonce).map_err(|_| WebhookSecretError::Random)?;
-        let encrypted = self
-            .cipher
-            .encrypt(
-                &nonce.into(),
-                Payload {
-                    msg: plain,
-                    aad: &aad(subject),
-                },
-            )
-            .map_err(|_| WebhookSecretError::Crypto)?;
-        let mut bytes = Zeroizing::new(nonce.to_vec());
-        bytes.extend_from_slice(&encrypted);
-        Ok(Zeroizing::new(format!(
-            "{PREFIX}{}",
-            URL_SAFE_NO_PAD.encode(&*bytes)
-        )))
+        Ok(self.0.open(subject, ciphertext)?)
     }
     pub fn decrypt(
         &self,
         repository: &str,
         ciphertext: &str,
     ) -> Result<WebhookSecret, WebhookSecretError> {
-        let encoded = ciphertext
-            .strip_prefix(PREFIX)
-            .ok_or(WebhookSecretError::InvalidCiphertext)?;
-        let bytes = Zeroizing::new(
-            URL_SAFE_NO_PAD
-                .decode(encoded)
-                .map_err(|_| WebhookSecretError::InvalidCiphertext)?,
-        );
-        if bytes.len() <= 12 {
-            return Err(WebhookSecretError::InvalidCiphertext);
-        }
-        let nonce: [u8; 12] = bytes[..12]
-            .try_into()
-            .map_err(|_| WebhookSecretError::InvalidCiphertext)?;
-        let plain = Zeroizing::new(
-            self.cipher
-                .decrypt(
-                    &nonce.into(),
-                    Payload {
-                        msg: &bytes[12..],
-                        aad: &aad(repository),
-                    },
-                )
-                .map_err(|_| WebhookSecretError::InvalidCiphertext)?,
-        );
-        let text =
-            String::from_utf8(plain.to_vec()).map_err(|_| WebhookSecretError::InvalidCiphertext)?;
-        Ok(WebhookSecret(Zeroizing::new(text)))
+        Ok(WebhookSecret(self.0.open(repository, ciphertext)?))
     }
-}
-fn aad(repository: &str) -> Vec<u8> {
-    let mut aad = DOMAIN.to_vec();
-    aad.push(0);
-    aad.extend_from_slice(repository.as_bytes());
-    aad
 }
 
 #[cfg(test)]

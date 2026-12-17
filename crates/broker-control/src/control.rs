@@ -249,6 +249,9 @@ pub enum Capability {
     Inference(ModelKind),
     /// Leasing and running repository indexing jobs (`indexing:work`, on every project).
     IndexingWork,
+    /// Keeping the AI provider keys of the people signed in to a Graphit Code server
+    /// (`ai_keys`), each with that person's own token.
+    AiKeys,
 }
 
 /// The database, the trusted JWT keys and the compiled policy of one server. A clone is a
@@ -571,6 +574,10 @@ pub(crate) fn allows_who(
         Capability::Inference(kind) => policy.allows_inference(who, kind.capability())?,
         Capability::IndexingWork => match who {
             Some(who) => policy.allows(who, "indexing:work", None)?,
+            None => false,
+        },
+        Capability::AiKeys => match who {
+            Some(who) => policy.allows(who, "ai_keys", None)?,
             None => false,
         },
     })

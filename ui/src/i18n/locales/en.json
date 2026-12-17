@@ -35,7 +35,8 @@
     "service_identity_not_found": "This service doesn't exist any more.",
     "credentials_read_failed": "The tokens couldn't be read right now.",
     "server": "The Broker hit a problem answering. Retry in a moment; if it keeps failing, check the Broker's log.",
-    "mesh_system_not_found": "This system isn't in the mesh any more."
+    "mesh_system_not_found": "This system isn't in the mesh any more.",
+    "mesh_revision_not_found": "That revision is no longer available. Reload the history."
   },
   "session": {
     "failed": "The console couldn't start"
@@ -240,7 +241,8 @@
     "storage": "Storage",
     "modules": "Tasks, memory, answers, docs, code and the service mesh",
     "presence": "Presence (Now)",
-    "ai": "AI"
+    "ai": "AI",
+    "server": "Graphit Code server (keeps each person's own AI key)"
   },
   "ops": {
     "read": "Download",
@@ -1173,7 +1175,69 @@
       "pinnedHelp": "Pinned version: the target's branch this dependency binds to",
       "noTarget": "No target",
       "none": "None",
-      "error": "This system's details couldn't be read."
+      "error": "This system's details couldn't be read.",
+      "sections": "System details",
+      "relations": "Relations"
+    },
+    "history": {
+      "button": "History",
+      "title": "Mesh history",
+      "body": "Every change to a system's mesh is kept. See the whole mesh as it was at a moment, or find an entry that is no longer there.",
+      "moment": "Show the mesh as it was at",
+      "show": "Show",
+      "search": "Search every revision",
+      "searchPlaceholder": "A route, topic, host, system or note",
+      "searchHelp": "Finds what is in the mesh now and what was removed from it.",
+      "results": "Entries found",
+      "hits_one": "{{count}} entry",
+      "hits_other": "{{count}} entries, {{shown}} shown",
+      "noHits": "No revision has it.",
+      "current": "In the mesh",
+      "gone": "Removed",
+      "since": "Since",
+      "until": "removed",
+      "past": "Mesh as of {{date}}.",
+      "pastHelp": "Open the latest to see the mesh as it is now.",
+      "latest": "Back to the latest",
+      "latestBadge": "Latest",
+      "emptyTitle": "No mesh at that moment",
+      "emptyBody": "No system had recorded its mesh by then.",
+      "tab": "History",
+      "revisions": "Revisions",
+      "revision": "Revision {{number}}",
+      "changesIn": "Changes in revision {{number}}",
+      "sinceRevision": "Changes since revision {{number}}",
+      "noChanges": "Nothing changed.",
+      "more_one": "and {{count}} more change",
+      "more_other": "and {{count}} more changes",
+      "older": "Older revisions",
+      "view": "View the mesh then",
+      "compare": "Compare with the latest",
+      "retired": "Left the mesh",
+      "fields": "Changed: {{fields}}",
+      "change": {
+        "added": "Added",
+        "changed": "Changed",
+        "removed": "Removed"
+      },
+      "parts": {
+        "description": "Description",
+        "alias": "Alias",
+        "external": "Outside system",
+        "interface": "Provides",
+        "dependency": "Consumes"
+      },
+      "field": {
+        "description": "text",
+        "name": "name",
+        "aliases": "aliases",
+        "note": "note",
+        "role": "role",
+        "version": "version",
+        "target": "target",
+        "origin": "recorded by",
+        "evidence": "evidence"
+      }
     }
   }
 }

@@ -24,7 +24,7 @@ broker-server ── config, CLI, runtime composition
 | `broker-presence` | Axum routers for every HTTP endpoint: OAuth/OIDC, admin API and console, storage credentials, Hub catalog, project access, embeddings, rerank, inventory and realtime. `broker_presence::app(control, config)` assembles them into the one router the server mounts. Holds the console HTML and the OAuth page templates |
 | `broker-control` | Database access for PostgreSQL, MySQL 8/MariaDB and SQLite: users, sessions, roles, grants, OAuth codes and tokens, device codes, registrations. Also token signing and verification, upstream OIDC verification and the resource-policy evaluator |
 | `broker-storage` | Turns an admitted storage request into STS credentials with an inline session policy; reads Hub project metadata for the catalog |
-| `broker-security` | Argon2id password hashing with the pepper, TOTP secret encryption, keyed digests for tokens and codes |
+| `broker-security` | Argon2id password hashing with the pepper, encryption of TOTP secrets, repository secrets and people's AI keys, keyed digests for tokens and codes |
 | `broker-store` | The SQL schema as data, for all three dialects, and the schema version check |
 | `broker-now-wire` | Strict codec for realtime snapshots |
 | `broker-models` | Embedding and rerank providers: OpenAI-compatible, Cohere, Voyage, Google, Jina and Graphit HTTP APIs over `reqwest`, and in-process GGUF models on `llama-cpp-2` |

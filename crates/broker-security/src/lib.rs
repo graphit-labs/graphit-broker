@@ -51,5 +51,10 @@ pub use local_mfa::{
     new_local_auth_challenge, normalize_local_recovery_code, validate_local_auth_challenge,
 };
 
+mod sealed;
+
+mod ai_key;
+pub use ai_key::{AiKeyError, AiKeyProtector};
+
 mod webhook_secret;
 pub use webhook_secret::{WebhookSecret, WebhookSecretError, WebhookSecretProtector};

@@ -14,15 +14,17 @@ points at, a project by id or an outside system the file registers. Graphit Code
 branch it indexes. Developer daemons never push; they resolve their own partial mesh locally
 and read the Broker's. The Broker resolves every document of every Hub project together and
 serves the result, filtered by grants, to clients (`/v1/mesh`) and to the console's **Mesh**
-page.
+page, now or as it was at any [earlier moment](#history).
 
 ## Systems, versions and kinds
 
 A **system** is a project (`ProjectId`) active in the Hub catalogue: its
 `hub/metadata/project.json` exists with status `active` on one of the storage routes, the
-default route first. Pushes for any other project are refused with `409
-project_not_in_catalog`. A project that leaves the catalogue keeps its documents but drops out
-of resolution; it comes back, with its Hub name, when it is listed again. Every replica checks
+default route first. A document pushed for a project the catalogue does not list is stored but
+stays out of resolution until the project is listed: a worker can index another branch before the
+default one, which is the one that lists the project. A project that leaves the catalogue keeps
+its documents and drops out the same way; it comes back, with its Hub name, when it is listed
+again. Every replica checks
 the catalogue once a minute and recomputes when a project joined, left or was renamed, the
 projects that edges point at included.
 
@@ -172,6 +174,32 @@ system; by name, a system the caller cannot read is not found.
 In the console, `projects.read` opens the **Mesh** page; an administrator who may read every
 grant (`grants.read`) sees every system, anyone else sees through their own grants.
 
+## History
+
+A push never overwrites what the mesh said before. Each push that changes a system version's
+document (its description, aliases, outside systems, interfaces or dependencies; a new commit
+alone does not count) adds a **revision**: numbered from 1 per project and version, dated in UTC
+to the microsecond, always later than the one before, with the commit it came from and what it
+added, changed and removed. When a branch stops being indexed, its documents end in a revision
+marked `retired`.
+
+Reads without a moment answer for the latest mesh. With one, they answer for the past:
+
+- The graph, a system and an impact take `at`, an RFC 3339 time or a date (the end of that day,
+  UTC); a system and an impact also take `revision`, which stands for the moment that revision
+  was recorded. The Broker resolves the documents in force at that moment with the rules above
+  and answers with `as_of`. A graph from before the first revision is empty.
+- A system's **history** lists its revisions, a **comparison** says what changed between two of
+  them, and a **search** finds entries of any revision, saying since when each was there and,
+  when it is gone, which revision removed it.
+
+Who may see what is decided by today's grants and today's Hub catalogue, also for the past: a
+project that left the catalogue is not drawn, and history, comparison and search cover only
+projects the caller holds `mesh:read` on.
+
+Revisions are never deleted, not even with the branch or the repository. They grow with the
+number of changes to the mesh, not with pushes.
+
 ## Storage
 
 Documents live in the Broker database (`mesh_documents`), as sent. Each push, removal or
@@ -189,5 +217,9 @@ items.
 Migration 6 (Graphit Broker 0.7.0) adds `mesh_system_details` and drops every stored
 `graphit.mesh/v1` document with its resolution: the v2 resolver cannot read them, and each
 indexing worker pushes its branch's v2 document the next time it indexes the branch.
+
+Revisions live in `mesh_revisions` (the document and its changes as JSON), written in the
+transaction that changes `mesh_documents`. Migration 8 (Graphit Broker 0.8.0) creates it and
+records every stored document as revision 1, so the history starts at the upgrade.
 
 See the [API](api.md#service-mesh) for the routes and shapes.

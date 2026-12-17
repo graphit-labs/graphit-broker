@@ -35,7 +35,8 @@
     "service_identity_not_found": "Este serviço não existe mais.",
     "credentials_read_failed": "Os tokens não puderam ser lidos agora.",
     "server": "O Broker teve um problema ao responder. Tente de novo em instantes; se continuar falhando, verifique o log do Broker.",
-    "mesh_system_not_found": "Este sistema não está mais na malha."
+    "mesh_system_not_found": "Este sistema não está mais na malha.",
+    "mesh_revision_not_found": "Essa revisão não está mais disponível. Recarregue o histórico."
   },
   "session": {
     "failed": "O console não conseguiu iniciar"
@@ -240,7 +241,8 @@
     "storage": "Armazenamento",
     "modules": "Tarefas, memória, respostas, docs, código e a malha de serviços",
     "presence": "Presença (Agora)",
-    "ai": "IA"
+    "ai": "IA",
+    "server": "Servidor do Graphit Code (guarda a chave de IA de cada pessoa)"
   },
   "ops": {
     "read": "Baixar",
@@ -1173,7 +1175,69 @@
       "pinnedHelp": "Versão fixada: o branch do destino ao qual esta dependência se liga",
       "noTarget": "Sem destino",
       "none": "Nenhum",
-      "error": "Não foi possível ler os detalhes deste sistema."
+      "error": "Não foi possível ler os detalhes deste sistema.",
+      "sections": "Detalhes do sistema",
+      "relations": "Relações"
+    },
+    "history": {
+      "button": "Histórico",
+      "title": "Histórico da malha",
+      "body": "Toda mudança na malha de um sistema fica guardada. Veja a malha inteira como era em um momento, ou encontre um registro que não está mais nela.",
+      "moment": "Mostrar a malha como era em",
+      "show": "Mostrar",
+      "search": "Buscar em todas as revisões",
+      "searchPlaceholder": "Uma rota, tópico, host, sistema ou nota",
+      "searchHelp": "Encontra o que está na malha agora e o que já foi removido dela.",
+      "results": "Registros encontrados",
+      "hits_one": "{{count}} registro",
+      "hits_other": "{{count}} registros, {{shown}} exibidos",
+      "noHits": "Nenhuma revisão tem isso.",
+      "current": "Na malha",
+      "gone": "Removido",
+      "since": "Desde",
+      "until": "removido",
+      "past": "Malha em {{date}}.",
+      "pastHelp": "Volte para a mais recente para ver a malha de agora.",
+      "latest": "Voltar para a mais recente",
+      "latestBadge": "Mais recente",
+      "emptyTitle": "Sem malha nesse momento",
+      "emptyBody": "Nenhum sistema havia registrado a malha até então.",
+      "tab": "Histórico",
+      "revisions": "Revisões",
+      "revision": "Revisão {{number}}",
+      "changesIn": "Mudanças na revisão {{number}}",
+      "sinceRevision": "Mudanças desde a revisão {{number}}",
+      "noChanges": "Nada mudou.",
+      "more_one": "e mais {{count}} mudança",
+      "more_other": "e mais {{count}} mudanças",
+      "older": "Revisões anteriores",
+      "view": "Ver a malha nesse momento",
+      "compare": "Comparar com a mais recente",
+      "retired": "Saiu da malha",
+      "fields": "Mudou: {{fields}}",
+      "change": {
+        "added": "Adicionado",
+        "changed": "Alterado",
+        "removed": "Removido"
+      },
+      "parts": {
+        "description": "Descrição",
+        "alias": "Apelido",
+        "external": "Sistema externo",
+        "interface": "Fornece",
+        "dependency": "Consome"
+      },
+      "field": {
+        "description": "texto",
+        "name": "nome",
+        "aliases": "apelidos",
+        "note": "nota",
+        "role": "papel",
+        "version": "versão",
+        "target": "destino",
+        "origin": "registrado por",
+        "evidence": "evidência"
+      }
     }
   }
 }
