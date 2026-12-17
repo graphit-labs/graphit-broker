@@ -637,7 +637,7 @@ async fn migration_8_starts_the_history_from_the_stored_documents(backend: Backe
     let f = Fixture::new(backend).await;
     let catalog = Catalog::with(&[(ORDERS, "orders")]);
     push(&mesh(&f), &catalog, &orders("main")).await;
-    // A Broker before 0.8.0 kept the documents alone.
+    // A Broker before 0.8.1 kept the documents alone.
     f.exec("DELETE FROM mesh_revisions", &[]).await;
     f.exec("UPDATE mesh_documents SET updated_at=5", &[]).await;
     for _ in 0..2 {

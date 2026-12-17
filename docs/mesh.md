@@ -219,7 +219,7 @@ Migration 6 (Graphit Broker 0.7.0) adds `mesh_system_details` and drops every st
 indexing worker pushes its branch's v2 document the next time it indexes the branch.
 
 Revisions live in `mesh_revisions` (the document and its changes as JSON), written in the
-transaction that changes `mesh_documents`. Migration 8 (Graphit Broker 0.8.0) creates it and
+transaction that changes `mesh_documents`. Migration 8 (Graphit Broker 0.8.1) creates it and
 records every stored document as revision 1, so the history starts at the upgrade.
 
 See the [API](api.md#service-mesh) for the routes and shapes.
