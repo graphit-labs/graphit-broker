@@ -43,7 +43,6 @@ async fn project_scopes_reach_their_module_roots(backend: Backend) {
         hub.prefixes(Op::Read),
         [
             format!("v1/projects/{A}/artifacts"),
-            format!("v1/projects/{A}/hub/events"),
             format!("v1/projects/{A}/hub/metadata"),
             format!("v1/projects/{A}/registry"),
         ]

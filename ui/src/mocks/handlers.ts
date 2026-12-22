@@ -20,6 +20,7 @@ const fresh = () => ({
   assignments: structuredClone(f.assignments),
   instructions: structuredClone(f.instructions),
   requiredArtifacts: structuredClone(f.requiredArtifacts),
+  usageSettings: structuredClone(f.usageSettings),
   passwords: new Map<string, string>(),
   repositories: structuredClone(f.repositories),
   branches: structuredClone(f.repositoryBranches),
@@ -548,6 +549,24 @@ export const handlers = [
         return fail(400, 'invalid_instruction_syntax', 'invalid instruction template syntax')
       }
       db.instructions = doc
+      return HttpResponse.json(doc)
+    }),
+  ),
+
+  http.get(`${API}/usage`, admin('configuration.read', (request) => {
+    const days = Number(new URL(request.url).searchParams.get('days') ?? 30)
+    if (!Number.isInteger(days) || days < 1 || days > 366) return fail(400, 'invalid_query', 'days must be a number from 1 to 366')
+    const summary = f.usage(days)
+    return HttpResponse.json(isEmpty() ? { ...summary, totals: { installations: 0, active_installations: 0, projects: 0, people: 0, events: 0 }, daily: [], installations: [], projects: [], people: [], events: [] } : summary)
+  })),
+  http.get(`${API}/usage/settings`, admin('configuration.read', () => HttpResponse.json(db.usageSettings))),
+  http.put(
+    `${API}/usage/settings`,
+    admin('configuration.read', async (request) => {
+      if (!signedIn()!.roles.includes('admin')) return fail(403, 'usage_settings_forbidden', 'access denied')
+      const doc = await body<typeof db.usageSettings>(request)
+      if (!Number.isInteger(doc.retention_days) || doc.retention_days < 1 || doc.retention_days > 3650) return fail(400, 'invalid_usage_retention', 'keep usage between 1 and 3650 days')
+      db.usageSettings = doc
       return HttpResponse.json(doc)
     }),
   ),

@@ -1337,7 +1337,7 @@ async fn sqlite_binary_birth_reopen_and_partial_startup_cleanup() {
         );
     }
     let db = Connection::open(&dbpath).unwrap();
-    // Migrations 1 to 8 create 43 tables; schema_migrations is the 44th.
+    // Migrations 1 to 9 create 48 tables; schema_migrations is the 49th.
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -1345,7 +1345,7 @@ async fn sqlite_binary_birth_reopen_and_partial_startup_cleanup() {
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
-        44
+        49
     );
     drop(db);
     stop(child, true).await;

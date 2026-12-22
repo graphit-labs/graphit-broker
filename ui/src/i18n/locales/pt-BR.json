@@ -50,6 +50,7 @@
     "people": "Pessoas e serviços",
     "admins": "Administradores",
     "platform": "Status da plataforma",
+    "usage": "Uso",
     "instructions": "Instruções dos agentes",
     "artifacts": "Artefatos obrigatórios",
     "more": "Mais",
@@ -64,7 +65,8 @@
       "instructions": "Instruções",
       "artifacts": "Artefatos",
       "repositories": "Repos",
-      "mesh": "Malha"
+      "mesh": "Malha",
+      "usage": "Uso"
     },
     "repositories": "Repositórios",
     "mesh": "Malha de serviços"
@@ -743,6 +745,123 @@
     "rawTitle": "Configuração da implantação",
     "rawNote": "Segredos são ocultados. Mudanças exigem reinício.",
     "copyYaml": "Copiar configuração"
+  },
+  "usage": {
+    "title": "Uso",
+    "description": "O que as instalações do Graphit conectadas a este Broker relatam: instalações, projetos, chamadas de ferramentas MCP e a interface web, contados por hora.",
+    "period": "Período",
+    "days_one": "{{count}} dia",
+    "days_other": "{{count}} dias",
+    "error": "Não foi possível carregar o uso",
+    "none": "Nada neste período.",
+    "anonymous": "Anônimo",
+    "empty": {
+      "title": "Nenhum uso relatado ainda",
+      "body": "As instalações do Graphit conectadas a este Broker enviam o uso a cada poucos minutos. O Graphit com o provedor local não envia nada."
+    },
+    "settings": {
+      "title": "O que é gravado",
+      "how": "As instalações leem estas configurações e enviam só o que elas mantêm; o Broker descarta o resto. As contagens nunca incluem argumentos, prompts ou conteúdo.",
+      "categories": "Categorias de eventos",
+      "people": "Gravar quem fez",
+      "peopleOn": "As contagens identificam a pessoa conectada a este Broker (nome e subject).",
+      "peopleOff": "As contagens são anônimas: só instalações e projetos.",
+      "retention": "Manter contagens por (dias)",
+      "retentionHint": "Contagens mais antigas são apagadas. De 1 a 3650 dias.",
+      "retentionError": "Informe um número inteiro de dias de 1 a 3650.",
+      "save": "Salvar configurações",
+      "reset": "Descartar alterações",
+      "saved": "Configurações de uso salvas",
+      "failed": "Não foi possível salvar as configurações de uso",
+      "error": "Não foi possível carregar as configurações de uso",
+      "readOnly": "Você pode ler estas configurações, mas só um administrador pode alterá-las."
+    },
+    "categories": {
+      "installation": "Instalações",
+      "project": "Projetos e indexação",
+      "mcp": "Chamadas de ferramentas MCP",
+      "web": "Interface web e Busca ao vivo"
+    },
+    "categoryHints": {
+      "installation": "A versão e o sistema de cada instalação, e o início e a parada do daemon.",
+      "project": "As versões de projeto que cada instalação serve, projetos registrados com graphit init e execuções de indexação.",
+      "mcp": "Chamadas a cada ferramenta MCP do Graphit e se deram certo.",
+      "web": "Chamadas da interface web por rota, turnos da Busca ao vivo por agente e refinamentos de Answers."
+    },
+    "kinds": {
+      "local": "Pessoal",
+      "server": "Servidor compartilhado"
+    },
+    "outcomes": {
+      "ok": "OK",
+      "error": "Erro",
+      "cancelled": "Cancelado"
+    },
+    "eventNames": {
+      "daemon_start": "Daemon iniciado",
+      "daemon_stop": "Daemon parado",
+      "project_register": "Projeto registrado",
+      "index": "Indexação",
+      "tool_call": "Chamada de ferramenta",
+      "hook": "Hook de agente",
+      "live_turn": "Turno da Busca ao vivo",
+      "answer_refine": "Refinamento de Answer",
+      "api_call": "Chamada da interface web"
+    },
+    "totals": {
+      "installations": "Instalações",
+      "active_one": "{{count}} ativa nos últimos 7 dias",
+      "active_other": "{{count}} ativas nos últimos 7 dias",
+      "projects": "Projetos com Graphit",
+      "people": "Pessoas",
+      "events_one": "Eventos em {{count}} dia",
+      "events_other": "Eventos em {{count}} dias"
+    },
+    "daily": {
+      "title": "Eventos por dia",
+      "view": "Visualização",
+      "chart": "Gráfico",
+      "table": "Tabela",
+      "legend": "Categorias",
+      "day": "Dia",
+      "total": "Total",
+      "none": "Nenhum evento neste período.",
+      "summary": "Eventos por dia por categoria; o dia mais movimentado teve {{max}}. Mude para Tabela para ler todos os valores.",
+      "peak": "Dia mais movimentado: {{max}}"
+    },
+    "installations": {
+      "title": "Instalações",
+      "id": "Instalação",
+      "kind": "Tipo",
+      "version": "Graphit",
+      "person": "Pessoa",
+      "projects": "Projetos",
+      "events": "Eventos",
+      "lastSeen": "Último relato"
+    },
+    "projects": {
+      "title": "Projetos",
+      "name": "Projeto",
+      "versions": "Versões",
+      "installations": "Instalações",
+      "events": "Eventos",
+      "index": "Indexações",
+      "indexFailed": "{{runs}} ({{failed}} com falha)",
+      "lastSeen": "Último relato"
+    },
+    "people": {
+      "title": "Pessoas",
+      "name": "Pessoa",
+      "lastSeen": "Visto por último"
+    },
+    "events": {
+      "title": "Eventos mais contados",
+      "category": "Categoria",
+      "event": "Evento",
+      "detail": "Ferramenta ou agente",
+      "outcome": "Resultado",
+      "count": "Quantidade"
+    }
   },
   "instructions": {
     "title": "Instruções de agentes",

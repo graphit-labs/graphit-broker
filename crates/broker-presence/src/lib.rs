@@ -2,7 +2,7 @@
 //! [`app`]; the per-group routers stay public for tests that serve one group.
 mod ai_keys;
 mod app;
-pub use app::{AdminHttp, HttpConfig, OidcHttp, PresenceHttp, StorageHttp, app};
+pub use app::{AdminHttp, HttpConfig, OidcHttp, PresenceHttp, StorageHttp, UsageHttp, app};
 mod http;
 mod rerank;
 pub use rerank::{RerankHttpConfig, disabled_rerank_router, rerank_router};
@@ -14,6 +14,8 @@ mod instruction_overrides;
 pub use instruction_overrides::instruction_overrides_router;
 mod required_artifacts;
 pub use required_artifacts::required_artifacts_router;
+mod usage;
+pub use usage::{UsageHttpConfig, usage_router};
 mod admin;
 pub use admin::{
     AdminCatalog, AdminCookieHttpConfig, AdminHttpConfig, AdminMesh, AdminPlatform,

@@ -198,6 +198,30 @@ tables! {
     MeshRevisions => ("mesh_revisions", [
         column("project_id", Varchar(26), true), column("version", Varchar(255), true), column("revision", BigInt, true), column("recorded_at", BigInt, true), column("retired", SmallInt, true), column("commit_sha", Varchar(128), false), column("document", LargeText, false), column("changes", LargeText, false)
     ], primary(&["project_id", "version", "revision"], false), [], [index("mesh_revisions_recorded", &["recorded_at"])]),
+    // Usage (migration 9): what the Graphit installations signed in to this Broker report, as
+    // the usage settings allow. `person` columns hold a person key (a SHA-256 of the
+    // person's issuer and subject), or '' when the setting records anonymously.
+    // One row per installation: what it runs and when it was last heard from.
+    UsageInstallations => ("usage_installations", [
+        column("installation_id", Varchar(128), false), column("kind", Varchar(16), true), column("graphit_version", Varchar(64), true), column("os", Varchar(32), true), column("arch", Varchar(32), true), column("person", Varchar(64), true), column("started_at", BigInt, true), column("first_seen", BigInt, true), column("last_seen", BigInt, true)
+    ], primary(&["installation_id"], true), []),
+    // The project versions each installation serves, with the name it knows them by.
+    UsageProjects => ("usage_projects", [
+        column("installation_id", Varchar(128), true), column("project_id", Varchar(26), true), column("version", Varchar(255), true), column("name", Varchar(256), true), column("first_seen", BigInt, true), column("last_seen", BigInt, true)
+    ], primary(&["installation_id", "project_id", "version"], false), [], [index("usage_projects_project", &["project_id"])]),
+    // Event counts per hour: added to, never replaced. `detail` is the tool or agent name,
+    // `project_id` and `version` are '' for an event outside a project.
+    UsageCounts => ("usage_counts", [
+        column("hour", BigInt, true), column("installation_id", Varchar(128), true), column("category", Varchar(16), true), column("event", Varchar(64), true), column("detail", Varchar(64), true), column("outcome", Varchar(16), true), column("project_id", Varchar(26), true), column("version", Varchar(255), true), column("person", Varchar(64), true), column("count", BigInt, true)
+    ], primary(&["hour", "installation_id", "category", "event", "detail", "outcome", "project_id", "version", "person"], false), [], [index("usage_counts_installation", &["installation_id"])]),
+    // The people usage names, only while the settings record them.
+    UsagePeople => ("usage_people", [
+        column("person", Varchar(64), false), column("issuer", Varchar(1024), true), column("subject", Varchar(512), true), column("name", Varchar(512), true), column("last_seen", BigInt, true)
+    ], primary(&["person"], true), []),
+    // The batches already counted, so a batch sent again is not counted twice.
+    UsageBatches => ("usage_batches", [
+        column("installation_id", Varchar(128), true), column("batch_id", Varchar(26), true), column("received_at", BigInt, true)
+    ], primary(&["installation_id", "batch_id"], false), [], [index("usage_batches_received", &["received_at"])]),
 }
 
 /// The tables migration 1 creates. Later tables belong to later migrations.
@@ -262,6 +286,15 @@ pub const MIGRATION_7_TABLES: &[Table] = &[Table::AiProviderKeys];
 
 /// The tables migration 8 adds: the service mesh's history.
 pub const MIGRATION_8_TABLES: &[Table] = &[Table::MeshRevisions];
+
+/// The tables migration 9 adds: usage reported by Graphit installations.
+pub const MIGRATION_9_TABLES: &[Table] = &[
+    Table::UsageInstallations,
+    Table::UsageProjects,
+    Table::UsageCounts,
+    Table::UsagePeople,
+    Table::UsageBatches,
+];
 
 /// Generate the fixed schema in foreign-key creation order from its single declaration:
 /// every table, each followed by its separately created indexes.

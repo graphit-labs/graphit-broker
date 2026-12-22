@@ -36,7 +36,7 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
-    assert_eq!(actual.len(), 43);
+    assert_eq!(actual.len(), 48);
     // Independent physical inventory for the current Rust schema.
     let fields: &[(&str, &[&str])] = &[
         ("schema_meta", &["id", "format", "epoch"]),
@@ -454,6 +454,54 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
                 "document",
                 "changes",
             ],
+        ),
+        (
+            "usage_installations",
+            &[
+                "installation_id",
+                "kind",
+                "graphit_version",
+                "os",
+                "arch",
+                "person",
+                "started_at",
+                "first_seen",
+                "last_seen",
+            ],
+        ),
+        (
+            "usage_projects",
+            &[
+                "installation_id",
+                "project_id",
+                "version",
+                "name",
+                "first_seen",
+                "last_seen",
+            ],
+        ),
+        (
+            "usage_counts",
+            &[
+                "hour",
+                "installation_id",
+                "category",
+                "event",
+                "detail",
+                "outcome",
+                "project_id",
+                "version",
+                "person",
+                "count",
+            ],
+        ),
+        (
+            "usage_people",
+            &["person", "issuer", "subject", "name", "last_seen"],
+        ),
+        (
+            "usage_batches",
+            &["installation_id", "batch_id", "received_at"],
         ),
     ];
     for (table, wanted) in fields {
@@ -881,7 +929,7 @@ fn timestamp_conversion_rejects_invalid_range_and_orders_numerically() {
     assert!(TimestampMicros::new(2).unwrap() > TimestampMicros::new(1).unwrap());
 }
 
-const TYPED_SCHEMA_ORACLE: usize = 302;
+const TYPED_SCHEMA_ORACLE: usize = 335;
 
 #[test]
 fn typed_schema_projects_every_declared_column_and_constraint() {
@@ -902,14 +950,14 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .filter(|table| table.primary_key().inline())
             .count(),
-        27
+        29
     );
     assert_eq!(
         definitions
             .iter()
             .filter(|table| !table.primary_key().inline())
             .count(),
-        16
+        19
     );
     assert_eq!(
         definitions
@@ -931,7 +979,7 @@ fn typed_schema_projects_every_declared_column_and_constraint() {
             .iter()
             .map(|table| table.indexes().len())
             .sum::<usize>(),
-        8
+        11
     );
     assert_eq!(
         definitions

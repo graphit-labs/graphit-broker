@@ -14,7 +14,7 @@ use broker_store::{
     schema::{
         MIGRATION_1_TABLES, MIGRATION_2_TABLES, MIGRATION_3_TABLES, MIGRATION_4_TABLES,
         MIGRATION_5_TABLES, MIGRATION_6_TABLES, MIGRATION_7_TABLES, MIGRATION_8_TABLES,
-        SchemaVersion, TABLES, Table,
+        MIGRATION_9_TABLES, SchemaVersion, TABLES, Table,
     },
     seeds::InitialSeeds,
     time::TimestampMicros,
@@ -61,6 +61,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 8,
         statements: mesh_history,
+    },
+    Migration {
+        version: 9,
+        statements: usage,
     },
 ];
 pub const LATEST: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -144,6 +148,10 @@ fn mesh_history(dialect: Dialect) -> Vec<String> {
             .to_owned(),
     );
     statements
+}
+/// Migration 9: usage reported by Graphit installations.
+fn usage(dialect: Dialect) -> Vec<String> {
+    create(dialect, MIGRATION_9_TABLES)
 }
 /// PostgreSQL sessions search `pg_catalog` first, so new tables and indexes name their schema.
 fn qualify(dialect: Dialect, ddl: String) -> String {
@@ -334,6 +342,7 @@ mod tests {
             .chain(MIGRATION_6_TABLES)
             .chain(MIGRATION_7_TABLES)
             .chain(MIGRATION_8_TABLES)
+            .chain(MIGRATION_9_TABLES)
             .collect();
         all.sort_by_key(|table| table.name());
         let mut declared: Vec<_> = TABLES.iter().collect();
@@ -376,6 +385,6 @@ mod tests {
             history[0].contains("document LONGTEXT,") || history[0].contains("document LONGTEXT")
         );
         assert!(history.last().unwrap().contains("WHERE NOT EXISTS"));
-        assert_eq!(LATEST, 8);
+        assert_eq!(LATEST, 9);
     }
 }

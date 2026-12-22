@@ -1,4 +1,4 @@
-import type { ApiTokens, Assignments, Branch, GrantRule, IndexingJob, Instructions, LocalUser, Repository, RequiredArtifacts, Status, Workers } from '@/api/schemas'
+import type { ApiTokens, Assignments, Branch, GrantRule, IndexingJob, Instructions, LocalUser, Repository, RequiredArtifacts, Status, UsageSettings, UsageSummary, Workers } from '@/api/schemas'
 import { PRESETS } from '@/lib/access'
 
 /*
@@ -352,3 +352,44 @@ export const apiTokens: ApiTokens = {
   allowed_hosts: ['github.com', 'gitlab.acme.dev', 'bitbucket.org'],
 }
 export const PROBED_MARKER = { id: '01JNEWPROJ0000000000000001', name: 'payments', ephemeral: false }
+
+export const usageSettings: UsageSettings = { categories: ['installation', 'project', 'mcp', 'web'], people: true, retention_days: 365 }
+
+const DAY = 86_400_000
+const iso = (ms: number) => new Date(ms).toISOString()
+/** A month of usage from two installations: a laptop and the shared server. */
+export function usage(days: number): UsageSummary {
+  const now = Date.now()
+  const daily = Array.from({ length: Math.min(days, 30) }, (_, i) => {
+    const at = now - (Math.min(days, 30) - 1 - i) * DAY
+    const weekend = [0, 6].includes(new Date(at).getUTCDay())
+    const k = weekend ? 0.2 : 1
+    return { day: iso(at).slice(0, 10), categories: { installation: 2, project: Math.round(6 * k) + 1, mcp: Math.round((140 + (i % 5) * 23) * k), web: Math.round((18 + (i % 3) * 7) * k) } }
+  })
+  const sum = (c: 'installation' | 'project' | 'mcp' | 'web') => daily.reduce((a, d) => a + d.categories[c], 0)
+  return {
+    days,
+    since: iso(now - days * DAY),
+    totals: { installations: 2, active_installations: 2, projects: 2, people: 2, events: sum('installation') + sum('project') + sum('mcp') + sum('web') },
+    daily,
+    installations: [
+      { id: 'srv-graphit-web', kind: 'server', graphit_version: '0.9.0', os: 'linux', arch: 'x86_64', person: null, started_at: iso(now - 3 * DAY), first_seen: iso(now - 40 * DAY), last_seen: iso(now - 120_000), projects: 2, events: sum('mcp') + sum('web') },
+      { id: 'ana-laptop', kind: 'local', graphit_version: '0.9.0', os: 'macos', arch: 'aarch64', person: 'Ana Souza', started_at: iso(now - DAY), first_seen: iso(now - 20 * DAY), last_seen: iso(now - 300_000), projects: 1, events: sum('installation') + sum('project') },
+    ],
+    projects: [
+      { id: '01D39ZY06FGSCTVN4T2V9PKHFZ', name: 'orders', versions: ['main', 'release/2.4'], installations: 2, last_seen: iso(now - 120_000), events: { mcp: sum('mcp'), web: sum('web'), project: sum('project') }, index_runs: sum('project'), index_failures: 2 },
+      { id: '01D39ZY06FGSCTVN4T2V9PKHG0', name: 'shop', versions: ['main'], installations: 1, last_seen: iso(now - 600_000), events: { mcp: 210 }, index_runs: 12, index_failures: 0 },
+    ],
+    people: [
+      { person: 'a1', name: 'Ana Souza', subject: 'ana', last_seen: iso(now - 300_000), events: { mcp: 1840, web: 220 } },
+      { person: 'b2', name: 'Bruno Lima', subject: 'bruno', last_seen: iso(now - 2 * DAY), events: { mcp: 960, web: 75 } },
+    ],
+    events: [
+      { category: 'mcp', event: 'tool_call', detail: 'graphit_search', outcome: 'ok', count: 1320 },
+      { category: 'mcp', event: 'tool_call', detail: 'graphit_ast_search', outcome: 'ok', count: 980 },
+      { category: 'web', event: 'live_turn', detail: 'claude', outcome: 'ok', count: 240 },
+      { category: 'mcp', event: 'tool_call', detail: 'graphit_mesh', outcome: 'error', count: 12 },
+      { category: 'project', event: 'index', detail: 'incremental', outcome: 'ok', count: 96 },
+    ],
+  }
+}

@@ -139,7 +139,7 @@ the scope and module; the Broker decides everything else from the caller's grant
 | Scope | Request | Object roots under the route's `base_prefix` |
 |---|---|---|
 | Project module | `{"scope":"project","project_id":ID,"module":M}`, `M` = `task`, `memory`, `knowledge`, `ast`, `answer` | `v1/projects/{id}/corpora/{M}` |
-| Project Hub | same with `"module":"hub"` | `v1/projects/{id}/registry`, `/artifacts`, `/hub/metadata`, `/hub/events` |
+| Project Hub | same with `"module":"hub"` | `v1/projects/{id}/registry`, `/artifacts`, `/hub/metadata` |
 | User corpus | `{"scope":"user","module":M,"installation_id":ID}`, `M` = `memory`, `answer` | `v1/installations/{id}/users/{user}/corpora/{M}` |
 | Global Hub | `{"scope":"hub","module":"hub"}` | `v1/hub/global/registry`, `v1/hub/global/rules` |
 

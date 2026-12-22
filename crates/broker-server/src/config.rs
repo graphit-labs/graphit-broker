@@ -615,6 +615,7 @@ pub(crate) struct Server {
     public_url: String,
     instruction_overrides_file: Option<PathBuf>,
     required_artifacts_file: Option<PathBuf>,
+    usage_settings_file: Option<PathBuf>,
     #[serde(default = "read_timeout")]
     read_timeout: Budget,
     #[serde(default = "write_timeout")]
@@ -1216,6 +1217,7 @@ pub struct PreparedConfig {
     pub(crate) configuration_yaml: Option<String>,
     pub(crate) instruction_overrides_file: PathBuf,
     pub(crate) required_artifacts_file: PathBuf,
+    pub(crate) usage_settings_file: PathBuf,
     pub(crate) indexing: Option<PreparedIndexing>,
 }
 impl PreparedConfig {
@@ -1734,6 +1736,13 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
             .clone()
             .unwrap_or_else(|| "required-artifacts.json".into()),
     )?;
+    let usage_settings_file = resolve(
+        base,
+        server
+            .usage_settings_file
+            .clone()
+            .unwrap_or_else(|| "usage-settings.json".into()),
+    )?;
     let mut prepared = PreparedConfig {
         server,
         database,
@@ -1760,6 +1769,7 @@ async fn prepare(config: Config, base: &Path) -> Result<PreparedConfig, ServerEr
         configuration_yaml: None,
         instruction_overrides_file,
         required_artifacts_file,
+        usage_settings_file,
         indexing,
     };
     if let Some(view) = configuration_view {

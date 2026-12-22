@@ -51,6 +51,8 @@ include tokens, provider responses or secrets.
 | GET | `/v1/ai-keys` | always | The AI provider keys a person saved, without the keys |
 | PUT, DELETE | `/v1/ai-keys/{provider}` | always | Save or remove one |
 | GET | `/v1/ai-key-secrets` | always | The keys themselves, for one agent run |
+| GET | `/v1/usage/policy` | always | Which usage the Broker keeps |
+| POST | `/v1/usage/events` | always | A Graphit installation reports its hourly usage counts |
 | POST | `/v1/embeddings` | `services.embeddings` | Embeddings |
 | POST | `/v1/rerank` | `services.rerank` | Rerank |
 | PUT | `/v1/instances/{id}/inventory` | `presence` | Register an instance's inventory |
@@ -511,6 +513,55 @@ Liveness is WebSocket ping/pong only. The server sends a Ping every third of
 expires. Every `heartbeat_timeout` the server also checks a subscriber's access to the
 project again, without a new view. The role and project of a connection cannot
 change. On lost authorization the server sends an error frame and closes with code 1008.
+
+## Usage
+
+Graphit installations whose provider is this Broker report what they do, counted per hour, for
+the console's [usage dashboard](administration.md#usage). Both routes take a Broker JWT or a
+service credential of the local audience, like `/v1/identity`; without one they answer `401`.
+
+`GET /v1/usage/policy` returns what the [usage settings](administration.md#usage) keep:
+
+```json
+{"categories":["installation","project","mcp","web"],"people":false}
+```
+
+An installation counts only these categories and names people only when `people` is `true`.
+
+`POST /v1/usage/events` takes one report (at most 4 MiB, 5000 counts and 2000 projects):
+
+```json
+{
+  "batch": "01JFZ0000000000000000000A1",
+  "installation": {"id": "ana-laptop", "kind": "local", "version": "0.9.0",
+    "os": "linux", "arch": "x86_64", "started_at": 1766400000},
+  "projects": [{"id": "01D39ZY06FGSCTVN4T2V9PKHFZ", "version": "main", "name": "orders"}],
+  "counts": [
+    {"hour": 1766408400, "category": "mcp", "event": "tool_call", "detail": "graphit_search",
+     "outcome": "ok", "project": "01D39ZY06FGSCTVN4T2V9PKHFZ", "version": "main", "count": 12,
+     "person": {"issuer": "https://broker.example", "subject": "ana", "name": "Ana"}}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `batch` | A ULID the installation picks. A batch already counted in the last 7 days counts nothing again, so a report can be resent safely |
+| `installation` | `id` (1 to 128 letters, digits, `.`, `_` or `-`), `kind` (`local` for a person's own, `server` for a shared Graphit server), the Graphit version, `os`, `arch` and when its daemon started (Unix seconds) |
+| `projects` | Every project version the installation serves now; versions it no longer lists leave its list |
+| `counts[].hour` | The hour's start in Unix seconds, at most one hour ahead and within the retention |
+| `counts[].category` | `installation`, `project`, `mcp` or `web` |
+| `counts[].event`, `detail` | A lowercase event name (`daemon_start`, `daemon_stop`, `project_register`, `index`, `tool_call`, `hook`, `live_turn`, `answer_refine`, `api_call`) and its tool, agent, web route or kind, up to 64 characters |
+| `counts[].outcome` | `ok`, `error` or `cancelled` |
+| `counts[].project`, `version` | The project version the event is for, or empty |
+| `counts[].person` | Only from a service credential (a shared server acting for someone signed in to this Broker): who the count is for. A person's own report is always counted as that person |
+| `counts[].count` | 1 to 1,000,000 |
+
+The Broker keeps only what the settings keep at the time of the report: counts of other
+categories are dropped, people are dropped unless `people` is on, the installation is updated only
+with `installation` and the project list only with `project`. It answers
+`{"counted":N,"policy":{…}}` with the current policy; `counted` is 0 for a batch already counted.
+A malformed report is refused whole with `400 invalid_usage_report`.
 
 ## Agent instructions
 

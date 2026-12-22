@@ -271,6 +271,49 @@ export type Status = z.infer<typeof status>
 export const instructions = z.object({ templates: z.record(z.string(), z.object({ markdown: z.string(), enabled: z.boolean() })) })
 export type Instructions = z.infer<typeof instructions>
 
+// crates/broker-presence/src/usage.rs and crates/broker-control/src/usage.rs
+export const USAGE_CATEGORIES = ['installation', 'project', 'mcp', 'web'] as const
+export type UsageCategory = (typeof USAGE_CATEGORIES)[number]
+export const usageSettings = z.object({ categories: z.array(z.enum(USAGE_CATEGORIES)), people: z.boolean(), retention_days: z.number() })
+export type UsageSettings = z.infer<typeof usageSettings>
+const counts = z.record(z.string(), z.number())
+export const usageSummary = z.object({
+  days: z.number(),
+  since: z.string(),
+  totals: z.object({ installations: z.number(), active_installations: z.number(), projects: z.number(), people: z.number(), events: z.number() }),
+  daily: z.array(z.object({ day: z.string(), categories: counts })),
+  installations: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.string(),
+      graphit_version: z.string(),
+      os: z.string(),
+      arch: z.string(),
+      person: z.string().nullable(),
+      started_at: z.string().nullable(),
+      first_seen: z.string(),
+      last_seen: z.string(),
+      projects: z.number(),
+      events: z.number(),
+    }),
+  ),
+  projects: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      versions: z.array(z.string()),
+      installations: z.number(),
+      last_seen: z.string(),
+      events: counts,
+      index_runs: z.number(),
+      index_failures: z.number(),
+    }),
+  ),
+  people: z.array(z.object({ person: z.string(), name: z.string(), subject: z.string(), last_seen: z.string(), events: counts })),
+  events: z.array(z.object({ category: z.string(), event: z.string(), detail: z.string(), outcome: z.string(), count: z.number() })),
+})
+export type UsageSummary = z.infer<typeof usageSummary>
+
 /** Mirror of the client's `ArtifactType` (graphit-code crates/graphit-hub/src/source.rs). */
 export const ARTIFACT_TYPES = ['skill', 'command', 'workflow', 'agent', 'rule', 'mcp', 'ast', 'knowledge', 'language', 'power', 'hook'] as const
 export type ArtifactType = (typeof ARTIFACT_TYPES)[number]

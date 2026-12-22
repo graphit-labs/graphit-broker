@@ -50,6 +50,7 @@
     "people": "People & services",
     "admins": "Admins",
     "platform": "Platform status",
+    "usage": "Usage",
     "instructions": "Agent instructions",
     "artifacts": "Required artifacts",
     "more": "More",
@@ -64,7 +65,8 @@
       "instructions": "Instructions",
       "artifacts": "Artifacts",
       "repositories": "Repos",
-      "mesh": "Mesh"
+      "mesh": "Mesh",
+      "usage": "Usage"
     },
     "repositories": "Repositories",
     "mesh": "Service mesh"
@@ -743,6 +745,123 @@
     "rawTitle": "Deployment configuration",
     "rawNote": "Secrets are redacted. Changes need a restart.",
     "copyYaml": "Copy configuration"
+  },
+  "usage": {
+    "title": "Usage",
+    "description": "What the Graphit installations signed in to this Broker report: installations, projects, MCP tool calls and the web UI, counted per hour.",
+    "period": "Period",
+    "days_one": "{{count}} day",
+    "days_other": "{{count}} days",
+    "error": "Could not load usage",
+    "none": "Nothing in this period.",
+    "anonymous": "Anonymous",
+    "empty": {
+      "title": "No usage reported yet",
+      "body": "Graphit installations signed in to this Broker send usage every few minutes. Graphit with the local provider sends nothing."
+    },
+    "settings": {
+      "title": "What is recorded",
+      "how": "Installations read these settings and send only what they keep; the Broker drops anything else. Counts never include arguments, prompts or content.",
+      "categories": "Event categories",
+      "people": "Record who did it",
+      "peopleOn": "Counts name the person signed in to this Broker (their name and subject).",
+      "peopleOff": "Counts are anonymous: installations and projects only.",
+      "retention": "Keep counts for (days)",
+      "retentionHint": "Older counts are deleted. From 1 to 3650 days.",
+      "retentionError": "Enter a whole number of days from 1 to 3650.",
+      "save": "Save settings",
+      "reset": "Discard changes",
+      "saved": "Usage settings saved",
+      "failed": "Could not save the usage settings",
+      "error": "Could not load the usage settings",
+      "readOnly": "You can read these settings, but only an administrator can change them."
+    },
+    "categories": {
+      "installation": "Installations",
+      "project": "Projects and indexing",
+      "mcp": "MCP tool calls",
+      "web": "Web UI and Live search"
+    },
+    "categoryHints": {
+      "installation": "Each installation's version and system, and its daemon starting and stopping.",
+      "project": "The project versions each installation serves, projects registered with graphit init, and indexing runs.",
+      "mcp": "Calls to each Graphit MCP tool and whether they succeeded.",
+      "web": "Web UI calls per route, Live search turns per agent and Answer refinements."
+    },
+    "kinds": {
+      "local": "Personal",
+      "server": "Shared server"
+    },
+    "outcomes": {
+      "ok": "OK",
+      "error": "Error",
+      "cancelled": "Cancelled"
+    },
+    "eventNames": {
+      "daemon_start": "Daemon started",
+      "daemon_stop": "Daemon stopped",
+      "project_register": "Project registered",
+      "index": "Indexing",
+      "tool_call": "Tool call",
+      "hook": "Agent hook",
+      "live_turn": "Live search turn",
+      "answer_refine": "Answer refinement",
+      "api_call": "Web UI call"
+    },
+    "totals": {
+      "installations": "Installations",
+      "active_one": "{{count}} active in the last 7 days",
+      "active_other": "{{count}} active in the last 7 days",
+      "projects": "Projects with Graphit",
+      "people": "People",
+      "events_one": "Events in {{count}} day",
+      "events_other": "Events in {{count}} days"
+    },
+    "daily": {
+      "title": "Events per day",
+      "view": "View",
+      "chart": "Chart",
+      "table": "Table",
+      "legend": "Categories",
+      "day": "Day",
+      "total": "Total",
+      "none": "No events in this period.",
+      "summary": "Events per day by category; the busiest day had {{max}}. Switch to Table to read every value.",
+      "peak": "Busiest day: {{max}}"
+    },
+    "installations": {
+      "title": "Installations",
+      "id": "Installation",
+      "kind": "Kind",
+      "version": "Graphit",
+      "person": "Person",
+      "projects": "Projects",
+      "events": "Events",
+      "lastSeen": "Last report"
+    },
+    "projects": {
+      "title": "Projects",
+      "name": "Project",
+      "versions": "Versions",
+      "installations": "Installations",
+      "events": "Events",
+      "index": "Indexing runs",
+      "indexFailed": "{{runs}} ({{failed}} failed)",
+      "lastSeen": "Last report"
+    },
+    "people": {
+      "title": "People",
+      "name": "Person",
+      "lastSeen": "Last seen"
+    },
+    "events": {
+      "title": "Most counted events",
+      "category": "Category",
+      "event": "Event",
+      "detail": "Tool or agent",
+      "outcome": "Outcome",
+      "count": "Count"
+    }
   },
   "instructions": {
     "title": "Agent instructions",

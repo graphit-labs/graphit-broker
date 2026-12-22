@@ -500,7 +500,7 @@ fn success(reply: Reply, service: &Minio, claims: &Value) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "actual TCP, PostgreSQL TLS NOSUPERUSER, Native/opaque grants, SDK STS and signed S3 PROJECT Hub metadata/events isolation"]
+#[ignore = "actual TCP, PostgreSQL TLS NOSUPERUSER, Native/opaque grants, SDK STS and signed S3 PROJECT Hub metadata isolation"]
 async fn project_hub_metadata_events_storage_contract() {
     let f = Fixture::new(true).await;
     let mut c = f.connection().await;
@@ -675,7 +675,7 @@ async fn project_hub_metadata_events_storage_contract() {
     );
     c.execute("ALTER TABLE public.broker_instances OWNER TO postgres;ALTER TABLE public.broker_instance_project_versions OWNER TO postgres;REVOKE SELECT ON public.broker_instances,public.broker_instance_project_versions FROM hub_owner").await.unwrap();
     for (actor, address, bearer) in actors {
-        for leaf in ["registry", "artifacts", "hub/metadata", "hub/events"] {
+        for leaf in ["registry", "artifacts", "hub/metadata"] {
             eprintln!("PROJECT Hub four operations {actor}/{leaf}");
             let root = format!("tenant/v1/projects/{A}/{leaf}");
             let seed = format!("{root}/dataset/seed");
@@ -966,11 +966,11 @@ async fn project_hub_metadata_events_storage_contract() {
             }
         }
     }
-    // An ancestor Hub prefix intersects only metadata/events, excluding legacy roots and corpora.
+    // An ancestor Hub prefix intersects only metadata, excluding legacy roots and corpora.
     scoped(&mut c, "read", "v1/projects/{project}/hub").await;
     let keys = success(post(native, &[primary], body()).await, &service, &claims);
     let client = objects(&keys);
-    for leaf in ["metadata", "events"] {
+    for leaf in ["metadata"] {
         s3_ok(
             client
                 .get(&ObjectPath::from(format!(
@@ -981,7 +981,7 @@ async fn project_hub_metadata_events_storage_contract() {
             &keys,
         );
     }
-    for leaf in ["registry", "artifacts", "corpora/memory"] {
+    for leaf in ["hub/events", "registry", "artifacts", "corpora/memory"] {
         denied(
             client
                 .get(&ObjectPath::from(format!(
@@ -1107,7 +1107,7 @@ async fn project_hub_metadata_events_storage_contract() {
     s3_ok(
         objects(&current)
             .get(&ObjectPath::from(format!(
-                "tenant/v1/projects/{A}/hub/events/dataset/seed"
+                "tenant/v1/projects/{A}/hub/metadata/dataset/seed"
             )))
             .await,
         "opaque unchanged actual owner",

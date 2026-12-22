@@ -203,6 +203,7 @@ async fn serve_inner(
         configuration_yaml,
         instruction_overrides_file,
         required_artifacts_file,
+        usage_settings_file,
         indexing,
     } = config;
     let public_url = server.public_url().to_owned();
@@ -552,7 +553,7 @@ async fn serve_inner(
                     enabled: storage.enabled,
                 },
                 catalog: HubCatalogHttpConfig {
-                    audience,
+                    audience: audience.clone(),
                     default_route,
                     query_bytes: storage.head_bytes,
                     request_timeout: storage.request_timeout(),
@@ -578,6 +579,13 @@ async fn serve_inner(
             local_login: local_login.clone(),
             indexing,
             mesh: mesh_http,
+            usage: Some(broker_presence::UsageHttp {
+                settings: DocumentHttpConfig {
+                    file: usage_settings_file,
+                    timeout: storage.request_timeout(),
+                    audience,
+                },
+            }),
         };
         broker_presence::app(control.clone(), http).map_err(|_| ServerError::Configuration)
     })();

@@ -32,6 +32,7 @@ mod indexing;
 mod mesh;
 pub use mesh::AdminMesh;
 mod platform;
+mod usage;
 pub use platform::{AdminCatalog, AdminPlatform};
 
 /// Admin cookie sessions: how long a session lasts and whether the cookie is `Secure`.
@@ -152,6 +153,7 @@ pub fn admin_router(
         router = indexing::routes(router);
     }
     router = mesh::routes(router);
+    router = usage::routes(router);
     let limit = axum::extract::DefaultBodyLimit::max(config.body_bytes.get());
     Ok(router.layer(limit).with_state(Arc::new(AdminState {
         control: Arc::new(control.with_timeout(config.request_timeout)),

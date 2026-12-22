@@ -46,6 +46,10 @@ pub struct AdminHttp {
     /// Served with cookie sessions only.
     pub required_artifacts: Option<DocumentHttpConfig>,
 }
+/// Usage reports from Graphit installations, their settings and the console's dashboard.
+pub struct UsageHttp {
+    pub settings: DocumentHttpConfig,
+}
 /// Instance inventory and the realtime socket.
 pub struct PresenceHttp {
     /// Broker JWTs are accepted.
@@ -79,6 +83,8 @@ pub struct HttpConfig {
     pub indexing: Option<(Arc<broker_control::Indexing>, crate::IndexingHttpConfig)>,
     /// The service mesh API; it needs the Hub catalogue, so storage.
     pub mesh: Option<crate::MeshHttp>,
+    /// Usage reports and their settings.
+    pub usage: Option<UsageHttp>,
 }
 
 /// All Broker routes over `control`. Any invalid group configuration is `configuration`.
@@ -95,6 +101,7 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
         local_login,
         indexing,
         mesh,
+        usage,
     } = config;
     let reader = storage
         .service
@@ -128,6 +135,15 @@ pub fn app(control: Arc<Control>, config: HttpConfig) -> Result<Router, Error> {
             .merge(catalog)
             .merge(identity)
             .merge(ai_keys)
+            .merge(match usage {
+                Some(usage) => crate::usage_router(
+                    control.clone(),
+                    crate::UsageHttpConfig {
+                        settings: usage.settings,
+                    },
+                )?,
+                None => Router::new(),
+            })
             .merge(crate::upstream_login_router(
                 control.clone(),
                 upstream_login,

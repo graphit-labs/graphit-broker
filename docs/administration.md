@@ -135,6 +135,30 @@ says why (access denied, credentials, timeout, network) and at which step (assum
 reading the bucket), and the counts show as unavailable. See
 [storage permissions](authorization.md#storage-permissions).
 
+### Usage
+
+What the Graphit installations whose provider is this Broker report: each installation (personal
+or a shared server, its Graphit version and system, when it last reported), the projects with
+Graphit installed and the versions each installation serves, events per day by category, people
+and the most counted events, over the last 7, 30 or 90 days. Graphit with the local provider sends
+nothing. Counts never carry tool arguments, prompts or content.
+
+The settings at the top decide what is recorded, and installations read them before every report:
+
+| Setting | Meaning |
+|---|---|
+| Event categories | **Installations** (version, system, daemon start and stop), **Projects and indexing** (the project versions each installation serves, `graphit init` registrations, indexing runs), **MCP tool calls** (per tool, with the outcome), **Web UI and Live search** (web UI calls per route, Live search turns per agent, Answer refinements). A category left out is neither sent nor stored |
+| Record who did it | Off (default): counts are anonymous. On: each count names the person signed in to this Broker (their name and subject; a key derived from issuer and subject joins the counts) |
+| Keep counts for | 1 to 3650 days (default 365); older counts are deleted |
+
+Turning a category or people off applies to new reports; what was already stored stays until the
+retention removes it. The settings are stored in `server.usage_settings_file` (default
+`usage-settings.json` next to the config), written atomically like the agent instructions;
+replicas must share it the same way. Without the file every category is kept, anonymously, for
+365 days. Viewing the page needs `configuration.read`; changing the settings needs the `admin`
+role. The counts live in the Broker's database (`usage_*` tables, created by migration 9 in Graphit
+Broker 0.9.0).
+
 ### Agent instructions
 
 Broker-wide Markdown overrides for the instruction templates Graphit agents sync. Name an
@@ -189,8 +213,8 @@ client can read the enabled entries.
 
 The console uses this API; scripts can call it too. Authenticate with the console cookie (and
 `X-CSRF-Token` on writes) or with a bearer token (see
-[authentication](authentication.md#console-sign-in)); `agent-instructions` and
-`required-artifacts` take the cookie only. All paths are under `/admin/api/v1/`.
+[authentication](authentication.md#console-sign-in)); `agent-instructions`,
+`required-artifacts` and `usage/settings` take the cookie only. All paths are under `/admin/api/v1/`.
 
 | Method and path | Action needed | Purpose |
 |---|---|---|
@@ -220,6 +244,8 @@ The console uses this API; scripts can call it too. Authenticate with the consol
 | `DELETE local-users/{username}/credentials/{id}` | `users.write` | Revoke one |
 | `GET agent-instructions`, `PUT agent-instructions` | `configuration.read`, `admin` | Read or replace the override collection |
 | `GET required-artifacts`, `PUT required-artifacts` | `configuration.read`, `admin` | Read or replace the required Hub artifact list |
+| `GET usage?days=N` | `configuration.read` | The usage dashboard over the last N days (1 to 366, default 30): totals, events per day and category, installations, projects, people and the most counted events |
+| `GET usage/settings`, `PUT usage/settings` | `configuration.read`, `admin` | Read or replace `{"categories":[…],"people":false,"retention_days":365}` |
 | `GET repositories`, `POST repositories` | `repositories.read`, `repositories.write` | List or register repositories: `{"name","url","provider?","branches?":{"include","exclude","max"},"api_url?","api_token?","options?":{"submodules","partial_clone"}}` (`url` is SSH or HTTPS); `provider` is `github`, `gitlab`, `bitbucket_cloud`, `bitbucket_dc`, `gitea` (Gitea and Forgejo) or `generic`. Registering answers the webhook `{"url","secret","signature_header","signing_token?"}` once, creates the webhook through the provider API when a token applies, and queues a probe |
 | `GET repositories/{id}`, `PUT repositories/{id}`, `DELETE repositories/{id}` | `repositories.read`, `repositories.write` | Repository (with its `webhook` state: `active`, `failed` or `manual`, its `options` and `deleting_since`), its branches and newest jobs; edit `{"name?","branches?","enabled?","api_url?","options?"}` (changed filters queue a scan; turning `submodules` on or off rebuilds every indexed branch); delete it with its jobs, managed grant and managed hook: `{"state":"deleted","webhook":{"state":"deleted\|manual\|delete_failed","error"}}`. `?retire=true` first retires every branch: `202 {"state":"retiring",…}`, the repository shows `deleting` and goes once the payloads are purged |
 | `POST repositories/{id}/webhook` | `repositories.write` | Create (or retry) the webhook through the provider API: `{"webhook"}` |

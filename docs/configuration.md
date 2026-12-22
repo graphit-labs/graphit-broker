@@ -220,6 +220,7 @@ be omitted. Keys marked "optional" turn a feature on when present.
 | `body_bytes` | 4 MiB | Default request body cap |
 | `instruction_overrides_file` | `agent-instructions.json` | Where the console stores agent-instruction overrides |
 | `required_artifacts_file` | `required-artifacts.json` | Where the console stores the [required Hub artifacts](administration.md#required-artifacts) |
+| `usage_settings_file` | `usage-settings.json` | Where the console stores the [usage settings](administration.md#usage) |
 
 ### `database`
 

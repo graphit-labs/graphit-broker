@@ -102,7 +102,6 @@ impl StorageScope {
                 format!("v1/projects/{project_id}/registry"),
                 format!("v1/projects/{project_id}/artifacts"),
                 format!("v1/projects/{project_id}/hub/metadata"),
-                format!("v1/projects/{project_id}/hub/events"),
             ],
             Self::Project { project_id, module } => vec![format!(
                 "v1/projects/{project_id}/corpora/{}",

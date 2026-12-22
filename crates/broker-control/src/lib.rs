@@ -48,6 +48,11 @@ pub mod admin_errors {
 
 mod ai_keys;
 pub use ai_keys::{AI_KEY_MAX_BYTES, AiKeyOwner, AiKeySecret, AiKeyView};
+mod usage;
+pub use usage::{
+    USAGE_CATEGORIES, USAGE_MAX_COUNTS, USAGE_MAX_PROJECTS, UsageCount, UsageInstallation,
+    UsagePerson, UsagePolicy, UsageProject, UsageReport, UsageSummary,
+};
 
 mod model_admission;
 pub use model_admission::{ModelAdmission, ModelKind};

@@ -192,6 +192,27 @@ export function useSaveInstructions() {
   })
 }
 
+export function useUsage(days: number) {
+  return useQuery({
+    queryKey: ['usage', days],
+    queryFn: ({ signal }) => get(`${s.API}/usage?days=${days}`, s.usageSummary, signal),
+    placeholderData: keepPreviousData,
+    refetchInterval: 60_000,
+  })
+}
+
+export function useUsageSettings() {
+  return useQuery({ queryKey: ['usage-settings'], queryFn: ({ signal }) => get(`${s.API}/usage/settings`, s.usageSettings, signal) })
+}
+
+export function useSaveUsageSettings() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (doc: s.UsageSettings) => send('PUT', `${s.API}/usage/settings`, doc, s.usageSettings),
+    onSuccess: (doc) => client.setQueryData(['usage-settings'], doc),
+  })
+}
+
 export function useRequiredArtifacts() {
   return useQuery({ queryKey: ['required-artifacts'], queryFn: ({ signal }) => get(`${s.API}/required-artifacts`, s.requiredArtifacts, signal) })
 }

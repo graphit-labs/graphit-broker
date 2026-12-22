@@ -32,6 +32,11 @@
 :root {
   /* Surfaces */
   --bg: #f6f7f9;
+  /* Usage chart categories, in this order (validated with the dataviz palette checks). */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
   --surface: #ffffff;
   --surface-2: #eff1f4;
   --surface-3: #e5e8ed;
@@ -89,6 +94,10 @@
 
 .dark {
   --bg: #0e1014;
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
   --surface: #15181e;
   --surface-2: #1c2028;
   --surface-3: #252a34;

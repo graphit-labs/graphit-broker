@@ -10,6 +10,7 @@ import { RequiredArtifactsPage } from '@/features/artifacts/RequiredArtifactsPag
 import { PeoplePage } from '@/features/people/PeoplePage'
 import { PlatformPage } from '@/features/platform/PlatformPage'
 import { RepositoriesPage } from '@/features/repositories/RepositoriesPage'
+import { UsagePage } from '@/features/usage/UsagePage'
 import { NAV, visibleNav, type NavArea } from './nav'
 import { useSession } from './session'
 
@@ -38,6 +39,7 @@ export const routes: RouteObject[] = [
       { path: 'admins', element: <Gate area="admins"><AdminsPage /></Gate> },
       { path: 'repositories/:id?', element: <Gate area="repositories"><RepositoriesPage /></Gate> },
       { path: 'platform', element: <Gate area="platform"><PlatformPage /></Gate> },
+      { path: 'usage', element: <Gate area="usage"><UsagePage /></Gate> },
       { path: 'instructions', element: <Gate area="instructions"><InstructionsPage /></Gate> },
       { path: 'required-artifacts', element: <Gate area="artifacts"><RequiredArtifactsPage /></Gate> },
       { path: '*', element: <NotFound /> },
