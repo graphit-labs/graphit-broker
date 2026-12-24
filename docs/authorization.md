@@ -79,7 +79,7 @@ Grants add up; there is no deny rule. A request that no grant matches is refused
 | `embeddings` | `/v1/embeddings` |
 | `rerank` | `/v1/rerank` (separate from `embeddings`) |
 | `presence:read`, `presence:publish` | Instance inventory and realtime |
-| `ai_keys` | Keeping people's own AI provider keys ([`/v1/ai-keys`](api.md#peoples-ai-keys)). Only a **service identity** can use it, together with the person's own token; a person's bearer is refused even under `*`. No preset includes it: it is for the service identity of a Graphit Code server |
+| `ai_keys` | Keeping people's own AI credentials: API keys, subscription tokens and login files ([`/v1/ai-keys`](api.md#peoples-ai-keys)). Only a **service identity** can use it, together with the person's own token; a person's bearer is refused even under `*`. No preset includes it: it is for the service identity of a Graphit Code server |
 | `indexing:work` | Repository indexing workers: register, lease, heartbeat and complete jobs, and push the [service mesh](mesh.md) documents of the projects their registered repositories are pinned to. Grant it on all projects (`*`) |
 
 Embeddings and rerank requests carry no project, so a grant with specific projects still
@@ -128,8 +128,8 @@ credential** so that it stays signed in: create a service identity under **Peopl
 
 Its indexes are then embedded through the Broker, and everyone who signs in to the server
 through the Broker searches them fully. People's own grants still decide which projects each of
-them sees. `ai_keys` lets people save their own AI provider key in the server's web UI; without
-it everyone uses the server's key. Drop `s3` when the Broker has no storage, and `rerank` when it serves none.
+them sees. `ai_keys` lets people save their own AI credential (an API key or their agent subscription's
+token or login file) in the server's web UI; without it everyone uses the server's. Drop `s3` when the Broker has no storage, and `rerank` when it serves none.
 
 ## Storage credentials
 

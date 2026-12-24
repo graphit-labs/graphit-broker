@@ -267,7 +267,7 @@ Connection URIs and in-memory SQLite paths are rejected. See
 | `kid` | required | Key ID published in the JWKS |
 | `pkcs8_file` | required | Signing key file |
 | `key_bytes` | `8192` | Size cap of the signing key file |
-| `pepper` | required | Secret of at least 32 bytes used for every credential digest and to encrypt repository secrets and people's AI keys |
+| `pepper` | required | Secret of at least 32 bytes used for every credential digest and to encrypt repository secrets and people's AI credentials |
 | `digest.*` | 256 / 8192 / 256 / 256 / 256 | Size caps: `pepper_bytes`, `token_bytes`, `binding_bytes`, `subject_bytes`, `recovery_bytes` |
 | `service_credential_max_ttl` | `365d` | Longest lifetime of a service credential (1 hour to 5 years) |
 | `local` | optional | Local users; see below |

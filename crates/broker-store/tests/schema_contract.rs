@@ -432,11 +432,12 @@ fn complete_schema_is_idempotent_and_matches_maintained_durable_fields() {
         ("mesh_system_resources", &["project_id", "resources_json"]),
         ("mesh_system_details", &["project_id", "details_json"]),
         (
-            "ai_provider_keys",
+            "ai_credentials",
             &[
                 "owner",
                 "provider",
-                "key_ciphertext",
+                "kind",
+                "secret_ciphertext",
                 "hint",
                 "created_at",
                 "updated_at",
@@ -796,6 +797,7 @@ fn dialects_select_static_sql_without_placeholder_or_identifier_rewriting() {
                 | Table::MeshSystemResources
                 | Table::MeshSystemDetails
                 | Table::MeshRevisions
+                | Table::AiCredentials
         ) {
             assert_eq!(body.replace("LONGTEXT", "TEXT"), sqlite);
         } else {
@@ -929,7 +931,7 @@ fn timestamp_conversion_rejects_invalid_range_and_orders_numerically() {
     assert!(TimestampMicros::new(2).unwrap() > TimestampMicros::new(1).unwrap());
 }
 
-const TYPED_SCHEMA_ORACLE: usize = 335;
+const TYPED_SCHEMA_ORACLE: usize = 336;
 
 #[test]
 fn typed_schema_projects_every_declared_column_and_constraint() {

@@ -483,7 +483,7 @@ async fn migration_6_drops_v1_documents(backend: Backend) {
     assert_eq!(
         f.scalar("SELECT MAX(version) FROM schema_migrations", &[])
             .await,
-        Value::Int(9)
+        Value::Int(10)
     );
     // The mesh starts over from the next v2 push.
     let mesh = mesh(&f);

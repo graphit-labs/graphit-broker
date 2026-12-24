@@ -187,10 +187,12 @@ tables! {
     MeshSystemDetails => ("mesh_system_details", [
         column("project_id", Varchar(26), false), column("details_json", LargeText, true)
     ], primary(&["project_id"], true), []),
-    // People's own AI provider keys (migration 7). `owner` is the person's OIDC subject;
-    // `hint` is the key's ending, the only part ever shown.
-    AiProviderKeys => ("ai_provider_keys", [
-        column("owner", Varchar(128), true), column("provider", Varchar(32), true), column("key_ciphertext", Text, true), column("hint", Varchar(8), true), column("created_at", BigInt, true), column("updated_at", BigInt, true)
+    // People's own AI credentials (migration 10, which replaced migration 7's
+    // `ai_provider_keys`): one per owner and provider or agent account. `owner` is the person's
+    // OIDC subject; `kind` says what the secret is (an API key, a subscription token or a login
+    // file); `hint` is what is ever shown of it.
+    AiCredentials => ("ai_credentials", [
+        column("owner", Varchar(128), true), column("provider", Varchar(32), true), column("kind", Varchar(32), true), column("secret_ciphertext", LargeText, true), column("hint", Varchar(8), true), column("created_at", BigInt, true), column("updated_at", BigInt, true)
     ], primary(&["owner", "provider"], false), []),
     // Every state a project version's mesh has been in (migration 8): never updated or deleted.
     // A `retired` row, without a document, is where its branch left the mesh. `changes` is what
@@ -281,11 +283,31 @@ pub const MIGRATION_5_TABLES: &[Table] = &[Table::MeshSystemResources];
 /// The tables migration 6 adds: what the mesh graph reads of each system besides its counts.
 pub const MIGRATION_6_TABLES: &[Table] = &[Table::MeshSystemDetails];
 
-/// The tables migration 7 adds: people's AI provider keys.
-pub const MIGRATION_7_TABLES: &[Table] = &[Table::AiProviderKeys];
+/// Migration 7 added `ai_provider_keys`, which migration 10 replaced; its frozen shape.
+const AI_PROVIDER_KEYS: TableDefinition = TableDefinition::new(
+    "ai_provider_keys",
+    &[
+        column("owner", Varchar(128), true),
+        column("provider", Varchar(32), true),
+        column("key_ciphertext", Text, true),
+        column("hint", Varchar(8), true),
+        column("created_at", BigInt, true),
+        column("updated_at", BigInt, true),
+    ],
+    primary(&["owner", "provider"], false),
+    &[],
+    &[],
+);
+/// What migration 7 created, for databases that have not run it yet.
+pub fn migration_7_statements(dialect: Dialect) -> Vec<String> {
+    vec![AI_PROVIDER_KEYS.render(dialect)]
+}
 
 /// The tables migration 8 adds: the service mesh's history.
 pub const MIGRATION_8_TABLES: &[Table] = &[Table::MeshRevisions];
+
+/// The tables migration 10 adds: people's AI credentials, with their kind.
+pub const MIGRATION_10_TABLES: &[Table] = &[Table::AiCredentials];
 
 /// The tables migration 9 adds: usage reported by Graphit installations.
 pub const MIGRATION_9_TABLES: &[Table] = &[

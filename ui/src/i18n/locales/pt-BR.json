@@ -244,7 +244,7 @@
     "modules": "Tarefas, memória, respostas, docs, código e a malha de serviços",
     "presence": "Presença (Agora)",
     "ai": "IA",
-    "server": "Servidor do Graphit Code (guarda a chave de IA de cada pessoa)"
+    "server": "Servidor do Graphit Code (guarda as credenciais de IA de cada pessoa)"
   },
   "ops": {
     "read": "Baixar",

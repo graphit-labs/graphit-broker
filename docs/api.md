@@ -48,9 +48,9 @@ include tokens, provider responses or secrets.
 | GET | `/v1/mesh/projects/{project_id}/history`, `/v1/mesh/projects/{project_id}/compare`, `/v1/mesh/search` | `storage` | A system's revisions, what changed between two, a search over every revision |
 | GET | `/v1/identity` | always | Who the bearer names: checks a service credential |
 | POST | `/v1/project/access/authorize` | `project_access` | Check one project permission |
-| GET | `/v1/ai-keys` | always | The AI provider keys a person saved, without the keys |
+| GET | `/v1/ai-keys` | always | The AI credentials a person saved, without the secrets |
 | PUT, DELETE | `/v1/ai-keys/{provider}` | always | Save or remove one |
-| GET | `/v1/ai-key-secrets` | always | The keys themselves, for one agent run |
+| GET | `/v1/ai-key-secrets` | always | The secrets themselves, for one agent run |
 | GET | `/v1/usage/policy` | always | Which usage the Broker keeps |
 | POST | `/v1/usage/events` | always | A Graphit installation reports its hourly usage counts |
 | POST | `/v1/embeddings` | `services.embeddings` | Embeddings |
@@ -388,9 +388,10 @@ allowed; 403 `forbidden` means no grant matches. `hub` and `mesh` accept only `r
 
 ## People's AI keys
 
-A person who signs in to a shared Graphit Code server can save their own AI provider key
-(Anthropic, OpenAI, …); the server then runs their agents with it instead of its own. The Broker
-keeps it. Every route needs **two credentials together**:
+A person who signs in to a shared Graphit Code server can save their own AI credential, one per
+provider: an API key, a subscription token (such as the one `claude setup-token` prints) or an
+agent's login file (such as Codex's `auth.json`). The server then runs their agents with it
+instead of its own. The Broker keeps it. Every route needs **two credentials together**:
 
 | Header | Who |
 |---|---|
@@ -402,21 +403,31 @@ alone cannot read anyone's.
 
 | Route | Answer |
 |---|---|
-| `GET /v1/ai-keys` | `{"keys":[{"provider":"anthropic","hint":"wxyz","updated_at":"…"}]}`. `hint` is the key's last 4 characters, empty for a key under 16 |
-| `PUT /v1/ai-keys/{provider}` with `{"key":"…"}` | 204; replaces the key the person had for that provider |
+| `GET /v1/ai-keys` | `{"keys":[{"provider":"anthropic","kind":"subscription_token","hint":"wxyz","updated_at":"…"}]}`. `hint` is the secret's last 4 characters (empty under 16), or for a login file the last 4 hex characters of its SHA-256 |
+| `PUT /v1/ai-keys/{provider}` with `{"kind":"…","key":"…"}` | 204; replaces whatever the person had for that provider, of any kind |
 | `DELETE /v1/ai-keys/{provider}` | 204, also when there was none |
-| `GET /v1/ai-key-secrets` | `{"keys":[{"provider":"anthropic","key":"…"}]}` |
+| `GET /v1/ai-key-secrets` | `{"keys":[{"provider":"anthropic","kind":"subscription_token","key":"…"}]}` |
 
 `provider` is a name the client chooses: lower-case letters, digits and `-`, at most 32, starting
-with a letter. A key is 1 to 4096 printable ASCII characters without spaces; a person keeps at
-most 32. Codes: `user_unauthenticated` (401, the person's token), `unauthenticated` (401, the
-server's), `forbidden` (403), `invalid_provider`, `invalid_ai_key`, `too_many_ai_keys` and
-`ai_key_unreadable` (409, the pepper changed since the key was saved: the person saves it again).
-Answers are never cached (`Cache-Control: no-store`).
+with a letter. `kind` is one of:
 
-Keys are stored in `ai_provider_keys`, sealed with AES-256-GCM under a key derived from
+| Kind | Secret |
+|---|---|
+| `api_key` | 1 to 8192 printable ASCII characters without spaces |
+| `subscription_token` | the same shape: a token an agent's subscription issues |
+| `auth_file` | a login file as text, up to 64 KiB, without control characters other than newlines and tabs; surrounding whitespace is trimmed |
+
+The Broker does not read the secret: the Graphit Code server decides which agent takes which
+kind. A person keeps at most 32. Codes: `user_unauthenticated` (401, the person's token),
+`unauthenticated` (401, the server's), `forbidden` (403), `invalid_provider`,
+`invalid_ai_key_kind`, `invalid_ai_key`, `too_many_ai_keys` and `ai_key_unreadable` (409, the
+pepper changed since the secret was saved: the person saves it again). Answers are never cached
+(`Cache-Control: no-store`).
+
+Secrets are stored in `ai_credentials`, sealed with AES-256-GCM under a key derived from
 `auth.pepper` and bound to their owner and provider, so a copied row opens for nobody else.
-Deleting a local user deletes their keys.
+Deleting a local user deletes their credentials. Migration 10 moved the keys earlier versions
+kept in `ai_provider_keys` there, as `api_key`.
 
 ## Embeddings
 

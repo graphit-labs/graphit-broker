@@ -1,4 +1,4 @@
-//! People's AI provider keys, encrypted at rest for one owner and one provider.
+//! People's AI credentials (API keys, subscription tokens and login files), encrypted at rest for one owner and one provider.
 use crate::sealed::{SealError, Sealer};
 use std::fmt;
 use zeroize::Zeroizing;
@@ -15,8 +15,8 @@ pub enum AiKeyError {
 impl fmt::Display for AiKeyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Unreadable => "the stored AI provider key cannot be read",
-            Self::Crypto => "AI provider key encryption failed",
+            Self::Unreadable => "the stored AI credential cannot be read",
+            Self::Crypto => "AI credential encryption failed",
         })
     }
 }
@@ -30,7 +30,7 @@ impl From<SealError> for AiKeyError {
     }
 }
 
-/// Seals and opens AI provider keys; made by [`crate::CredentialDigester::ai_keys`].
+/// Seals and opens AI credentials; made by [`crate::CredentialDigester::ai_keys`].
 pub struct AiKeyProtector(Sealer);
 impl fmt::Debug for AiKeyProtector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

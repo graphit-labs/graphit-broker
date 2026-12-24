@@ -249,7 +249,7 @@ pub enum Capability {
     Inference(ModelKind),
     /// Leasing and running repository indexing jobs (`indexing:work`, on every project).
     IndexingWork,
-    /// Keeping the AI provider keys of the people signed in to a Graphit Code server
+    /// Keeping the AI credentials of the people signed in to a Graphit Code server
     /// (`ai_keys`), each with that person's own token.
     AiKeys,
 }

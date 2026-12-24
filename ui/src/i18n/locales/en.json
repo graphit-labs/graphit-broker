@@ -244,7 +244,7 @@
     "modules": "Tasks, memory, answers, docs, code and the service mesh",
     "presence": "Presence (Now)",
     "ai": "AI",
-    "server": "Graphit Code server (keeps each person's own AI key)"
+    "server": "Graphit Code server (keeps each person's own AI credentials)"
   },
   "ops": {
     "read": "Download",

@@ -1,6 +1,6 @@
-//! `/v1/ai-keys`: people's own AI provider keys, kept for the Graphit Code server they sign in
-//! to. `Authorization` carries the server's service credential and [`USER_TOKEN`] the person's
-//! access token; every route needs both (see `broker_control::ai_keys`). The key itself leaves
+//! `/v1/ai-keys`: people's own AI credentials (API keys, subscription tokens and login files),
+//! kept for the Graphit Code server they sign in to. `Authorization` carries the server's service credential and [`USER_TOKEN`] the person's
+//! access token; every route needs both (see `broker_control::ai_keys`). The secret itself leaves
 //! the Broker only through `GET /v1/ai-key-secrets`.
 use crate::http::{Authenticated, Ingress, finish, json_body, no_store_layer, within};
 use axum::{
@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, put},
 };
-use broker_control::{AI_KEY_MAX_BYTES, Accept, AiKeyOwner, Control, Error, Principal};
+use broker_control::{AI_KEY_MAX_BYTES, Accept, AiKeyKind, AiKeyOwner, Control, Error, Principal};
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 use zeroize::Zeroizing;
@@ -83,12 +83,14 @@ fn provider(path: Result<Path<String>, PathRejection>) -> Result<String, Error> 
 #[derive(Serialize)]
 struct KeyWire {
     provider: String,
+    kind: &'static str,
     hint: String,
     updated_at: String,
 }
 #[derive(Serialize)]
 struct SecretWire<'a> {
     provider: &'a str,
+    kind: &'static str,
     key: &'a str,
 }
 /// Mirrored by graphit-code (`graphit-auth/src/broker/ai_keys.rs`).
@@ -99,6 +101,7 @@ struct KeysWire<T> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SaveWire {
+    kind: String,
     key: String,
 }
 
@@ -114,6 +117,7 @@ async fn list(
             .into_iter()
             .map(|key| KeyWire {
                 provider: key.provider,
+                kind: key.kind.as_str(),
                 hint: key.hint,
                 updated_at: key.updated_at,
             })
@@ -134,6 +138,7 @@ async fn secrets(
             .iter()
             .map(|key| SecretWire {
                 provider: &key.provider,
+                kind: key.kind.as_str(),
                 key: &key.key,
             })
             .collect();
@@ -150,8 +155,13 @@ async fn save(
     let provider = provider(path)?;
     within(state.timeout, async {
         let owner = owner(&state, &server, request.headers()).await?;
-        let key = Zeroizing::new(json_body::<SaveWire>(request).await?.key);
-        state.control.set_ai_key(&owner, &provider, &key).await?;
+        let body = json_body::<SaveWire>(request).await?;
+        let key = Zeroizing::new(body.key);
+        let kind = AiKeyKind::parse(&body.kind)?;
+        state
+            .control
+            .set_ai_key(&owner, &provider, kind, &key)
+            .await?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

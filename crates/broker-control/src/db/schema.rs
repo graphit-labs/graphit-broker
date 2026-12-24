@@ -13,8 +13,8 @@ use crate::{error::Error, flow::now_micros};
 use broker_store::{
     schema::{
         MIGRATION_1_TABLES, MIGRATION_2_TABLES, MIGRATION_3_TABLES, MIGRATION_4_TABLES,
-        MIGRATION_5_TABLES, MIGRATION_6_TABLES, MIGRATION_7_TABLES, MIGRATION_8_TABLES,
-        MIGRATION_9_TABLES, SchemaVersion, TABLES, Table,
+        MIGRATION_5_TABLES, MIGRATION_6_TABLES, MIGRATION_8_TABLES, MIGRATION_9_TABLES,
+        MIGRATION_10_TABLES, SchemaVersion, TABLES, Table, migration_7_statements,
     },
     seeds::InitialSeeds,
     time::TimestampMicros,
@@ -65,6 +65,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 9,
         statements: usage,
+    },
+    Migration {
+        version: 10,
+        statements: ai_credentials,
     },
 ];
 pub const LATEST: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -132,9 +136,12 @@ fn mesh_v2(dialect: Dialect) -> Vec<String> {
     );
     statements
 }
-/// Migration 7: people's own AI provider keys, encrypted.
+/// Migration 7: people's own AI provider keys, encrypted (replaced by migration 10).
 fn ai_keys(dialect: Dialect) -> Vec<String> {
-    create(dialect, MIGRATION_7_TABLES)
+    migration_7_statements(dialect)
+        .into_iter()
+        .map(|statement| qualify(dialect, statement))
+        .collect()
 }
 /// Migration 8: the mesh keeps its history. Each stored document becomes its version's first
 /// revision; copying is idempotent, as MySQL needs.
@@ -152,6 +159,22 @@ fn mesh_history(dialect: Dialect) -> Vec<String> {
 /// Migration 9: usage reported by Graphit installations.
 fn usage(dialect: Dialect) -> Vec<String> {
     create(dialect, MIGRATION_9_TABLES)
+}
+/// Migration 10: AI credentials have a kind. Every stored key becomes an `api_key` credential;
+/// its ciphertext stays valid because it is sealed for the same owner and provider. MySQL
+/// cannot roll DDL back, so a rerun after the drop recreates the old table empty first.
+fn ai_credentials(dialect: Dialect) -> Vec<String> {
+    let mut statements = ai_keys(dialect);
+    statements.extend(create(dialect, MIGRATION_10_TABLES));
+    statements.push(
+        "INSERT INTO ai_credentials(owner,provider,kind,secret_ciphertext,hint,created_at,\
+         updated_at) SELECT k.owner,k.provider,'api_key',k.key_ciphertext,k.hint,k.created_at,\
+         k.updated_at FROM ai_provider_keys k WHERE NOT EXISTS (SELECT 1 FROM ai_credentials c \
+         WHERE c.owner=k.owner AND c.provider=k.provider)"
+            .to_owned(),
+    );
+    statements.push("DROP TABLE ai_provider_keys".to_owned());
+    statements
 }
 /// PostgreSQL sessions search `pg_catalog` first, so new tables and indexes name their schema.
 fn qualify(dialect: Dialect, ddl: String) -> String {
@@ -340,9 +363,9 @@ mod tests {
             .chain(MIGRATION_4_TABLES)
             .chain(MIGRATION_5_TABLES)
             .chain(MIGRATION_6_TABLES)
-            .chain(MIGRATION_7_TABLES)
             .chain(MIGRATION_8_TABLES)
             .chain(MIGRATION_9_TABLES)
+            .chain(MIGRATION_10_TABLES)
             .collect();
         all.sort_by_key(|table| table.name());
         let mut declared: Vec<_> = TABLES.iter().collect();
@@ -385,6 +408,9 @@ mod tests {
             history[0].contains("document LONGTEXT,") || history[0].contains("document LONGTEXT")
         );
         assert!(history.last().unwrap().contains("WHERE NOT EXISTS"));
-        assert_eq!(LATEST, 9);
+        let credentials = ai_credentials(Dialect::Postgres);
+        assert!(credentials[1].starts_with("CREATE TABLE IF NOT EXISTS public.ai_credentials"));
+        assert_eq!(credentials.last().unwrap(), "DROP TABLE ai_provider_keys");
+        assert_eq!(LATEST, 10);
     }
 }

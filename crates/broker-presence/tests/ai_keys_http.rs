@@ -1,5 +1,5 @@
-//! `/v1/ai-keys`: a person's AI provider keys need the server's service credential and the
-//! person's own token together, are stored encrypted and go with their owner.
+//! `/v1/ai-keys`: a person's AI credentials need the server's service credential and the
+//! person's own token together, keep their kind, are stored encrypted and go with their owner.
 use broker_presence::{AiKeysHttpConfig, USER_TOKEN, ai_keys_router};
 use broker_test_support::{
     backend::Backend,
@@ -13,6 +13,8 @@ use std::time::Duration;
 
 backend_test!(
     keys_belong_to_one_person_and_are_stored_encrypted,
+    each_kind_keeps_its_own_shape,
+    migration_10_keeps_saved_keys,
     both_credentials_are_required,
     deleting_a_local_user_deletes_their_keys,
 );
@@ -68,13 +70,22 @@ async fn send(
     )
 }
 async fn save(server: &Server, user: &str, provider: &str, key: &str) -> (StatusCode, Value) {
+    save_kind(server, user, provider, "api_key", key).await
+}
+async fn save_kind(
+    server: &Server,
+    user: &str,
+    provider: &str,
+    kind: &str,
+    key: &str,
+) -> (StatusCode, Value) {
     send(
         server,
         Method::PUT,
         &format!("/v1/ai-keys/{provider}"),
         Some(SERVER),
         Some(user),
-        Some(json!({ "key": key })),
+        Some(json!({ "kind": kind, "key": key })),
     )
     .await
 }
@@ -100,6 +111,7 @@ async fn keys_belong_to_one_person_and_are_stored_encrypted(backend: Backend) {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let listed = read(&server, &alice, "/v1/ai-keys").await;
     assert_eq!(listed["keys"][0]["provider"], "anthropic");
+    assert_eq!(listed["keys"][0]["kind"], "api_key");
     assert_eq!(listed["keys"][0]["hint"], "0001");
     assert_eq!(listed["keys"][1]["hint"], "9876");
     assert!(listed["keys"][0]["updated_at"].is_string());
@@ -107,8 +119,8 @@ async fn keys_belong_to_one_person_and_are_stored_encrypted(backend: Backend) {
     assert_eq!(
         read(&server, &alice, "/v1/ai-key-secrets").await,
         json!({"keys":[
-            {"provider":"anthropic","key":KEY},
-            {"provider":"openai","key":"sk-openai-key-of-alice-9876"},
+            {"provider":"anthropic","kind":"api_key","key":KEY},
+            {"provider":"openai","kind":"api_key","key":"sk-openai-key-of-alice-9876"},
         ]})
     );
     for path in ["/v1/ai-keys", "/v1/ai-key-secrets"] {
@@ -117,7 +129,7 @@ async fn keys_belong_to_one_person_and_are_stored_encrypted(backend: Backend) {
 
     let stored = f
         .scalar(
-            "SELECT key_ciphertext FROM ai_provider_keys WHERE owner='alice' AND provider='anthropic'",
+            "SELECT secret_ciphertext FROM ai_credentials WHERE owner='alice' AND provider='anthropic'",
             &[],
         )
         .await;
@@ -136,7 +148,7 @@ async fn keys_belong_to_one_person_and_are_stored_encrypted(backend: Backend) {
 
     // A ciphertext moved to another person does not open.
     f.exec(
-        "UPDATE ai_provider_keys SET owner='bob' WHERE owner='alice' AND provider='openai'",
+        "UPDATE ai_credentials SET owner='bob' WHERE owner='alice' AND provider='openai'",
         &[],
     )
     .await;
@@ -179,8 +191,121 @@ async fn keys_belong_to_one_person_and_are_stored_encrypted(backend: Backend) {
         let (status, body) = save(&server, &alice, provider, key).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{provider} {key}: {body}");
     }
-    let (status, _) = save(&server, &alice, "openai", &"k".repeat(4097)).await;
+    let (status, _) = save(&server, &alice, "openai", &"k".repeat(8193)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    server.stop().await;
+}
+
+async fn each_kind_keeps_its_own_shape(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let server = start(&f).await;
+    let alice = f.jwt("alice", &[], json!({}));
+    let token = "sk-ant-oat01-subscription-token-7777";
+    let (status, body) = save_kind(&server, &alice, "anthropic", "subscription_token", token).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // A login file keeps its lines; what is shown of it is the end of its digest.
+    let file =
+        "{\n  \"auth_mode\": \"chatgpt\",\n  \"tokens\": {\"refresh_token\": \"rt-secret\"}\n}";
+    let (status, body) = save_kind(
+        &server,
+        &alice,
+        "openai",
+        "auth_file",
+        &format!("\n{file}\n"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let listed = read(&server, &alice, "/v1/ai-keys").await;
+    assert_eq!(listed["keys"][0]["kind"], "subscription_token");
+    assert_eq!(listed["keys"][0]["hint"], "7777");
+    assert_eq!(listed["keys"][1]["kind"], "auth_file");
+    let hint = listed["keys"][1]["hint"].as_str().unwrap();
+    assert!(
+        hint.len() == 4 && hint.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{hint}"
+    );
+    assert!(!listed.to_string().contains("secret"), "{listed}");
+    let secrets = read(&server, &alice, "/v1/ai-key-secrets").await;
+    assert_eq!(
+        secrets,
+        json!({"keys":[
+            {"provider":"anthropic","kind":"subscription_token","key":token},
+            {"provider":"openai","kind":"auth_file","key":file},
+        ]})
+    );
+    // One credential per provider: another kind replaces it.
+    let (status, _) = save(&server, &alice, "anthropic", "sk-ant-api-key-0003").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let listed = read(&server, &alice, "/v1/ai-keys").await;
+    assert_eq!(listed["keys"][0]["kind"], "api_key");
+    assert_eq!(listed["keys"].as_array().unwrap().len(), 2);
+
+    for (kind, key) in [
+        ("password", "x-0123456789"),
+        ("subscription_token", "two words"),
+        ("auth_file", "a\u{0}b"),
+        ("auth_file", "  \n"),
+    ] {
+        let (status, body) = save_kind(&server, &alice, "openai", kind, key).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {body}");
+    }
+    let (status, _) = save_kind(
+        &server,
+        &alice,
+        "openai",
+        "auth_file",
+        &"x".repeat(64 * 1024 + 1),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A body without a kind is not a save.
+    let (status, _) = send(
+        &server,
+        Method::PUT,
+        "/v1/ai-keys/openai",
+        Some(SERVER),
+        Some(&alice),
+        Some(json!({"key": "sk-openai-0123456789"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    server.stop().await;
+}
+
+async fn migration_10_keeps_saved_keys(backend: Backend) {
+    let f = Fixture::new(backend).await;
+    let server = start(&f).await;
+    let alice = f.jwt("alice", &[], json!({}));
+    let (status, _) = save(&server, &alice, "anthropic", KEY).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // A Broker before 0.10.0 kept the same sealed key in `ai_provider_keys`, without a kind.
+    f.exec(
+        "CREATE TABLE ai_provider_keys(owner VARCHAR(128) NOT NULL,provider VARCHAR(32) NOT NULL,\
+         key_ciphertext TEXT NOT NULL,hint VARCHAR(8) NOT NULL,created_at BIGINT NOT NULL,\
+         updated_at BIGINT NOT NULL,PRIMARY KEY(owner,provider))",
+        &[],
+    )
+    .await;
+    f.exec(
+        "INSERT INTO ai_provider_keys(owner,provider,key_ciphertext,hint,created_at,updated_at) \
+         SELECT owner,provider,secret_ciphertext,hint,created_at,updated_at FROM ai_credentials",
+        &[],
+    )
+    .await;
+    f.exec("DELETE FROM ai_credentials", &[]).await;
+    f.exec("DELETE FROM schema_migrations WHERE version>=10", &[])
+        .await;
+    drop(f.harness.open().await.unwrap());
+    assert_eq!(
+        read(&server, &alice, "/v1/ai-key-secrets").await,
+        json!({"keys":[{"provider":"anthropic","kind":"api_key","key":KEY}]})
+    );
+    // The old table is gone, and running the migration again changes nothing.
+    f.exec("DELETE FROM schema_migrations WHERE version>=10", &[])
+        .await;
+    drop(f.harness.open().await.unwrap());
+    let listed = read(&server, &alice, "/v1/ai-keys").await;
+    assert_eq!(listed["keys"].as_array().unwrap().len(), 1);
     server.stop().await;
 }
 
@@ -198,7 +323,8 @@ async fn both_credentials_are_required(backend: Backend) {
         (Method::DELETE, "/v1/ai-keys/anthropic"),
     ];
     for (method, path) in &requests {
-        let body = (*method == Method::PUT).then(|| json!({"key":"sk-ant-replaced-key"}));
+        let body =
+            (*method == Method::PUT).then(|| json!({"kind":"api_key","key":"sk-ant-replaced-key"}));
         let attempt =
             |bearer, user| send(&server, method.clone(), path, bearer, user, body.clone());
         // The person's token alone, as a web MCP connector holds it, even sent twice.

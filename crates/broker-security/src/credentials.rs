@@ -311,7 +311,7 @@ impl CredentialDigester {
         )
     }
 
-    /// The cipher of people's AI provider keys, under its own key derived from the pepper.
+    /// The cipher of people's AI credentials, under its own key derived from the pepper.
     pub fn ai_keys(&self) -> Result<crate::AiKeyProtector, crate::AiKeyError> {
         crate::AiKeyProtector::new(&self.pepper)
     }

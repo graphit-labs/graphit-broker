@@ -37,7 +37,7 @@ permissions alone.
 
 What is never stored: raw passwords, raw tokens or codes (only keyed hashes), the
 configuration file, the pepper, or provider and storage secrets. Repository secrets and people's
-AI keys are in it, encrypted under the pepper: keep backups and the pepper apart. The embeddings
+AI credentials are in it, encrypted under the pepper: keep backups and the pepper apart. The embeddings
 cache stores vectors keyed by a SHA-256 of the input, never the input text.
 
 ## Deployment checklist
